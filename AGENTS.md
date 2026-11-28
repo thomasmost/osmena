@@ -5,7 +5,9 @@ model, the egui chrome, and the winit application, generic over an engine
 trait. The browsers are separate repositories that depend on these crates by
 git revision. `README.md` has the crate table and the engine contract.
 
-_Last updated: 2026-11-27 (tab dragging: on macOS a press on the strip
+_Last updated: 2026-11-28 (an editing command from the macOS menu bar
+goes where a key would: `routing::edit_target`, the convention "Menus
+are native"; before that 2026-11-27, tab dragging: on macOS a press on the strip
 is the chrome's and not the title bar's, `titlebar.rs`; a drag that
 outlives a lost pointer, ends on Escape, detaches off the strip and
 tears off into a window under the pointer; drops at the gap of another
@@ -695,9 +697,16 @@ No engine is needed; the workspace builds in under a minute.
   or the bar, lands in one queue (`install_event_handler`,
   `take_menu_ids`); the bar's reach the shell as `AppEvent::Menu`. Its
   Edit entries are `Command::Page`s with the standard chords, which
-  the bar intercepts before the window sees the keys: the shell hands
-  them to a focused egui text field as the key events they stand for
-  (`edit_events`), to the page otherwise.
+  the bar intercepts before the window sees the keys, so the shell
+  sends each where a key would go (`ProfileApp::menu_pick`, by
+  `routing::edit_target`): to the chrome as the key events it stands
+  for (`edit_events`) while a field of it has the keyboard or a
+  prompt, popover or drag takes every key; otherwise to the view
+  that has the keyboard, the side panel's after a click in it and the
+  active tab's page if not (the entries name the active tab, the
+  pick is retargeted, and `dispatch` carries a page command out for
+  a panel's view); and to nobody while a crash panel or a block page
+  covers the active tab.
 - **Key routing has one rule.** `osmena_chrome::input::route_key`, applied
   by `routing::KeyRouter`. Change it there, with a unit test.
 - **A held key or button belongs to the tab that got its press.**
