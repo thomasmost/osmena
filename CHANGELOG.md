@@ -159,6 +159,11 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Fixed
 
+- macOS: Undo, Redo, Cut, Copy, Paste and Select All from the menu bar
+  (and so their Cmd shortcuts) go to the side panel when it has the
+  keyboard. They went to the page behind it. `Command::Page` is now
+  carried out for a side panel's view as for a tab.
+
 - A folder's chip was drawn on top of a tab, and the row began well
   right of where it should, whenever a folder and a tab of one window
   had the same number (a profile's first folder while its first tab is

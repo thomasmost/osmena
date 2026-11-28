@@ -1740,14 +1740,20 @@ pub fn dispatch(browser: &mut Browser, cmd: &Command) -> Vec<EngineAction> {
         Command::NewBackgroundTab { opener, url } => new_background_tab(browser, *opener, url),
         Command::OpenInNewWindow(url) => open_window(browser, url.clone()),
         Command::CopyText(text) => vec![EngineAction::CopyText(text.clone())],
-        Command::Page { tab, command } => pass_through(
-            browser,
-            *tab,
-            EngineAction::Page {
-                tab: *tab,
-                command: command.clone(),
-            },
-        ),
+        // A side panel's view takes a page command as a tab does: the
+        // menu bar's editing commands go to whichever has the keyboard.
+        Command::Page { tab, command } => {
+            let is_view = browser.tab(*tab).is_some()
+                || browser.windows.iter().any(|w| w.has_panel_view(*tab));
+            if is_view {
+                vec![EngineAction::Page {
+                    tab: *tab,
+                    command: command.clone(),
+                }]
+            } else {
+                Vec::new()
+            }
+        }
         Command::ContextMenuClosed(tab) => {
             pass_through(browser, *tab, EngineAction::ContextMenuClosed(*tab))
         }
@@ -7666,6 +7672,29 @@ title = "B"
             panic!("OpenSidePanel returns CreateView before its reply: {actions:?}");
         };
         *view
+    }
+
+    #[test]
+    fn an_editing_command_reaches_a_side_panels_view() {
+        // The menu bar's Undo with the keyboard in a panel names the
+        // panel's view, which is no tab.
+        let (mut b, window, _tab) = one_window();
+        let view = open_panel(&mut b, window, None, "panel.html");
+        assert_eq!(
+            dispatch(
+                &mut b,
+                &Command::Page {
+                    tab: view,
+                    command: PageCommand::Undo,
+                },
+            ),
+            vec![EngineAction::Page {
+                tab: view,
+                command: PageCommand::Undo,
+            }]
+        );
+        // The context menu's close stays a tab's: a panel shows none.
+        assert!(dispatch(&mut b, &Command::ContextMenuClosed(view)).is_empty());
     }
 
     #[test]

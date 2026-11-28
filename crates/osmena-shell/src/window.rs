@@ -313,7 +313,7 @@ impl<E: Engine> BrowserWindow<E> {
 
     /// The view that has the keyboard: the drawn side panel's after a
     /// click in it, else the active tab.
-    fn keyboard_view(&self, browser: &Browser) -> Option<TabId> {
+    pub(crate) fn keyboard_view(&self, browser: &Browser) -> Option<TabId> {
         let active = browser.window(self.id).map(|w| w.active);
         keyboard_view(active, self.keyboard_in_panel, self.drawn_panel(browser))
     }

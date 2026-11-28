@@ -1066,9 +1066,11 @@ impl<E: Engine> ProfileApp<E> {
     /// Run a command picked from the menu bar. An editing command goes
     /// to whatever has the keyboard: a text field of the chrome or of
     /// the settings window gets it as the egui events its key chord
-    /// would have been, the page otherwise.
-    pub(crate) fn menu_pick(&mut self, command: Command, event_loop: &ActiveEventLoop) {
-        if let Command::Page { command: page, .. } = &command
+    /// would have been; otherwise the view that has the keyboard, which
+    /// is the side panel's after a click in it and the active tab's
+    /// page if not (the menu bar's entries name the active tab).
+    pub(crate) fn menu_pick(&mut self, mut command: Command, event_loop: &ActiveEventLoop) {
+        if let Command::Page { tab, command: page } = &mut command
             && let Some(events) = edit_events(page)
         {
             if let Some(sw) = self.settings_window.as_mut()
@@ -1077,11 +1079,14 @@ impl<E: Engine> ProfileApp<E> {
                 sw.inject_egui_events(events);
                 return;
             }
-            if let Some(w) = self.windows.values_mut().find(|w| w.has_focus())
-                && w.egui_wants_keyboard()
-            {
-                w.inject_egui_events(events);
-                return;
+            if let Some(w) = self.windows.values_mut().find(|w| w.has_focus()) {
+                if w.egui_wants_keyboard() {
+                    w.inject_egui_events(events);
+                    return;
+                }
+                if let Some(view) = w.keyboard_view(&self.browser) {
+                    *tab = view;
+                }
             }
         }
         self.run_commands(vec![command], event_loop);
