@@ -13,9 +13,10 @@ use keyboard_types::{KeyState, Modifiers};
 use osmena_chrome::chrome::{self, ChromeState, WindowRequest};
 use osmena_chrome::input::extension_chords;
 use osmena_chrome::routing::{
-    ContentRegion, KeyRouter, KeyStroke, KeyTarget, PointerCapture, PointerContext, PointerTarget,
-    ViewPixels, content_pixels, content_region, drawn_panel_view, keyboard_view, panel_shown,
-    panel_transition, resize_edge, route_pointer, split_content, view_pixels,
+    ContentRegion, EditTarget, KeyRouter, KeyStroke, KeyTarget, PointerCapture, PointerContext,
+    PointerTarget, ViewPixels, content_pixels, content_region, drawn_panel_view, edit_target,
+    keyboard_view, panel_shown, panel_transition, resize_edge, route_pointer, split_content,
+    view_pixels,
 };
 use osmena_chrome::{icon, input, keyutils, menus, native_menu, theme};
 use osmena_core::{
@@ -254,11 +255,16 @@ impl<E: Engine> BrowserWindow<E> {
         self.window.focus_window();
     }
 
-    /// Whether a text field of the chrome (the address bar, the launcher,
-    /// a prompt) has the keyboard, so an editing command from the menu
-    /// bar is its rather than the page's.
-    pub fn egui_wants_keyboard(&self) -> bool {
-        self.egui.egui_ctx.egui_wants_keyboard_input()
+    /// Who gets an editing command from the menu bar now: the rule is
+    /// [`edit_target`]'s, the same one typed text follows.
+    pub(crate) fn edit_target(&self, browser: &Browser) -> EditTarget {
+        let egui_has_keys =
+            self.egui.egui_ctx.egui_wants_keyboard_input() || self.chrome.takes_every_key();
+        let chrome_owns = self
+            .content_is_egui
+            .then(|| browser.window(self.id).map(|w| w.active))
+            .flatten();
+        edit_target(egui_has_keys, self.keyboard_view(browser), chrome_owns)
     }
 
     /// Hand egui input events it did not get from the window (an editing
@@ -313,7 +319,7 @@ impl<E: Engine> BrowserWindow<E> {
 
     /// The view that has the keyboard: the drawn side panel's after a
     /// click in it, else the active tab.
-    pub(crate) fn keyboard_view(&self, browser: &Browser) -> Option<TabId> {
+    fn keyboard_view(&self, browser: &Browser) -> Option<TabId> {
         let active = browser.window(self.id).map(|w| w.active);
         keyboard_view(active, self.keyboard_in_panel, self.drawn_panel(browser))
     }

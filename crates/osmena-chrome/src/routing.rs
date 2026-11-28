@@ -310,6 +310,37 @@ pub fn keyboard_view(
     }
 }
 
+/// Who gets an editing command picked from the menu bar (Undo, Cut,
+/// Paste and the rest), by the rule keys follow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditTarget {
+    /// A field of the chrome, as the key events the command stands for.
+    Egui,
+    /// The page of this view: a tab's, or a side panel's.
+    View(TabId),
+    /// Nobody: the chrome owns the content area (a crash panel or a
+    /// block page over the active tab), or the window has no view.
+    Nobody,
+}
+
+/// The target of an editing command from the menu bar. `egui_has_keys`
+/// is whether the chrome takes the keys now (a focused field, or a
+/// prompt, popover or drag that takes every key); `keyboard` is
+/// [`keyboard_view`]'s answer; `chrome_owns` is the active tab while
+/// the chrome draws over its page, whose keys are dropped. A side
+/// panel beside such a tab still gets its command.
+pub fn edit_target(
+    egui_has_keys: bool,
+    keyboard: Option<TabId>,
+    chrome_owns: Option<TabId>,
+) -> EditTarget {
+    match keyboard {
+        _ if egui_has_keys => EditTarget::Egui,
+        Some(view) if chrome_owns != Some(view) => EditTarget::View(view),
+        _ => EditTarget::Nobody,
+    }
+}
+
 /// The side panel's view that input may reach: `drawn`, the view the window
 /// drew in its last frame, unless `is_live` says the model no longer has it
 /// (its page closed or crashed, and the frame that drops it is not yet
@@ -558,6 +589,29 @@ mod resize_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_editing_command_goes_where_keys_go() {
+        let (tab, panel) = (TabId(1), TabId(2));
+        // A field of the chrome, or a prompt that takes every key.
+        assert_eq!(edit_target(true, Some(tab), None), EditTarget::Egui);
+        assert_eq!(edit_target(true, Some(tab), Some(tab)), EditTarget::Egui);
+        // The page, or the side panel that has the keyboard.
+        assert_eq!(edit_target(false, Some(tab), None), EditTarget::View(tab));
+        assert_eq!(
+            edit_target(false, Some(panel), None),
+            EditTarget::View(panel)
+        );
+        // Not the page under a crash panel or a block page.
+        assert_eq!(edit_target(false, Some(tab), Some(tab)), EditTarget::Nobody);
+        // The panel beside such a page still does.
+        assert_eq!(
+            edit_target(false, Some(panel), Some(tab)),
+            EditTarget::View(panel)
+        );
+        assert_eq!(edit_target(false, None, None), EditTarget::Nobody);
+    }
+
     use egui::pos2;
     use osmena_core::{KeyChord, Platform};
 

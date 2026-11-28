@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use osmena_chrome::fatal::report_fatal;
 use osmena_chrome::menus;
+use osmena_chrome::routing::EditTarget;
 use osmena_core::profile::DEFAULT_PROFILE_NAME;
 use osmena_core::{
     Bookmarks, BookmarksFile, Brand, Browser, Command, CommandKind, DownloadPolicy, EngineAction,
@@ -1064,11 +1065,13 @@ impl<E: Engine> ProfileApp<E> {
     }
 
     /// Run a command picked from the menu bar. An editing command goes
-    /// to whatever has the keyboard: a text field of the chrome or of
-    /// the settings window gets it as the egui events its key chord
-    /// would have been; otherwise the view that has the keyboard, which
-    /// is the side panel's after a click in it and the active tab's
-    /// page if not (the menu bar's entries name the active tab).
+    /// to whatever has the keyboard, as a key would: a text field of the
+    /// chrome or of the settings window gets it as the egui events its
+    /// key chord would have been (a prompt that takes every key gets
+    /// them too); otherwise the view that has the keyboard, which is the
+    /// side panel's after a click in it and the active tab's page if not
+    /// (the menu bar's entries name the active tab); nobody while the
+    /// chrome draws over that page.
     pub(crate) fn menu_pick(&mut self, mut command: Command, event_loop: &ActiveEventLoop) {
         if let Command::Page { tab, command: page } = &mut command
             && let Some(events) = edit_events(page)
@@ -1080,12 +1083,13 @@ impl<E: Engine> ProfileApp<E> {
                 return;
             }
             if let Some(w) = self.windows.values_mut().find(|w| w.has_focus()) {
-                if w.egui_wants_keyboard() {
-                    w.inject_egui_events(events);
-                    return;
-                }
-                if let Some(view) = w.keyboard_view(&self.browser) {
-                    *tab = view;
+                match w.edit_target(&self.browser) {
+                    EditTarget::Egui => {
+                        w.inject_egui_events(events);
+                        return;
+                    }
+                    EditTarget::View(view) => *tab = view,
+                    EditTarget::Nobody => return,
                 }
             }
         }
