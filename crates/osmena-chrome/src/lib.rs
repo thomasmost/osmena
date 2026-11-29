@@ -32,6 +32,8 @@ pub mod menus;
 pub mod native_menu;
 #[cfg(test)]
 mod raster;
+#[cfg(test)]
+mod raster_tests;
 pub mod routing;
 #[cfg(test)]
 mod sheet;

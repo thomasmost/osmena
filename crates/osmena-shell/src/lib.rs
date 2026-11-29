@@ -38,7 +38,8 @@ mod profiles;
 // well so the settings window has sheets of its own (`settings_window`'s
 // `sheet_…` tests): one file, two crates, since a test-only module is
 // not something another crate can import. It asks for `crate::theme`,
-// which the `use` below gives it here.
+// which the `use` below gives it here. Its own tests are the chrome's
+// `raster_tests.rs`, apart from it so that they run once.
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "../../osmena-chrome/src/raster.rs"]
