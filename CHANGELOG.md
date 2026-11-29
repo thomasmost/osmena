@@ -6,6 +6,15 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Changed
 
+- `osmena_chrome::input::extension_chords` takes the switched-off
+  shortcuts as a second argument (`&Settings::extension_shortcuts_off`)
+  and leaves them out, which is the one place the switch touches key
+  routing: `route_key`, `KeyRouter` and `extension_taking` are
+  unchanged. The order rule is the old one, the first command listed
+  that can fire wins a chord two declare; a shortcut that is off cannot
+  fire, so, like a disabled extension's, it holds the chord for nobody
+  and the next command that declares it gets it.
+
 - For a browser's own code, with the entry under Added below:
   `Settings` has a new field, `extension_shortcuts_off` (a
   `ShortcutsOff`, re-exported from `osmena_core`), so a `Settings`

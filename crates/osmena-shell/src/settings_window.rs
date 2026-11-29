@@ -1029,7 +1029,8 @@ fn draw_extensions(
     let store_input: &mut String = section.store_input;
     let store_notice = &mut *section.store_notice;
     let commands = &mut *section.commands;
-    let chords = input::extension_chords(extensions);
+    let off = settings.extension_shortcuts_off.clone();
+    let chords = input::extension_chords(extensions, &off);
     // The "Not active" line is in the palette's ink, which the contrast
     // test holds at AA on the surface this window fills with.
     let note_ink = Palette::new(settings.chrome_color, ui.visuals().dark_mode).ink;
@@ -1738,7 +1739,7 @@ mod tests {
         owner: usize,
         command: usize,
     ) -> (String, Option<String>) {
-        let chords = input::extension_chords(extensions);
+        let chords = input::extension_chords(extensions, &Default::default());
         let owner = &extensions[owner];
         shortcut_row(keymap, extensions, &chords, owner, &owner.commands[command])
     }

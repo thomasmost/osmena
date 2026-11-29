@@ -1014,7 +1014,10 @@ impl<E: Engine> BrowserWindow<E> {
                     repeat: key.repeat,
                 };
                 let live = |view| view_is_live(browser, self.id, view);
-                let chords = extension_chords(&browser.extensions);
+                let chords = extension_chords(
+                    &browser.extensions,
+                    &browser.settings.extension_shortcuts_off,
+                );
                 let keyboard = self.keyboard_view(browser);
                 let target =
                     self.keys

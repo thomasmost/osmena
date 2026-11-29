@@ -4,7 +4,7 @@
 
 use keyboard_types::{Code, Modifiers};
 use osmena_core::{
-    ButtonAction, CommandKind, EngineInput, Extension, KeyChord, Keymap, MouseButton,
+    ButtonAction, CommandKind, EngineInput, Extension, KeyChord, Keymap, MouseButton, ShortcutsOff,
 };
 use winit::event::{ElementState, Ime, MouseScrollDelta};
 
@@ -56,20 +56,32 @@ pub struct ExtensionChord<'a> {
 }
 
 /// The shortcuts of `extensions` that can fire: every command with a
-/// chord, of every enabled extension, in the list's order (which decides
-/// between two extensions that declare the same chord: the first wins).
-pub fn extension_chords(extensions: &[Extension]) -> Vec<ExtensionChord<'_>> {
+/// chord that the user has not switched off (`off`,
+/// `Settings::extension_shortcuts_off`), of every enabled extension, in
+/// the list's order (which decides between two extensions that declare
+/// the same chord: the first wins). A shortcut that is off is not here at
+/// all, so its key goes where it would had the extension suggested none,
+/// and it holds its chord for nobody: the next command listed that
+/// declares the same chord gets it.
+pub fn extension_chords<'a>(
+    extensions: &'a [Extension],
+    off: &ShortcutsOff,
+) -> Vec<ExtensionChord<'a>> {
     extensions
         .iter()
         .filter(|extension| extension.enabled)
         .flat_map(|extension| {
-            extension.commands.iter().filter_map(move |command| {
-                command.chord.map(|chord| ExtensionChord {
-                    chord,
-                    extension: &extension.id,
-                    name: &command.name,
+            extension
+                .commands
+                .iter()
+                .filter(|command| !off.is_off(&extension.id, &command.name))
+                .filter_map(move |command| {
+                    command.chord.map(|chord| ExtensionChord {
+                        chord,
+                        extension: &extension.id,
+                        name: &command.name,
+                    })
                 })
-            })
         })
         .collect()
 }
@@ -108,8 +120,8 @@ pub enum KeyRoute {
 /// (auto-repeats and releases never trigger commands); otherwise the page.
 ///
 /// "Bound" is the keymap first. A chord the keymap does not hold is then
-/// looked up among `extensions` (the enabled extensions' shortcuts, from
-/// [`extension_chords`]) under the same conditions, so a shortcut an
+/// looked up among `extensions` (the enabled extensions' shortcuts that
+/// are not switched off, from [`extension_chords`]) under the same conditions, so a shortcut an
 /// extension declares never takes a chord from the keymap, whoever has the
 /// keyboard.
 ///
@@ -151,7 +163,7 @@ pub fn route_key(
 mod tests {
     use super::*;
     use osmena_core::extension::ExtensionCommand;
-    use osmena_core::{Extension, Platform};
+    use osmena_core::{Extension, Platform, ShortcutsOff};
 
     #[test]
     fn line_deltas_scale_to_pixels_and_pixel_deltas_pass_through() {
@@ -322,7 +334,7 @@ mod tests {
             extension("ccc", true, &[("save", Some(alt_shift_y()))]),
         ];
         assert_eq!(
-            extension_chords(&extensions),
+            extension_chords(&extensions, &ShortcutsOff::default()),
             [
                 ExtensionChord {
                     chord: cmd_e(),
@@ -500,7 +512,7 @@ mod tests {
             extension("aaa", true, &[("open", Some(cmd_e()))]),
             extension("ccc", true, &[("other", Some(cmd_e()))]),
         ];
-        let chords = extension_chords(&extensions);
+        let chords = extension_chords(&extensions, &ShortcutsOff::default());
         assert_eq!(extension_taking(&chords, cmd_e()), Some(0));
         assert_eq!(extension_taking(&chords, alt_shift_y()), None);
     }
@@ -511,9 +523,140 @@ mod tests {
             extension("aaa", false, &[("open", Some(cmd_e()))]),
             extension("ccc", true, &[("other", Some(cmd_e()))]),
         ];
-        let chords = extension_chords(&extensions);
+        let chords = extension_chords(&extensions, &ShortcutsOff::default());
         let taker = extension_taking(&chords, cmd_e()).expect("ccc declares the chord");
         assert_eq!(chords[taker].extension, "ccc");
+    }
+
+    /// The shortcuts switched off: each `(extension, command)` given.
+    fn switched_off(shortcuts: &[(&str, &str)]) -> ShortcutsOff {
+        let mut off = ShortcutsOff::default();
+        for (extension, command) in shortcuts {
+            off.set(extension, command, true);
+        }
+        off
+    }
+
+    /// Where the initial press of `chord` goes, the page having the
+    /// keyboard or (`egui`) a field of the chrome.
+    fn press(egui: bool, chord: KeyChord, chords: &[ExtensionChord<'_>]) -> KeyRoute {
+        route_key(
+            egui,
+            true,
+            false,
+            chord.modifiers,
+            chord.code,
+            &mac(),
+            chords,
+        )
+    }
+
+    #[test]
+    fn a_switched_off_shortcut_is_not_listed_and_its_extensions_others_are() {
+        let extensions = [extension(
+            "aaa",
+            true,
+            &[
+                ("_execute_action", Some(cmd_e())),
+                ("save", Some(alt_shift_y())),
+            ],
+        )];
+        let off = switched_off(&[("aaa", "_execute_action")]);
+        assert_eq!(
+            extension_chords(&extensions, &off),
+            [ExtensionChord {
+                chord: alt_shift_y(),
+                extension: "aaa",
+                name: "save",
+            }]
+        );
+        // A named command is switched the same way.
+        let off = switched_off(&[("aaa", "save")]);
+        assert_eq!(
+            extension_chords(&extensions, &off),
+            [ExtensionChord {
+                chord: cmd_e(),
+                extension: "aaa",
+                name: "_execute_action",
+            }]
+        );
+        // The switch names a command of an extension: the same name in
+        // another extension, or a name nobody declares, takes nothing away.
+        let off = switched_off(&[("zzz", "save"), ("aaa", "gone")]);
+        assert_eq!(extension_chords(&extensions, &off).len(), 2);
+    }
+
+    /// The key of a shortcut that is off goes where it would go had the
+    /// extension suggested none: to the page, or to the chrome's field.
+    #[test]
+    fn the_key_of_a_switched_off_shortcut_goes_to_the_page() {
+        let extensions = [extension(
+            "aaa",
+            true,
+            &[("_execute_action", Some(cmd_e()))],
+        )];
+        let on = extension_chords(&extensions, &ShortcutsOff::default());
+        assert_eq!(press(false, cmd_e(), &on), KeyRoute::Extension(0));
+        assert_eq!(press(true, cmd_e(), &on), KeyRoute::Extension(0));
+        let off = switched_off(&[("aaa", "_execute_action")]);
+        let chords = extension_chords(&extensions, &off);
+        assert_eq!(press(false, cmd_e(), &chords), KeyRoute::Page);
+        assert_eq!(press(true, cmd_e(), &chords), KeyRoute::Egui);
+    }
+
+    /// The order rule is unchanged: the first shortcut listed that can
+    /// fire wins. One that is off cannot fire, so it holds the chord for
+    /// nobody, as a disabled extension's does not.
+    #[test]
+    fn a_switched_off_shortcut_leaves_its_chord_to_the_next_that_declares_it() {
+        let extensions = [
+            extension("aaa", true, &[("open", Some(cmd_e()))]),
+            extension("ccc", true, &[("other", Some(cmd_e()))]),
+        ];
+        let off = switched_off(&[("aaa", "open")]);
+        let chords = extension_chords(&extensions, &off);
+        let KeyRoute::Extension(taker) = press(false, cmd_e(), &chords) else {
+            panic!("ccc declares the chord and is on");
+        };
+        assert_eq!(chords[taker].extension, "ccc");
+        assert_eq!(chords[taker].name, "other");
+        // Within one extension too: its second command gets the keys.
+        let extensions = [extension(
+            "aaa",
+            true,
+            &[("open", Some(cmd_e())), ("close", Some(cmd_e()))],
+        )];
+        let chords = extension_chords(&extensions, &off);
+        let taker = extension_taking(&chords, cmd_e()).expect("close declares it");
+        assert_eq!(chords[taker].name, "close");
+        // Both off: the page's.
+        let off = switched_off(&[("aaa", "open"), ("aaa", "close")]);
+        let chords = extension_chords(&extensions, &off);
+        assert_eq!(press(false, cmd_e(), &chords), KeyRoute::Page);
+    }
+
+    #[test]
+    fn the_keymap_still_beats_an_extensions_chord_on_or_off() {
+        let cmd_t = KeyChord::new(Modifiers::META, Code::KeyT);
+        let extensions = [
+            extension("aaa", true, &[("open", Some(cmd_t))]),
+            extension("ccc", true, &[("other", Some(cmd_t))]),
+        ];
+        for off in [
+            ShortcutsOff::default(),
+            switched_off(&[("aaa", "open")]),
+            switched_off(&[("aaa", "open"), ("ccc", "other")]),
+        ] {
+            let chords = extension_chords(&extensions, &off);
+            assert_eq!(
+                press(false, cmd_t, &chords),
+                KeyRoute::Command(CommandKind::NewTab)
+            );
+            assert_eq!(
+                press(true, cmd_t, &chords),
+                KeyRoute::Command(CommandKind::NewTab)
+            );
+        }
     }
 
     #[test]
@@ -523,7 +666,7 @@ mod tests {
             true,
             &[("open", Some(cmd_e())), ("close", Some(cmd_e()))],
         )];
-        let chords = extension_chords(&extensions);
+        let chords = extension_chords(&extensions, &ShortcutsOff::default());
         assert_eq!(extension_taking(&chords, cmd_e()), Some(0));
         assert_eq!(chords[0].name, "open");
     }
@@ -531,7 +674,7 @@ mod tests {
     #[test]
     fn extension_taking_ignores_a_lock_modifier_on_the_chord_asked_about() {
         let extensions = [extension("aaa", true, &[("open", Some(cmd_e()))])];
-        let chords = extension_chords(&extensions);
+        let chords = extension_chords(&extensions, &ShortcutsOff::default());
         // A struct literal, as a caller may build it: Cmd+E with Caps Lock held.
         let locked = KeyChord {
             modifiers: Modifiers::META | Modifiers::CAPS_LOCK,
@@ -546,7 +689,7 @@ mod tests {
             extension("aaa", true, &[("open", Some(cmd_e()))]),
             extension("ccc", true, &[("other", Some(cmd_e()))]),
         ];
-        let chords = extension_chords(&extensions);
+        let chords = extension_chords(&extensions, &ShortcutsOff::default());
         let r = route_key(
             false,
             true,
