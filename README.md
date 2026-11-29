@@ -490,14 +490,25 @@ The engine contract, in `osmena-engine`:
   by store URL or id, and lists each extension's shortcuts. One that will
   not run its command is marked "Not active" with the reason:
   the keymap holds its keys, another command holds them, or the extension
-  is off. Pinned extensions sit as icons beside the
+  is off. A shortcut the extension suggests keys for has a checkbox in
+  front of it: cleared, the shortcut is off ("Off: … is left to the
+  page") and its keys go where they would had the extension suggested
+  none, to the page or to the next extension that suggests them, while
+  the extension's action still runs on a click. The switch is kept by
+  extension id and command name (`[extension_shortcuts_off]` in
+  `settings.toml`, a line per extension: `<id> = ["_execute_action"]`),
+  so it holds across an update that suggests other keys and for an
+  extension that is removed and comes back. The engine is not told of
+  it: the extension itself (`chrome.commands.getAll`) still reads the
+  shortcut its manifest suggests. Pinned extensions sit as icons beside the
   address bar; clicking one opens the popup under it, or runs the action
   when it has no popup. On an engine with `side_panels`, a panel an
   extension opens sits at the page's right edge under a header with its
   icon, its name (or its id) and a close control; the puzzle menu's
   "Close side panel" closes it. The model only
-  holds the list (`Browser::extensions`) and the pinned ids
-  (`pinned_extensions` in `settings.toml`); installing, enabling, and
+  holds the list (`Browser::extensions`), the pinned ids
+  (`pinned_extensions` in `settings.toml`) and the switched-off
+  shortcuts; installing, enabling, and
   running them is the engine's, through `Engine::install_extension`
   and its siblings, and the engine reports every change with
   `EngineEvent::ExtensionsChanged`.
@@ -572,7 +583,8 @@ The engine contract, in `osmena-engine`:
   or outside a bundle, nothing of it shows. Not on Windows yet.
 - **Settings** (`settings.toml`): homepage, new-tab URL, the search
   provider, a chrome colour per profile, the title bar switch, the
-  pinned extensions, the session-restore switch, the default-browser
+  pinned extensions, the extension shortcuts switched off
+  (`[extension_shortcuts_off]`), the session-restore switch, the default-browser
   offer (`check_default_browser`), the bookmarks bar switch and the
   group the last bookmark went to, the default page zoom, `[downloads]`
   (the directory and whether to ask each time), `[launch]` (the

@@ -5,9 +5,13 @@ model, the egui chrome, and the winit application, generic over an engine
 trait. The browsers are separate repositories that depend on these crates by
 git revision. `README.md` has the crate table and the engine contract.
 
-_Last updated: 2026-11-28 (an editing command from the macOS menu bar
-goes where a key would: `routing::edit_target`, the convention "Menus
-are native"; before that 2026-11-27, tab dragging: on macOS a press on the strip
+_Last updated: 2026-11-29 (an extension's shortcut can be switched off:
+`Settings::extension_shortcuts_off`, `Command::SetExtensionShortcut`,
+the filter in `input::extension_chords`, the settings window's row and
+its sheet; see the convention "Extensions are the engine's" and the
+status section of that date; before that 2026-11-28, an editing command
+from the macOS menu bar goes where a key would: `routing::edit_target`,
+the convention "Menus are native"; before that 2026-11-27, tab dragging: on macOS a press on the strip
 is the chrome's and not the title bar's, `titlebar.rs`; a drag that
 outlives a lost pointer, ends on Escape, detaches off the strip and
 tears off into a window under the pointer; drops at the gap of another
@@ -94,7 +98,9 @@ an engine crate.
   `crates/osmena-chrome/assets/{icons,avatars}` changed (needs
   `fonttools` and `skia-pathops`; `--preview <dir>` for a quick look).
 - `cargo test -p osmena-chrome sheet -- --ignored` for pictures of the
-  chrome in `target/sheets`, no window needed.
+  chrome in `target/sheets`, no window needed; `cargo test -p
+  osmena-shell sheet -- --ignored` for the settings window's Extensions
+  section.
 
 No engine is needed; the workspace builds in under a minute.
 
@@ -188,6 +194,27 @@ No engine is needed; the workspace builds in under a minute.
   and the pinned actions only when `extensions` is `Some`; pinned ids
   live in `Settings::pinned_extensions`, kept even for an extension that
   is gone. An engine without extensions (`None`) needs none of this.
+  A shortcut is the extension's suggestion (`Extension::commands[i]
+  .chord`) and the shell's to honour: the keymap first, then the
+  commands in the list's order, the first that can fire winning a
+  chord. The user can switch one off: `Settings::
+  extension_shortcuts_off` (`ShortcutsOff`, by extension id and
+  command name, never by the keys, and kept for an extension that is
+  gone, like the pins), changed only by `Command::
+  SetExtensionShortcut`. The switch acts in exactly one place,
+  `input::extension_chords`, which leaves a switched-off shortcut out
+  of what `route_key` is given; so the key goes to the page as if
+  nothing had been suggested, the next command that declares the chord
+  gets it, and nothing else (the toolbar action's click,
+  `Command::ExtensionCommand`, the engine) knows of the switch. Do
+  not teach `route_key` or `dispatch` about it. The settings window's
+  row asks `shortcut_verdict` (keymap first, then `Off`) and the same
+  chord list; its helpers (`shortcut_row`, `shortcut_switch`,
+  `switch_command`) are pure and tested, and
+  `sheet_of_the_extensions_section` draws the section for the eye. The
+  engine is not told: an extension's own `chrome.commands.getAll`
+  still reports the suggested shortcut, and telling it would be a new
+  defaulted `Engine` method.
 - **Bookmarks are the model's; the star, the bar and the menus are
   views of it.** `Bookmarks` (`bookmarks.rs`) is flat groups of pages;
   the group named `Bookmarks::BAR` is what the bar shows, and
@@ -769,6 +796,54 @@ No engine is needed; the workspace builds in under a minute.
 - Commit to `main` unless asked for a branch. Conventional Commits.
 - The browsers' own docs (`README.md`, `CLAUDE.md`) describe what each one
   adds; the shared behaviour is documented here only.
+
+## Status and handoff (2026-11-29, an extension's shortcut off)
+
+The owner's report: an extension's suggested shortcut (a password
+manager's Ctrl+Shift+X, Cmd+Shift+X on macOS) took the key from the
+page, where it is strikethrough in a document editor, and nothing
+could turn it off.
+
+What changed: `osmena-core` has `ShortcutsOff` (`extension.rs`),
+`Settings::extension_shortcuts_off`, `Command::SetExtensionShortcut`,
+and `ShortcutVerdict::Off` behind a third argument of
+`shortcut_verdict`; `osmena-chrome`'s `input::extension_chords` takes
+the setting and filters; `osmena-shell`'s settings window draws a
+checkbox per shortcut that has keys (`draw_extensions`,
+`shortcut_line` for the lines without one, the first column 270
+points wide for the reason to fit behind the switch) and
+`BrowserWindow` passes the setting when it gathers the chords. The
+shell's tests compile the chrome's `raster.rs` by path (`lib.rs`) for
+`sheet_of_the_extensions_section`. No trait of `osmena-engine`
+changed. Made on the branch `shortcut-switch` in a worktree
+(`.worktrees/shortcut-switch/osmena`), not merged, not pushed.
+
+Verified: the workspace's tests, clippy with `-D warnings`, `cargo fmt
+--all --check`; each new test failed before its change. The section
+was looked at in the sheet, light and dark (Shell swatch, two pixels
+per point): the switch, the keys, the "Off" line and the "Not active"
+lines stand as meant.
+
+Not verified: anything in a real browser, since neither browser pins
+this revision yet. So nobody has pressed the key: that Cmd+Shift+X
+reaches a page's editor once the shortcut is off, that the checkbox
+takes a click in the real window and the file is written, that a
+second window routes by the new setting at once (it reads
+`browser.settings` on every key, so it should). Windows and Linux:
+nothing was run there.
+
+Left, and known:
+
+- The engine still tells the extension its shortcut is assigned
+  (`chrome.commands.getAll`), so an extension's own options page may
+  show keys that do nothing here.
+- In the dark theme an unchecked box is faint on an unstriped row, as
+  "In toolbar" unchecked already was; the "Off" line under it says
+  what the box does not.
+- `Command::UninstallExtension` unpins but leaves the switch, by
+  design: a reinstall finds its shortcut still off.
+- The keys cannot be changed, only switched off: remapping an
+  extension's shortcut is not in this change.
 
 ## Status and handoff (2026-11-27, tab dragging)
 
