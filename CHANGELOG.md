@@ -121,6 +121,41 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Added
 
+- An extension's keyboard shortcut can be switched off, one shortcut at
+  a time, so that the page keeps the keys (an extension that suggests
+  Ctrl+Shift+X, Cmd+Shift+X on macOS, no longer has to take
+  strikethrough from a document editor). In the settings window's
+  Extensions section every shortcut an extension suggests keys for has
+  a checkbox in front of it; cleared, the row still shows the keys and
+  says "Off: … is left to the page", and the key goes where it would
+  had the extension suggested none: to the page, or to a field of the
+  chrome, or to the next extension that suggests the same keys. A
+  shortcut whose keys the keymap holds keeps its "Not active" line and
+  has the checkbox all the same. The extension's toolbar action still
+  runs on a click, and the action's shortcut (`_execute_action`) and a
+  named command's are switched alike. The switch is kept per profile
+  by extension id and command name, not by the keys, as
+  `[extension_shortcuts_off]` in `settings.toml` (`<extension id> =
+  ["<command>", …]`; absent while none is off, and an older file
+  loads with every shortcut on), so it outlives an update that
+  suggests other keys and an extension that is removed and installed
+  again. In the model: `Settings::extension_shortcuts_off`
+  (`ShortcutsOff`) and `Command::SetExtensionShortcut { extension,
+  command, enabled }`, which answers `EngineAction::SaveSettings` only
+  when something changed and does not ask that the extension or the
+  command be installed. The engine is not told: no trait of
+  `osmena-engine` changed, `Extension::commands` still carries the
+  suggested chord, and what the extension itself reads
+  (`chrome.commands.getAll`) still reports the shortcut as assigned. A
+  browser that wants the extension to see the switch would need a new
+  call on `Engine` for it; neither browser needs a change beyond its
+  pin (and the two `Changed` entries above, if it calls those
+  functions).
+- The settings window has a sheet of its own: `cargo test -p
+  osmena-shell sheet -- --ignored` writes pictures of the Extensions
+  section to `target/sheets`, light and dark, through the chrome's
+  rasteriser (`raster.rs`, compiled into the shell's tests too).
+
 - A drag scrolls a crowded strip. While the pointer of a drag is held
   near an end of the row that has tabs out of sight past it, the row
   scrolls that way at a steady pace, so a tab (or a folder) can be

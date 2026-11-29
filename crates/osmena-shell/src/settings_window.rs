@@ -14,7 +14,8 @@ use osmena_chrome::{icon, keyutils, theme};
 use osmena_core::extension::{ExtensionCommand, ShortcutVerdict, shortcut_verdict};
 use osmena_core::{
     BlockedSites, BookmarksFile, Brand, Command, CommandKind, DefaultBrowser, Extension,
-    ExtensionSource, ExtensionSupport, KeyChord, Keymap, Platform, Settings, UpdateStatus,
+    ExtensionSource, ExtensionSupport, KeyChord, Keymap, Platform, Settings, ShortcutsOff,
+    UpdateStatus,
 };
 use osmena_engine::{Engine, EngineError, PhysicalSize, Surface};
 use winit::dpi::LogicalSize;
@@ -1014,9 +1015,11 @@ fn draw_updates(
 /// The installed extensions, each with its switches, its shortcuts, and
 /// the ways to add one. Enabling, removing, and installing go to the
 /// engine as commands; pinning is a setting. Each shortcut shows its
-/// keys, and one that will not run its command is marked "Not active"
-/// with the reason (`shortcut_row`): the keymap holds the keys, another
-/// command holds them, or the extension is off.
+/// keys behind a switch (`shortcut_switch`), which is a command too:
+/// switched off, the keys are the page's. One that will not run its
+/// command says why (`shortcut_row`): "Not active" when the keymap holds
+/// the keys, another command holds them, or the extension is off; "Off"
+/// when the user switched it off.
 fn draw_extensions(
     ui: &mut egui::Ui,
     settings: &mut Settings,
@@ -1046,8 +1049,9 @@ fn draw_extensions(
                 ui.vertical(|ui| {
                     // A fixed column, or a long description squeezes the
                     // name into a sliver while the switches take the rest.
-                    ui.set_min_width(240.0);
-                    ui.set_max_width(240.0);
+                    // Wide enough for a shortcut's reason behind its switch.
+                    ui.set_min_width(EXTENSION_COLUMN);
+                    ui.set_max_width(EXTENSION_COLUMN);
                     ui.label(egui::RichText::new(&extension.name).strong());
                     let detail = if extension.description.is_empty() {
                         format!("Version {}", extension.version)
@@ -1058,17 +1062,27 @@ fn draw_extensions(
                         .on_hover_text(&extension.description);
                     for command in &extension.commands {
                         let (text, taken) =
-                            shortcut_row(keymap, extensions, &chords, extension, command);
-                        ui.add(egui::Label::new(egui::RichText::new(&text).small()).truncate())
-                            .on_hover_text(&text);
+                            shortcut_row(keymap, extensions, &chords, extension, command, &off);
+                        match shortcut_switch(extension, command, &off) {
+                            Some(mut on) => {
+                                let switch = ui
+                                    .scope(|ui| {
+                                        // One line, like the rows without a switch.
+                                        ui.style_mut().wrap_mode =
+                                            Some(egui::TextWrapMode::Truncate);
+                                        ui.checkbox(&mut on, egui::RichText::new(&text).small())
+                                    })
+                                    .inner
+                                    .on_hover_text(SHORTCUT_SWITCH_HINT);
+                                if switch.changed() {
+                                    commands.push(switch_command(extension, command, on));
+                                }
+                            }
+                            None => shortcut_line(ui, egui::RichText::new(&text).small()),
+                        }
                         if let Some(taken) = taken {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&taken).small().color(note_ink),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(&taken);
+                            let note = egui::RichText::new(&taken).small().color(note_ink);
+                            shortcut_line(ui, note);
                         }
                     }
                 });
@@ -1139,6 +1153,25 @@ fn draw_extensions(
     }
 }
 
+/// A line of a shortcut's row that has no switch of its own (a command
+/// without keys, or the reason a shortcut does not run), set in by a
+/// switch's width so it stands under the switched rows' text.
+fn shortcut_line(ui: &mut egui::Ui, text: egui::RichText) {
+    let indent = ui.spacing().icon_width + ui.spacing().icon_spacing;
+    let hover = text.text().to_string();
+    // A frame, not a horizontal layout: that would give the line a
+    // button's height.
+    egui::Frame::NONE
+        .inner_margin(egui::Margin {
+            left: indent.round() as i8,
+            ..egui::Margin::ZERO
+        })
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(text).truncate())
+                .on_hover_text(hover);
+        });
+}
+
 /// Pin or unpin `extension` in the settings, keeping the order of the rest.
 fn set_pinned(settings: &mut Settings, extension: &str, pinned: bool) {
     let list = &mut settings.pinned_extensions;
@@ -1150,24 +1183,42 @@ fn set_pinned(settings: &mut Settings, extension: &str, pinned: bool) {
     }
 }
 
+/// The width of the Extensions section's first column: the name, the
+/// description and the shortcuts.
+const EXTENSION_COLUMN: f32 = 270.0;
+
+/// What the pointer is told over a shortcut's switch.
+const SHORTCUT_SWITCH_HINT: &str =
+    "Use this shortcut. Switched off, its keys go to the page instead.";
+
 /// One shortcut under an extension in the Extensions section: what it
-/// does with its keys, and, when the keymap holds those keys, the
-/// action that has them. A command without a description is named by
-/// what its reserved name means, or by its name.
+/// does with its keys, and, when the key does not run it, why: the
+/// keymap holds those keys (the action that has them), the user switched
+/// the shortcut off (`off`), or another command has them. A command
+/// without a description is named by what its reserved name means, or by
+/// its name.
 fn shortcut_row(
     keymap: &Keymap,
     extensions: &[Extension],
     chords: &[input::ExtensionChord<'_>],
     owner: &Extension,
     command: &ExtensionCommand,
+    off: &ShortcutsOff,
 ) -> (String, Option<String>) {
     let what = command_what(command);
-    // The switch is the model's so far; the row learns of it next.
-    match shortcut_verdict(keymap, command, false) {
+    let switched_off = off.is_off(&owner.id, &command.name);
+    match shortcut_verdict(keymap, command, switched_off) {
         ShortcutVerdict::Unassigned => (format!("{what}: no shortcut"), None),
-        ShortcutVerdict::Free(chord) | ShortcutVerdict::Off(chord) => {
+        ShortcutVerdict::Free(chord) => {
             let note = free_shortcut_note(extensions, chords, owner, command, chord);
             (format!("{what}: {}", describe_chord(chord)), note)
+        }
+        ShortcutVerdict::Off(chord) => {
+            let keys = describe_chord(chord);
+            (
+                format!("{what}: {keys}"),
+                Some(format!("Off: {keys} is left to the page")),
+            )
         }
         ShortcutVerdict::Overridden { chord, by } => {
             let keys = describe_chord(chord);
@@ -1179,6 +1230,27 @@ fn shortcut_row(
                 )),
             )
         }
+    }
+}
+
+/// The switch in a shortcut's row: none where the extension suggests no
+/// keys (there is nothing to switch), else whether the shortcut is on.
+/// It is there whoever holds the keys, the keymap included, since the
+/// switch is the user's and stands whatever the keymap does later.
+fn shortcut_switch(
+    owner: &Extension,
+    command: &ExtensionCommand,
+    off: &ShortcutsOff,
+) -> Option<bool> {
+    command.chord.map(|_| !off.is_off(&owner.id, &command.name))
+}
+
+/// What flipping a row's switch asks for.
+fn switch_command(owner: &Extension, command: &ExtensionCommand, enabled: bool) -> Command {
+    Command::SetExtensionShortcut {
+        extension: owner.id.clone(),
+        command: command.name.clone(),
+        enabled,
     }
 }
 
@@ -1288,8 +1360,9 @@ fn draw_blocked_sites(
             // A BTreeSet: the sites come out in alphabetical order.
             for site in &section.blocked.sites {
                 ui.vertical(|ui| {
-                    ui.set_min_width(240.0);
-                    ui.set_max_width(240.0);
+                    // Wide enough for a shortcut's reason behind its switch.
+                    ui.set_min_width(EXTENSION_COLUMN);
+                    ui.set_max_width(EXTENSION_COLUMN);
                     ui.label(site);
                 });
                 if ui.button("Remove").clicked() {
@@ -1732,16 +1805,309 @@ mod tests {
     }
 
     /// The row of command `command` of extension `owner` in `extensions`,
-    /// as the Extensions section draws it.
+    /// as the Extensions section draws it, no shortcut switched off.
     fn row_of(
         keymap: &Keymap,
         extensions: &[Extension],
         owner: usize,
         command: usize,
     ) -> (String, Option<String>) {
-        let chords = input::extension_chords(extensions, &Default::default());
+        row_with(keymap, extensions, &ShortcutsOff::default(), owner, command)
+    }
+
+    /// The same row with the shortcuts in `off` switched off.
+    fn row_with(
+        keymap: &Keymap,
+        extensions: &[Extension],
+        off: &ShortcutsOff,
+        owner: usize,
+        command: usize,
+    ) -> (String, Option<String>) {
+        let chords = input::extension_chords(extensions, off);
         let owner = &extensions[owner];
-        shortcut_row(keymap, extensions, &chords, owner, &owner.commands[command])
+        shortcut_row(
+            keymap,
+            extensions,
+            &chords,
+            owner,
+            &owner.commands[command],
+            off,
+        )
+    }
+
+    /// The shortcuts switched off: each `(extension, command)` given.
+    fn switched_off(shortcuts: &[(&str, &str)]) -> ShortcutsOff {
+        let mut off = ShortcutsOff::default();
+        for (extension, command) in shortcuts {
+            off.set(extension, command, true);
+        }
+        off
+    }
+
+    /// A picture of the Extensions section, for judging the rows by eye:
+    /// `cargo test -p osmena-shell sheet -- --ignored` writes it to
+    /// `target/sheets` (or `OSMENA_SHEET_DIR`), light and dark. One
+    /// extension with a shortcut on, one switched off, one the keymap
+    /// holds and a command with no keys; a second that loses a chord to
+    /// the first; a third that is disabled.
+    #[test]
+    #[ignore = "writes pictures of the settings window's Extensions section to target/sheets"]
+    fn sheet_of_the_extensions_section() {
+        let keymap = Keymap::defaults(Platform::MacOs);
+        let cmd_shift_x = KeyChord::new(Modifiers::META | Modifiers::SHIFT, Code::KeyX);
+        let cmd_shift_l = KeyChord::new(Modifiers::META | Modifiers::SHIFT, Code::KeyL);
+        let cmd_t = KeyChord::new(Modifiers::META, Code::KeyT);
+        let mut vault = extension_named(
+            "vault",
+            "Vault",
+            true,
+            vec![
+                extension_command("_execute_action", "", Some(cmd_shift_x)),
+                extension_command("lock", "Lock the vault", Some(cmd_shift_l)),
+                extension_command("new-item", "New item", Some(cmd_t)),
+                extension_command("generate", "Generate a password", None),
+            ],
+        );
+        vault.description = "Passwords, kept".to_string();
+        let extensions = [
+            vault,
+            extension_named(
+                "notes",
+                "Notes",
+                true,
+                vec![extension_command("save", "Save a note", Some(cmd_shift_l))],
+            ),
+            extension_named(
+                "reader",
+                "Reader",
+                false,
+                vec![extension_command(
+                    "open",
+                    "Open the reader",
+                    Some(cmd_shift_x),
+                )],
+            ),
+        ];
+        let support = ExtensionSupport {
+            store_name: "Store",
+            store_url: "https://store.example/",
+            store_item_id: store_id,
+            side_panels: false,
+        };
+        let dir = match std::env::var_os("OSMENA_SHEET_DIR") {
+            Some(dir) => std::path::PathBuf::from(dir),
+            None => {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/sheets")
+            }
+        };
+        for dark in [false, true] {
+            let mut settings = Settings {
+                chrome_color: osmena_core::ChromeColor::Shell,
+                pinned_extensions: vec!["vault".to_string()],
+                extension_shortcuts_off: switched_off(&[("vault", "_execute_action")]),
+                ..Settings::default()
+            };
+            let mut store_input = String::new();
+            let mut store_notice = None;
+            let mut commands = Vec::new();
+            let size = egui::Vec2::new(720.0, 330.0);
+            let picture = crate::raster::render(2.0, size, dark, egui::Color32::WHITE, |ui| {
+                theme::tint(ui.ctx(), settings.chrome_color);
+                let mut section = ExtensionsSection {
+                    extensions: &extensions,
+                    support: &support,
+                    store_input: &mut store_input,
+                    store_notice: &mut store_notice,
+                    commands: &mut commands,
+                };
+                egui::CentralPanel::default().show_inside(ui, |ui| {
+                    ui.heading("Extensions");
+                    ui.add_space(8.0);
+                    let mut activity = FormActivity::default();
+                    draw_extensions(ui, &mut settings, &mut section, &keymap, &mut activity);
+                });
+            });
+            let theme = if dark { "dark" } else { "light" };
+            picture.save_png(&dir.join(format!("settings-extensions-{theme}.png")));
+        }
+    }
+
+    #[test]
+    fn a_switched_off_shortcut_keeps_its_keys_in_the_row_and_says_it_is_off() {
+        let keymap = Keymap::defaults(Platform::Windows);
+        let ctrl_shift_x = KeyChord::new(Modifiers::CONTROL | Modifiers::SHIFT, Code::KeyX);
+        let extensions = [extension_named(
+            "vault",
+            "Vault",
+            true,
+            vec![
+                extension_command("_execute_action", "", Some(ctrl_shift_x)),
+                extension_command("lock", "Lock the vault", Some(ctrl_shift_x)),
+            ],
+        )];
+        let off = switched_off(&[("vault", "_execute_action")]);
+        assert_eq!(
+            row_with(&keymap, &extensions, &off, 0, 0),
+            (
+                "Activate the extension: Ctrl+Shift+X".to_string(),
+                Some("Off: Ctrl+Shift+X is left to the page".to_string())
+            )
+        );
+        // The keys are then the next command's that declares them, and
+        // its row is live; a named command is switched off the same way.
+        assert_eq!(
+            row_with(&keymap, &extensions, &off, 0, 1),
+            ("Lock the vault: Ctrl+Shift+X".to_string(), None)
+        );
+        let both = switched_off(&[("vault", "_execute_action"), ("vault", "lock")]);
+        assert_eq!(
+            row_with(&keymap, &extensions, &both, 0, 1),
+            (
+                "Lock the vault: Ctrl+Shift+X".to_string(),
+                Some("Off: Ctrl+Shift+X is left to the page".to_string())
+            )
+        );
+    }
+
+    #[test]
+    fn a_switched_off_shortcut_holds_no_chord_for_a_later_extension() {
+        let keymap = Keymap::defaults(Platform::Windows);
+        let ctrl_e = KeyChord::new(Modifiers::CONTROL, Code::KeyE);
+        let extensions = [
+            extension_named(
+                "reader",
+                "Reader",
+                true,
+                vec![extension_command("open", "Open the reader", Some(ctrl_e))],
+            ),
+            extension_named(
+                "notes",
+                "Notes",
+                true,
+                vec![extension_command("save", "Save a note", Some(ctrl_e))],
+            ),
+        ];
+        let off = switched_off(&[("reader", "open")]);
+        assert_eq!(
+            row_with(&keymap, &extensions, &off, 1, 0),
+            ("Save a note: Ctrl+E".to_string(), None)
+        );
+        // The other way about, the earlier one is live and the later is
+        // off by the user's choice, which is what its row says.
+        let off = switched_off(&[("notes", "save")]);
+        assert_eq!(
+            row_with(&keymap, &extensions, &off, 0, 0),
+            ("Open the reader: Ctrl+E".to_string(), None)
+        );
+        assert_eq!(
+            row_with(&keymap, &extensions, &off, 1, 0),
+            (
+                "Save a note: Ctrl+E".to_string(),
+                Some("Off: Ctrl+E is left to the page".to_string())
+            )
+        );
+    }
+
+    #[test]
+    fn the_keymap_line_stands_for_a_switched_off_shortcut_too() {
+        let keymap = Keymap::defaults(Platform::Windows);
+        let ctrl_t = KeyChord::new(Modifiers::CONTROL, Code::KeyT);
+        let extensions = [extension_named(
+            "reader",
+            "Reader",
+            true,
+            vec![extension_command("open", "Open the reader", Some(ctrl_t))],
+        )];
+        let off = switched_off(&[("reader", "open")]);
+        assert_eq!(
+            row_with(&keymap, &extensions, &off, 0, 0),
+            (
+                "Open the reader: Ctrl+T".to_string(),
+                Some("Not active: Ctrl+T is the shortcut for New tab".to_string())
+            )
+        );
+    }
+
+    #[test]
+    fn a_switched_off_shortcut_of_a_disabled_extension_says_it_is_off() {
+        let keymap = Keymap::defaults(Platform::Windows);
+        let ctrl_e = KeyChord::new(Modifiers::CONTROL, Code::KeyE);
+        let extensions = [extension_named(
+            "reader",
+            "Reader",
+            false,
+            vec![extension_command("open", "Open the reader", Some(ctrl_e))],
+        )];
+        let off = switched_off(&[("reader", "open")]);
+        assert_eq!(
+            row_with(&keymap, &extensions, &off, 0, 0).1.as_deref(),
+            Some("Off: Ctrl+E is left to the page")
+        );
+    }
+
+    /// The row's switch: none where there are no keys to switch, else
+    /// whether the shortcut is on, whatever else holds the keys.
+    #[test]
+    fn a_row_has_a_switch_only_where_the_extension_suggests_keys() {
+        let ctrl_e = KeyChord::new(Modifiers::CONTROL, Code::KeyE);
+        let ctrl_t = KeyChord::new(Modifiers::CONTROL, Code::KeyT);
+        let reader = extension_named(
+            "reader",
+            "Reader",
+            true,
+            vec![
+                extension_command("open", "Open the reader", Some(ctrl_e)),
+                extension_command("close", "Close the reader", None),
+                extension_command("new", "New note", Some(ctrl_t)),
+            ],
+        );
+        let none = ShortcutsOff::default();
+        assert_eq!(
+            shortcut_switch(&reader, &reader.commands[0], &none),
+            Some(true)
+        );
+        assert_eq!(shortcut_switch(&reader, &reader.commands[1], &none), None);
+        assert_eq!(
+            shortcut_switch(&reader, &reader.commands[2], &none),
+            Some(true)
+        );
+        let off = switched_off(&[("reader", "open"), ("reader", "close"), ("reader", "new")]);
+        assert_eq!(
+            shortcut_switch(&reader, &reader.commands[0], &off),
+            Some(false)
+        );
+        assert_eq!(shortcut_switch(&reader, &reader.commands[1], &off), None);
+        // Held by the keymap (Ctrl+T): the switch still shows and can be
+        // set, for the day the keymap lets the keys go.
+        assert_eq!(
+            shortcut_switch(&reader, &reader.commands[2], &off),
+            Some(false)
+        );
+        // Another extension's switch is not this one's.
+        let other = switched_off(&[("notes", "open")]);
+        assert_eq!(
+            shortcut_switch(&reader, &reader.commands[0], &other),
+            Some(true)
+        );
+    }
+
+    /// Flipping the row's switch is a command, for `dispatch` to carry out.
+    #[test]
+    fn flipping_a_rows_switch_asks_for_the_shortcut_by_extension_and_command() {
+        let reader = extension_named(
+            "reader",
+            "Reader",
+            true,
+            vec![extension_command("open", "Open the reader", None)],
+        );
+        assert_eq!(
+            switch_command(&reader, &reader.commands[0], false),
+            Command::SetExtensionShortcut {
+                extension: "reader".to_string(),
+                command: "open".to_string(),
+                enabled: false,
+            }
+        );
     }
 
     /// The row of one command of an extension that is the only one installed.

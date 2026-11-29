@@ -34,6 +34,15 @@ mod page;
 mod pinch;
 pub mod process;
 mod profiles;
+// The chrome's software rasteriser, compiled into this crate's tests as
+// well so the settings window has sheets of its own (`settings_window`'s
+// `sheet_…` tests): one file, two crates, since a test-only module is
+// not something another crate can import. It asks for `crate::theme`,
+// which the `use` below gives it here.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../osmena-chrome/src/raster.rs"]
+mod raster;
 mod repaint;
 mod settings_window;
 mod shell;
@@ -52,6 +61,9 @@ use osmena_core::profile::DEFAULT_PROFILE_NAME;
 use osmena_core::{Brand, EngineInfo, Profile};
 use osmena_engine::{Engine, EngineError, Waker};
 use winit::event_loop::{ControlFlow, EventLoop};
+
+#[cfg(test)]
+use osmena_chrome::theme;
 
 pub use osmena_chrome;
 pub use osmena_core;
