@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::brand::Brand;
+use crate::extension::ShortcutsOff;
 use crate::launch::{LaunchSettings, Units};
 use crate::profile::{Avatar, DEFAULT_PROFILE_NAME};
 
@@ -39,6 +40,11 @@ pub struct Settings {
     /// toolbar, in order. An id of an extension no longer installed is
     /// kept, so it comes back pinned if the extension does.
     pub pinned_extensions: Vec<String>,
+    /// The extension shortcuts switched off, by extension id and command
+    /// name: their keys go to the page. Kept for an extension no longer
+    /// installed, like the pins. Not written while none is off.
+    #[serde(skip_serializing_if = "ShortcutsOff::is_empty")]
+    pub extension_shortcuts_off: ShortcutsOff,
     /// Where address-bar text that is not a URL goes.
     pub search: UrlTemplate,
     /// How the profile presents itself and what it takes from the
@@ -88,6 +94,7 @@ impl Default for Settings {
             chrome_color: ChromeColor::default(),
             system_title_bar: false,
             pinned_extensions: Vec::new(),
+            extension_shortcuts_off: ShortcutsOff::default(),
             search: UrlTemplate::default(),
             profile: ProfileSettings::default(),
             check_for_updates: true,
@@ -516,6 +523,7 @@ mod tests {
             chrome_color: ChromeColor::Plum,
             system_title_bar: true,
             pinned_extensions: vec!["abc".to_string(), "def".to_string()],
+            extension_shortcuts_off: ShortcutsOff::default(),
             search: SearchSettings {
                 name: "Duck".to_string(),
                 url: "https://d.example/?q={query}".to_string(),
@@ -550,6 +558,64 @@ mod tests {
         assert!(text.contains("system_title_bar = true"), "{text}");
         assert!(text.contains("pinned_extensions = ["), "{text}");
         assert_eq!(Settings::parse(&text).unwrap(), s);
+    }
+
+    /// An extension's shortcut the user switched off is kept by
+    /// extension id and command name, a line per extension.
+    #[test]
+    fn switched_off_extension_shortcuts_round_trip_as_a_table_by_extension() {
+        let mut s = Settings::default();
+        let off = &mut s.extension_shortcuts_off;
+        assert!(off.set("nngceckbapebfimnlniiiahkandclblb", "lock", true));
+        assert!(off.set("nngceckbapebfimnlniiiahkandclblb", "_execute_action", true));
+        assert!(off.set("aapbdbdomjkkjkaonfhkkikfgjllcleb", "toggle", true));
+        let text = s.to_toml().unwrap();
+        let table = r#"[extension_shortcuts_off]
+aapbdbdomjkkjkaonfhkkikfgjllcleb = ["toggle"]
+nngceckbapebfimnlniiiahkandclblb = [
+    "_execute_action",
+    "lock",
+]
+"#;
+        assert!(text.contains(table), "{text}");
+        let back = Settings::parse(&text).unwrap();
+        assert_eq!(back, s);
+        let off = &back.extension_shortcuts_off;
+        assert!(off.is_off("nngceckbapebfimnlniiiahkandclblb", "lock"));
+        assert!(off.is_off("aapbdbdomjkkjkaonfhkkikfgjllcleb", "toggle"));
+        assert!(!off.is_off("aapbdbdomjkkjkaonfhkkikfgjllcleb", "lock"));
+    }
+
+    #[test]
+    fn a_file_from_before_the_switch_has_every_extension_shortcut_on() {
+        let old = r#"homepage = "https://a.example/"
+pinned_extensions = ["abc"]
+"#;
+        let s = Settings::parse(old).unwrap();
+        assert!(s.extension_shortcuts_off.is_empty());
+        assert!(!s.extension_shortcuts_off.is_off("abc", "_execute_action"));
+        // And a profile that switched none off writes no table.
+        let text = s.to_toml().unwrap();
+        assert!(!text.contains("extension_shortcuts_off"), "{text}");
+    }
+
+    /// The file is the user's to edit: a command named twice is one, and
+    /// an extension left with an empty list is none.
+    #[test]
+    fn a_hand_written_table_of_switched_off_shortcuts_is_read() {
+        let s = Settings::parse(
+            r#"[extension_shortcuts_off]
+abc = ["_execute_action", "_execute_action"]
+def = []
+"#,
+        )
+        .unwrap();
+        assert!(s.extension_shortcuts_off.is_off("abc", "_execute_action"));
+        assert!(!s.extension_shortcuts_off.is_off("def", "anything"));
+        let mut once = Settings::default();
+        once.extension_shortcuts_off
+            .set("abc", "_execute_action", true);
+        assert_eq!(s.to_toml().unwrap(), once.to_toml().unwrap());
     }
 
     #[test]

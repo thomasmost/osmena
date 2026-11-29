@@ -6,6 +6,16 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Changed
 
+- For a browser's own code, with the entry under Added below:
+  `Settings` has a new field, `extension_shortcuts_off` (a
+  `ShortcutsOff`, re-exported from `osmena_core`), so a `Settings`
+  literal that names every field needs it (`..Settings::default()`
+  does not). `shortcut_verdict` takes a third argument, whether the
+  user switched the shortcut off (`ShortcutsOff::is_off`), and
+  `ShortcutVerdict` has a new variant, `Off(KeyChord)`: a `match` on
+  it needs the arm. The keymap comes first, as in the key router: a
+  chord the keymap holds is `Overridden`, switched off or not.
+
 - `Command::MoveTabsToNewWindow` is a struct variant, `{ tabs, place,
   folder }` (it was `MoveTabsToNewWindow(Vec<TabId>)`), and
   `Command::MoveTabsToWindow` is `{ tabs, window, index, folder }` (it

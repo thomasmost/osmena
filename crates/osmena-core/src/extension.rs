@@ -5,6 +5,7 @@
 //!
 //! [`EngineEvent::ExtensionsChanged`]: crate::EngineEvent::ExtensionsChanged
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -64,6 +65,63 @@ pub struct ExtensionCommand {
     pub chord: Option<KeyChord>,
 }
 
+/// The extension shortcuts the user switched off
+/// (`[extension_shortcuts_off]` in `settings.toml`): for each extension
+/// id, the names of its commands whose suggested keys are left to the
+/// page. A shortcut is named by its command, not its keys, so the switch
+/// holds when an update of the extension suggests other keys; and by the
+/// names alone, so it is kept for an extension that is gone and found
+/// again if the extension comes back.
+///
+/// The engine is not told: what the extension itself reads of its
+/// commands is still what its manifest suggests.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "BTreeMap<String, BTreeSet<String>>")]
+pub struct ShortcutsOff(BTreeMap<String, BTreeSet<String>>);
+
+impl From<BTreeMap<String, BTreeSet<String>>> for ShortcutsOff {
+    /// As read from a file: an extension listed with no command is none.
+    fn from(mut by_extension: BTreeMap<String, BTreeSet<String>>) -> ShortcutsOff {
+        by_extension.retain(|_, commands| !commands.is_empty());
+        ShortcutsOff(by_extension)
+    }
+}
+
+impl ShortcutsOff {
+    /// Whether the shortcut of `extension`'s command `command` is
+    /// switched off.
+    pub fn is_off(&self, extension: &str, command: &str) -> bool {
+        self.0
+            .get(extension)
+            .is_some_and(|commands| commands.contains(command))
+    }
+
+    /// Switch the shortcut off (`off`) or back on; whether that changed
+    /// anything. Neither the extension nor the command has to be known.
+    pub fn set(&mut self, extension: &str, command: &str, off: bool) -> bool {
+        if off {
+            self.0
+                .entry(extension.to_string())
+                .or_default()
+                .insert(command.to_string())
+        } else {
+            let Some(commands) = self.0.get_mut(extension) else {
+                return false;
+            };
+            let was = commands.remove(command);
+            if commands.is_empty() {
+                self.0.remove(extension);
+            }
+            was
+        }
+    }
+
+    /// No shortcut is switched off.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 /// What becomes of an extension command's suggested shortcut. The
 /// keymap is resolved before any extension's chord, so a chord the
 /// keymap holds never reaches the extension.
@@ -77,18 +135,25 @@ pub enum ShortcutVerdict {
     /// The keymap holds the chord: the key runs `by`, not the
     /// extension's command.
     Overridden { chord: KeyChord, by: CommandKind },
+    /// The user switched the shortcut off and the keymap does not hold
+    /// the chord: the key is not this command's, and goes to whoever
+    /// would have it had the extension suggested none.
+    Off(KeyChord),
 }
 
-/// The verdict on `command`'s shortcut against `keymap` alone: the first
-/// lookup the key router makes. Which extension command holds a chord the
-/// keymap leaves free is not decided here: the key router's rule in the
-/// chrome decides it, and the settings window asks that rule when it draws
-/// the list.
-pub fn shortcut_verdict(keymap: &Keymap, command: &ExtensionCommand) -> ShortcutVerdict {
+/// The verdict on `command`'s shortcut against `keymap` and the user's
+/// switch (`off`: [`ShortcutsOff::is_off`] for the command). The keymap
+/// comes first, as it does for the key router: a chord it holds is
+/// `Overridden` whether or not the shortcut is switched off. Which
+/// extension command holds a chord that is free and on is not decided
+/// here: the key router's rule in the chrome decides it, and the settings
+/// window asks that rule when it draws the list.
+pub fn shortcut_verdict(keymap: &Keymap, command: &ExtensionCommand, off: bool) -> ShortcutVerdict {
     match command.chord {
         None => ShortcutVerdict::Unassigned,
         Some(chord) => match keymap.resolve(chord) {
             Some(by) => ShortcutVerdict::Overridden { chord, by },
+            None if off => ShortcutVerdict::Off(chord),
             None => ShortcutVerdict::Free(chord),
         },
     }
@@ -345,6 +410,26 @@ mod tests {
         assert_eq!(InstalledExtensions::load(&path).unwrap(), snapshot);
     }
 
+    #[test]
+    fn switching_a_shortcut_off_and_on_says_whether_anything_changed() {
+        let mut off = ShortcutsOff::default();
+        assert!(off.is_empty());
+        assert!(!off.is_off("aaaa", "open"));
+        assert!(off.set("aaaa", "open", true));
+        assert!(!off.set("aaaa", "open", true), "off already");
+        assert!(off.is_off("aaaa", "open"));
+        // By command and by extension: nothing else is off.
+        assert!(!off.is_off("aaaa", "close"));
+        assert!(!off.is_off("bbbb", "open"));
+        assert!(!off.set("bbbb", "open", false), "on already");
+        assert!(off.set("aaaa", "open", false));
+        assert!(!off.is_off("aaaa", "open"));
+        assert!(
+            off.is_empty(),
+            "no extension is left behind with no command"
+        );
+    }
+
     use crate::keymap::Platform;
     use keyboard_types::{Code, Modifiers};
 
@@ -362,15 +447,15 @@ mod tests {
         let ctrl_e = KeyChord::new(Modifiers::CONTROL, Code::KeyE);
         let ctrl_t = KeyChord::new(Modifiers::CONTROL, Code::KeyT);
         assert_eq!(
-            shortcut_verdict(&keymap, &shortcut(None)),
+            shortcut_verdict(&keymap, &shortcut(None), false),
             ShortcutVerdict::Unassigned
         );
         assert_eq!(
-            shortcut_verdict(&keymap, &shortcut(Some(ctrl_e))),
+            shortcut_verdict(&keymap, &shortcut(Some(ctrl_e)), false),
             ShortcutVerdict::Free(ctrl_e)
         );
         assert_eq!(
-            shortcut_verdict(&keymap, &shortcut(Some(ctrl_t))),
+            shortcut_verdict(&keymap, &shortcut(Some(ctrl_t)), false),
             ShortcutVerdict::Overridden {
                 chord: ctrl_t,
                 by: CommandKind::NewTab
@@ -379,7 +464,7 @@ mod tests {
         // The verdict follows the user's keymap, not the defaults.
         keymap.bind(ctrl_e, CommandKind::Find);
         assert_eq!(
-            shortcut_verdict(&keymap, &shortcut(Some(ctrl_e))),
+            shortcut_verdict(&keymap, &shortcut(Some(ctrl_e)), false),
             ShortcutVerdict::Overridden {
                 chord: ctrl_e,
                 by: CommandKind::Find
@@ -387,8 +472,33 @@ mod tests {
         );
         keymap.unbind(ctrl_t);
         assert_eq!(
-            shortcut_verdict(&keymap, &shortcut(Some(ctrl_t))),
+            shortcut_verdict(&keymap, &shortcut(Some(ctrl_t)), false),
             ShortcutVerdict::Free(ctrl_t)
+        );
+    }
+
+    #[test]
+    fn a_switched_off_shortcut_is_off_unless_the_keymap_has_its_keys_anyway() {
+        let keymap = Keymap::defaults(Platform::Windows);
+        let ctrl_e = KeyChord::new(Modifiers::CONTROL, Code::KeyE);
+        let ctrl_t = KeyChord::new(Modifiers::CONTROL, Code::KeyT);
+        assert_eq!(
+            shortcut_verdict(&keymap, &shortcut(Some(ctrl_e)), true),
+            ShortcutVerdict::Off(ctrl_e)
+        );
+        // The keymap's hold is the first thing true of the keys, switch
+        // or no switch.
+        assert_eq!(
+            shortcut_verdict(&keymap, &shortcut(Some(ctrl_t)), true),
+            ShortcutVerdict::Overridden {
+                chord: ctrl_t,
+                by: CommandKind::NewTab
+            }
+        );
+        // Nothing to switch off where no key is suggested.
+        assert_eq!(
+            shortcut_verdict(&keymap, &shortcut(None), true),
+            ShortcutVerdict::Unassigned
         );
     }
 }

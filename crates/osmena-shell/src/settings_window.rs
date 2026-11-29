@@ -1161,9 +1161,10 @@ fn shortcut_row(
     command: &ExtensionCommand,
 ) -> (String, Option<String>) {
     let what = command_what(command);
-    match shortcut_verdict(keymap, command) {
+    // The switch is the model's so far; the row learns of it next.
+    match shortcut_verdict(keymap, command, false) {
         ShortcutVerdict::Unassigned => (format!("{what}: no shortcut"), None),
-        ShortcutVerdict::Free(chord) => {
+        ShortcutVerdict::Free(chord) | ShortcutVerdict::Off(chord) => {
             let note = free_shortcut_note(extensions, chords, owner, command, chord);
             (format!("{what}: {}", describe_chord(chord)), note)
         }

@@ -351,6 +351,17 @@ pub enum Command {
         extension: String,
         enabled: bool,
     },
+    /// Switch the keyboard shortcut of `extension`'s command `command`
+    /// on or off (`Settings::extension_shortcuts_off`). Off, its keys go
+    /// to the page as if the extension had suggested none; the command
+    /// itself, and the toolbar action's click, are untouched. Taken for
+    /// an extension or a command that is not installed, too: the switch
+    /// is kept by name.
+    SetExtensionShortcut {
+        extension: String,
+        command: String,
+        enabled: bool,
+    },
     /// Remove `extension` for good; it is unpinned too.
     UninstallExtension(String),
     InstallExtension(ExtensionSource),
@@ -1608,6 +1619,18 @@ pub fn dispatch(browser: &mut Browser, cmd: &Command) -> Vec<EngineAction> {
         }
         Command::PinExtension { extension, pinned } => {
             if set_pinned(browser, extension, *pinned) {
+                vec![EngineAction::SaveSettings]
+            } else {
+                Vec::new()
+            }
+        }
+        Command::SetExtensionShortcut {
+            extension,
+            command,
+            enabled,
+        } => {
+            let off = &mut browser.settings.extension_shortcuts_off;
+            if off.set(extension, command, !*enabled) {
                 vec![EngineAction::SaveSettings]
             } else {
                 Vec::new()
@@ -5034,6 +5057,107 @@ mod tests {
         assert_eq!(pin(&mut b, "a", false), vec![EngineAction::SaveSettings]);
         assert!(pin(&mut b, "a", false).is_empty(), "already unpinned");
         assert_eq!(b.settings.pinned_extensions, vec!["b"]);
+    }
+
+    fn switch_shortcut(
+        b: &mut Browser,
+        extension: &str,
+        command: &str,
+        enabled: bool,
+    ) -> Vec<EngineAction> {
+        dispatch(
+            b,
+            &Command::SetExtensionShortcut {
+                extension: extension.to_string(),
+                command: command.to_string(),
+                enabled,
+            },
+        )
+    }
+
+    #[test]
+    fn switching_an_extensions_shortcut_edits_the_settings_and_reports_only_real_changes() {
+        let (mut b, _, _) = one_window();
+        installed(&mut b, "a", true, true);
+        let save = vec![EngineAction::SaveSettings];
+        assert!(
+            switch_shortcut(&mut b, "a", "_execute_action", true).is_empty(),
+            "on already"
+        );
+        assert_eq!(switch_shortcut(&mut b, "a", "_execute_action", false), save);
+        assert!(
+            b.settings
+                .extension_shortcuts_off
+                .is_off("a", "_execute_action")
+        );
+        assert!(
+            switch_shortcut(&mut b, "a", "_execute_action", false).is_empty(),
+            "off already"
+        );
+        // A named command is switched like the reserved one, on its own.
+        assert_eq!(switch_shortcut(&mut b, "a", "lock", false), save);
+        assert_eq!(switch_shortcut(&mut b, "a", "_execute_action", true), save);
+        assert!(
+            !b.settings
+                .extension_shortcuts_off
+                .is_off("a", "_execute_action")
+        );
+        assert!(b.settings.extension_shortcuts_off.is_off("a", "lock"));
+    }
+
+    /// The switch is a setting about a name, not about what is installed:
+    /// it is taken for an extension or a command nobody has reported, and
+    /// it outlives the extension, so an update or a reinstall finds it.
+    #[test]
+    fn a_switched_off_shortcut_is_kept_for_an_extension_that_is_unknown_or_gone() {
+        let (mut b, _, _) = one_window();
+        let save = vec![EngineAction::SaveSettings];
+        assert_eq!(switch_shortcut(&mut b, "zz", "whatever", false), save);
+        assert!(b.settings.extension_shortcuts_off.is_off("zz", "whatever"));
+        installed(&mut b, "a", true, true);
+        assert_eq!(switch_shortcut(&mut b, "a", "no-such-command", false), save);
+        assert_eq!(
+            dispatch(&mut b, &Command::UninstallExtension("a".to_string())),
+            vec![EngineAction::UninstallExtension("a".to_string())]
+        );
+        assert!(
+            b.settings
+                .extension_shortcuts_off
+                .is_off("a", "no-such-command")
+        );
+        // The engine reporting a list without it changes nothing either.
+        crate::event::apply(
+            &mut b,
+            &crate::event::EngineEvent::ExtensionsChanged(Vec::new()),
+        );
+        assert!(
+            b.settings
+                .extension_shortcuts_off
+                .is_off("a", "no-such-command")
+        );
+        assert!(b.settings.extension_shortcuts_off.is_off("zz", "whatever"));
+    }
+
+    /// Switched off is about the key: the toolbar action still opens on
+    /// a click.
+    #[test]
+    fn an_action_whose_shortcut_is_off_still_opens_on_a_click() {
+        let (mut b, window, _) = one_window();
+        installed(&mut b, "a", true, true);
+        switch_shortcut(&mut b, "a", "_execute_action", false);
+        assert_eq!(
+            dispatch(
+                &mut b,
+                &Command::OpenExtensionAction {
+                    window,
+                    extension: "a".to_string()
+                }
+            ),
+            vec![EngineAction::OpenExtensionAction {
+                window,
+                extension: "a".to_string()
+            }]
+        );
     }
 
     #[test]

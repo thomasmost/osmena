@@ -48,8 +48,8 @@ pub use event::{
 };
 pub use extension::{
     Extension, ExtensionCommand, ExtensionReply, ExtensionRequest, ExtensionSource,
-    InstalledExtension, InstalledExtensions, InstalledExtensionsError, ShortcutVerdict, SidePanel,
-    shortcut_verdict,
+    InstalledExtension, InstalledExtensions, InstalledExtensionsError, ShortcutVerdict,
+    ShortcutsOff, SidePanel, shortcut_verdict,
 };
 pub use history::{History, HistoryEntry, HistoryError};
 pub use input::{ButtonAction, EngineInput, KeyInput, MouseButton};
