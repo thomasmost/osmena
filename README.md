@@ -487,12 +487,14 @@ The engine contract, in `osmena-engine`:
   extension on the active tab's store page, opens the store, loads an
   unpacked directory, and opens the settings window, whose Extensions
   section switches each extension on or off, pins it, removes it, installs
-  by store URL or id, and lists each extension's shortcuts. One that will
+  by store URL or id, and lists each extension's shortcuts, keys first
+  ("Shift+Cmd+L: Lock the vault"), so a long description is what the
+  column cuts, never the keys. One that will
   not run its command is marked "Not active" with the reason:
   the keymap holds its keys, another command holds them, or the extension
   is off. A shortcut the extension suggests keys for has a checkbox in
-  front of it: cleared, the shortcut is off ("Off: … is left to the
-  page") and its keys go where they would had the extension suggested
+  front of it: cleared, the shortcut is off ("Off: Shift+Cmd+X is left
+  to the page") and its keys go where they would had the extension suggested
   none, to the page or to the next extension that suggests them, while
   the extension's action still runs on a click. The switch is kept by
   extension id and command name (`[extension_shortcuts_off]` in

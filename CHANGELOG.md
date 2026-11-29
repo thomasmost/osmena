@@ -6,6 +6,14 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Changed
 
+- A shortcut's row in the settings window's Extensions section reads
+  keys first: "Shift+Cmd+L: Lock the vault" where it read "Lock the
+  vault: Shift+Cmd+L", and "No shortcut: Generate a password" for a
+  command with no keys. The row is cut at the column's width from its
+  end, so a long description can no longer push the keys out of sight;
+  the pointer over a row is still told the whole of it (and, over a
+  row with a checkbox, what the checkbox does).
+
 - `osmena_chrome::input::extension_chords` takes the switched-off
   shortcuts as a second argument (`&Settings::extension_shortcuts_off`)
   and leaves them out, which is the one place the switch touches key
@@ -126,8 +134,9 @@ All notable changes to the osmena crates. The crates version together.
   Ctrl+Shift+X, Cmd+Shift+X on macOS, no longer has to take
   strikethrough from a document editor). In the settings window's
   Extensions section every shortcut an extension suggests keys for has
-  a checkbox in front of it; cleared, the row still shows the keys and
-  says "Off: … is left to the page", and the key goes where it would
+  a checkbox in front of it; cleared, the row still shows the keys
+  ("Shift+Cmd+X: Activate the extension") and says under them "Off:
+  Shift+Cmd+X is left to the page", and the key goes where it would
   had the extension suggested none: to the page, or to a field of the
   chrome, or to the next extension that suggests the same keys. A
   shortcut whose keys the keymap holds keeps its "Not active" line and
@@ -154,7 +163,8 @@ All notable changes to the osmena crates. The crates version together.
 - The settings window has a sheet of its own: `cargo test -p
   osmena-shell sheet -- --ignored` writes pictures of the Extensions
   section to `target/sheets`, light and dark, through the chrome's
-  rasteriser (`raster.rs`, compiled into the shell's tests too).
+  rasteriser (`raster.rs`, compiled into the shell's tests too; its
+  own tests moved to the chrome's `raster_tests.rs`, so they run once).
 
 - A drag scrolls a crowded strip. While the pointer of a drag is held
   near an end of the row that has tabs out of sight past it, the row
