@@ -11,7 +11,8 @@ the filter in `input::extension_chords`, the settings window's row and
 its sheet; see the convention "Extensions are the engine's" and the
 status section of that date; before that 2026-11-28, an editing command
 from the macOS menu bar goes where a key would: `routing::edit_target`,
-the convention "Menus are native"; before that 2026-11-27, tab dragging: on macOS a press on the strip
+the convention "Menus are native"; before that 2026-11-27, tab
+dragging: on macOS a press on the strip
 is the chrome's and not the title bar's, `titlebar.rs`; a drag that
 outlives a lost pointer, ends on Escape, detaches off the strip and
 tears off into a window under the pointer; drops at the gap of another
@@ -210,8 +211,11 @@ No engine is needed; the workspace builds in under a minute.
   not teach `route_key` or `dispatch` about it. The settings window's
   row asks `shortcut_verdict` (keymap first, then `Off`) and the same
   chord list; its helpers (`shortcut_row`, `shortcut_switch`,
-  `switch_command`) are pure and tested, and
-  `sheet_of_the_extensions_section` draws the section for the eye. The
+  `switch_hover`, `switch_command`) are pure and tested, and
+  `sheet_of_the_extensions_section` draws the section for the eye. A
+  row reads keys first ("Shift+Cmd+L: Lock the vault"): it is cut at
+  the column's width from its end, and the keys must never be what is
+  cut. The
   engine is not told: an extension's own `chrome.commands.getAll`
   still reports the suggested shortcut, and telling it would be a new
   defaulted `Engine` method.
@@ -812,17 +816,24 @@ the setting and filters; `osmena-shell`'s settings window draws a
 checkbox per shortcut that has keys (`draw_extensions`,
 `shortcut_line` for the lines without one, the first column 270
 points wide for the reason to fit behind the switch) and
-`BrowserWindow` passes the setting when it gathers the chords. The
+`BrowserWindow` passes the setting when it gathers the chords. A row
+now reads keys first (it read "what: keys"), after the review found
+that a long description cut the keys away. The
 shell's tests compile the chrome's `raster.rs` by path (`lib.rs`) for
-`sheet_of_the_extensions_section`. No trait of `osmena-engine`
+`sheet_of_the_extensions_section`, which is why the rasteriser's own
+tests are `osmena-chrome/src/raster_tests.rs`: inside `raster.rs` they
+would run in both crates. No trait of `osmena-engine`
 changed. Made on the branch `shortcut-switch` in a worktree
 (`.worktrees/shortcut-switch/osmena`), not merged, not pushed.
 
 Verified: the workspace's tests, clippy with `-D warnings`, `cargo fmt
 --all --check`; each new test failed before its change. The section
 was looked at in the sheet, light and dark (Shell swatch, two pixels
-per point): the switch, the keys, the "Off" line and the "Not active"
-lines stand as meant.
+per point), every case it draws: a shortcut off with its "Off" line,
+one on, one the keymap holds and one another extension holds with
+their "Not active" lines, a command with no keys, a description
+longer than the column (cut with an ellipsis after its keys), and a
+disabled extension whose shortcut is off.
 
 Not verified: anything in a real browser, since neither browser pins
 this revision yet. So nobody has pressed the key: that Cmd+Shift+X

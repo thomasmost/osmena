@@ -121,9 +121,9 @@ pub enum KeyRoute {
 ///
 /// "Bound" is the keymap first. A chord the keymap does not hold is then
 /// looked up among `extensions` (the enabled extensions' shortcuts that
-/// are not switched off, from [`extension_chords`]) under the same conditions, so a shortcut an
-/// extension declares never takes a chord from the keymap, whoever has the
-/// keyboard.
+/// are not switched off, from [`extension_chords`]) under the same
+/// conditions, so a shortcut an extension declares never takes a chord
+/// from the keymap, whoever has the keyboard.
 ///
 /// This is the stateless first cut for one event, used as is by the
 /// settings window (which has no page and passes no extensions). Browser
