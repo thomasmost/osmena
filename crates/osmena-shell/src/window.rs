@@ -15,8 +15,8 @@ use osmena_chrome::input::extension_chords;
 use osmena_chrome::routing::{
     ContentRegion, EditTarget, KeyRouter, KeyStroke, KeyTarget, PointerCapture, PointerContext,
     PointerTarget, ViewPixels, content_pixels, content_region, drawn_panel_view, edit_target,
-    keyboard_view, panel_shown, panel_transition, resize_edge, route_pointer, split_content,
-    view_pixels,
+    keyboard_view, page_first, panel_shown, panel_transition, resize_edge, route_pointer,
+    split_content, view_pixels,
 };
 use osmena_chrome::{icon, input, keyutils, menus, native_menu, theme};
 use osmena_core::{
@@ -828,7 +828,15 @@ impl<E: Engine> BrowserWindow<E> {
                     // An extension popup is dismissed by clicking back
                     // into the window, like any popup.
                     self.host.close_extension_popups();
+                    // The keys a page comes before are this window's
+                    // ahead of the menu bar, for as long as it has the
+                    // keyboard (macOS).
+                    crate::key_equivalents::claim(
+                        &self.window,
+                        crate::key_equivalents::chords(keymap, self.engine_info.unhandled_keys),
+                    );
                 } else {
+                    crate::key_equivalents::release(&self.window);
                     self.release_held(browser);
                     // A drag of tabs has no release coming now; see
                     // `ChromeState::cancel_drag`.
@@ -1042,7 +1050,22 @@ impl<E: Engine> BrowserWindow<E> {
                     }
                     Some(KeyTarget::Command(kind)) => {
                         forward_to_egui = false;
-                        if let Some(tab) = active {
+                        // A page comes before the browser for every
+                        // command that is not reserved: it gets the key,
+                        // and the command waits for the engine's word
+                        // that the page left it alone (`key_left_alone`).
+                        let first = page_first(
+                            kind,
+                            self.engine_info.unhandled_keys,
+                            egui_wants_keyboard,
+                            keyboard,
+                            active.filter(|_| self.content_is_egui),
+                        );
+                        if let Some(view) = first {
+                            self.keys.hold_back(stroke.code, view, kind);
+                            self.page_presses.insert(stroke.code, key_input.clone());
+                            self.host.input(view, EngineInput::Key(key_input));
+                        } else if let Some(tab) = active {
                             commands.push(kind.into_command(self.id, tab));
                         }
                     }
@@ -1077,6 +1100,21 @@ impl<E: Engine> BrowserWindow<E> {
             }
         }
         commands
+    }
+
+    /// The engine says the page of `view` left a press of `code` alone
+    /// (`EngineEvent::KeyUnhandled`). If this window sent it that press
+    /// in place of a keymap command, the command is returned, to run now
+    /// for the window's active tab as if the key had fired it.
+    pub fn key_left_alone(
+        &mut self,
+        browser: &Browser,
+        view: TabId,
+        code: keyboard_types::Code,
+    ) -> Option<Command> {
+        let active = browser.window(self.id)?.active;
+        let kind = self.keys.left_alone(code, view)?;
+        Some(kind.into_command(self.id, active))
     }
 
     /// The window lost focus: the releases of the keys and buttons the
@@ -1482,6 +1520,9 @@ impl<E: Engine> BrowserWindow<E> {
 
 impl<E: Engine> Drop for BrowserWindow<E> {
     fn drop(&mut self) {
+        // A window that closes with the keyboard gets no `Focused(false)`
+        // first.
+        crate::key_equivalents::release(&self.window);
         let _ = self.surface.make_current();
         let gl = self.surface.gl();
         for (_, texture) in self.textures.drain() {

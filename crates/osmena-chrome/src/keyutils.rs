@@ -354,10 +354,19 @@ impl FromWinitKeyEvent for Location {
     }
 }
 
-#[allow(deprecated)]
 impl FromWinitKeyEvent for Code {
     fn from_winit_key_event(key_event: &KeyEvent) -> Self {
-        let key_code = match key_event.physical_key {
+        code_of(key_event.physical_key)
+    }
+}
+
+/// The W3C code of a physical key as winit names it. Also for a key
+/// read off the system's own event, ahead of winit's (the shell's
+/// `key_equivalents`), so that both read one key as one code.
+#[allow(deprecated)]
+pub fn code_of(physical_key: PhysicalKey) -> Code {
+    {
+        let key_code = match physical_key {
             PhysicalKey::Code(key_code) => key_code,
             PhysicalKey::Unidentified(_os_code) => return Code::Unidentified,
         };

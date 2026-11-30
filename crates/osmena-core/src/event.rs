@@ -215,6 +215,17 @@ pub enum EngineEvent {
     /// The engine painted a new frame for this tab; the window showing it
     /// should redraw.
     FrameReady(TabId),
+    /// The page of this view (a tab's, or a side panel's) was sent the
+    /// press of the key `code` and left it alone: no handler of the page
+    /// cancelled it and the engine did nothing with it itself. Reported
+    /// by an engine whose `EngineInfo::unhandled_keys` is true, for every
+    /// such key-down, auto-repeats included. Not part of the model: the
+    /// window that sent the press runs the command it held back for the
+    /// page, if it held one.
+    KeyUnhandled {
+        tab: TabId,
+        code: keyboard_types::Code,
+    },
     /// The page under the pointer changed the pointer shape. Not part of
     /// the model: the window applies it directly.
     CursorChanged {
@@ -527,6 +538,7 @@ pub fn apply(browser: &mut Browser, event: &EngineEvent) -> Vec<EngineAction> {
             }]
         }
         EngineEvent::FrameReady(_) => Vec::new(),
+        EngineEvent::KeyUnhandled { .. } => Vec::new(),
         EngineEvent::CursorChanged { .. } => Vec::new(),
         EngineEvent::EngineError(message) => {
             browser.engine_error = Some(message.clone());

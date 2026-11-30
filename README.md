@@ -76,6 +76,9 @@ pub static INFO: EngineInfo = EngineInfo {
     // One process runs every open profile (see "Profiles and
     // processes" below); `false` makes each profile a process.
     profiles_in_process: true,
+    // The engine reports `EngineEvent::KeyUnhandled` for a key a page
+    // left alone, so a page gets a shortcut's key before the browser.
+    unhandled_keys: true,
 };
 
 // In main, after the engine-specific preamble (helper-process dispatch,
@@ -355,6 +358,20 @@ The engine contract, in `osmena-engine`:
   `Ctrl+Cmd+F` for full screen (the page alone), `Ctrl+,` for settings,
   `Ctrl+Q` to quit. Chords use physical keys, so they are the same on every
   layout.
+- **A page's own shortcuts come first.** On an engine that reports a key
+  its page left alone (`EngineInfo::unhandled_keys`; Nautilus does,
+  Paladin not yet), the page with the keyboard is given a shortcut's key
+  before the browser acts on it, and the browser's command runs only if
+  the page does nothing with the key. So a web application's shortcut
+  replaces the browser's on its page (a document editor's own find on
+  `Ctrl+F`), and where the application lets a second press through, the
+  browser's find bar opens on that one. The page cannot take the keys
+  that open, close and switch tabs and windows, reopen a closed tab, or
+  quit; whatever keys those commands are bound to, they always run. The
+  command also runs at once while the address bar or another field of
+  the chrome has the keyboard. A page that takes a key and does nothing
+  visible with it leaves no way to the browser's command by that key;
+  the menus still have it.
 - **Remappable shortcuts.** The settings window lists every action with a
   primary and a secondary slot, like a game's controls screen: click a
   slot, press the new chord (Esc keeps the old one, Backspace clears it,

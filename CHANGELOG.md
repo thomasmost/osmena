@@ -6,6 +6,36 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Changed
 
+- A page comes before the browser for every shortcut that is not
+  reserved. On an engine that says when a page left a key alone
+  (`EngineInfo::unhandled_keys`), the key of a keymap command goes to
+  the page that has the keyboard first, and the command runs only if
+  the page leaves it alone: a document editor that answers Cmd+F
+  (Ctrl+F) with its own find gets the key, where the browser's find bar
+  opened over it and the page saw nothing. As in other browsers, the
+  page cannot take the commands that open, close and switch tabs and
+  windows, reopen a closed tab, or quit (`CommandKind::reserved`, by
+  the command, whatever keys it is bound to); those run at once and
+  the page never sees their keys. Nothing changes while a field of the
+  chrome has the keyboard, under a prompt, a crash panel or a block
+  page, or on an engine that does not report (its commands run at
+  once, as before). An extension's shortcut still comes before the
+  page.
+
+- For a browser's own code: `EngineInfo` has a new field,
+  `unhandled_keys`, which every `EngineInfo` literal must name. `true`
+  is a promise to send `EngineEvent::KeyUnhandled { tab, code }` for
+  every key-down of the shell's (`EngineInput::Key`) that no handler
+  of the page cancelled and the engine did not use itself,
+  auto-repeats included, for a tab's view and a side panel's alike;
+  an engine that sets it and stays silent swallows every shortcut that
+  is not reserved. `false` needs nothing. `osmena_chrome::routing` has
+  `page_first`, `KeyRouter::hold_back` and `KeyRouter::left_alone`;
+  `route_key` and `KeyRouter::route` are unchanged. On macOS the shell
+  adds `performKeyEquivalent:` to winit's view class
+  (`key_equivalents.rs`), so the chords a page comes before reach the
+  window and not the menu bar's items.
+
 - A shortcut's row in the settings window's Extensions section reads
   keys first: "Shift+Cmd+L: Lock the vault" where it read "Lock the
   vault: Shift+Cmd+L", and "No shortcut: Generate a password" for a

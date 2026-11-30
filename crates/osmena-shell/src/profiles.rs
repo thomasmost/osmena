@@ -453,6 +453,7 @@ mod tests {
         extensions: None,
         page_tools: PageTools::NONE,
         profiles_in_process: false,
+        unhandled_keys: false,
     };
 
     #[test]

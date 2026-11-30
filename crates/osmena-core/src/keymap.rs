@@ -261,6 +261,30 @@ impl CommandKind {
         }
     }
 
+    /// Whether the browser keeps this command's keys from the page. A
+    /// page is given the keys of every other command first and the
+    /// command runs only when the page leaves them alone, so a web
+    /// application's own shortcut (a document editor's find, on the
+    /// chord of Find in page) replaces the browser's while its page has
+    /// the keyboard. These are the ones no page may take, the list
+    /// Chromium reserves: opening, closing and switching tabs and
+    /// windows, and quitting, without which a page could hold its user.
+    /// It is the command that is reserved, whichever chords are bound
+    /// to it.
+    pub fn reserved(self) -> bool {
+        matches!(
+            self,
+            CommandKind::NewTab
+                | CommandKind::CloseTab
+                | CommandKind::ReopenClosedTab
+                | CommandKind::NextTab
+                | CommandKind::PreviousTab
+                | CommandKind::NewWindow
+                | CommandKind::CloseWindow
+                | CommandKind::Quit
+        )
+    }
+
     pub fn into_command(self, window: WindowId, tab: TabId) -> Command {
         match self {
             CommandKind::NewTab => Command::NewTab { window, url: None },
@@ -785,6 +809,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The page never gets the keys that open, close and switch tabs and
+    /// windows or quit; it gets every other command's first.
+    #[test]
+    fn only_the_tab_window_and_quit_commands_are_kept_from_the_page() {
+        let reserved: Vec<CommandKind> = CommandKind::ALL
+            .into_iter()
+            .filter(|kind| kind.reserved())
+            .collect();
+        assert_eq!(
+            reserved,
+            [
+                CommandKind::NewTab,
+                CommandKind::CloseTab,
+                CommandKind::ReopenClosedTab,
+                CommandKind::NextTab,
+                CommandKind::PreviousTab,
+                CommandKind::NewWindow,
+                CommandKind::CloseWindow,
+                CommandKind::Quit,
+            ]
+        );
     }
 
     #[test]

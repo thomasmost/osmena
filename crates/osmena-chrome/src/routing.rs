@@ -1,6 +1,7 @@
 //! The window's routing decisions as pure functions and small state
 //! machines: which side gets a pointer event, whether a key event is a
-//! keymap command, an extension's command, or goes to egui or a view, and
+//! keymap command (and whether the page is given its key first), an
+//! extension's command, or goes to egui or a view, and
 //! where the page area and the side panel sit. The window reads egui
 //! and winit state and feeds it in here, so every rule has a unit test.
 
@@ -159,6 +160,37 @@ pub enum KeyTarget {
     Page(TabId),
 }
 
+/// The view that is given a keymap command's key before the command
+/// runs, or `None` when the command runs at once.
+///
+/// A page comes before the browser for every command that is not
+/// reserved ([`CommandKind::reserved`]): a web application that handles
+/// a chord itself (a document editor's own find on Cmd+F) must get the
+/// key, and the browser's command is what happens when the page leaves
+/// the key alone, as in every other browser. The window sends the key to
+/// the view and holds the command back ([`KeyRouter::hold_back`]) until
+/// the engine says the page left it alone ([`KeyRouter::left_alone`]).
+///
+/// That needs a page that can answer, so the command runs at once when
+/// the engine never says (`engine_reports` is
+/// `EngineInfo::unhandled_keys`), when the chrome has the keys
+/// (`egui_has_keys`: a focused field, a prompt, a popover, a drag), when
+/// no view has the keyboard (`keyboard` is [`keyboard_view`]'s answer),
+/// and when that view is the tab the chrome draws over (`chrome_owns`: a
+/// crash panel or a block page, whose key presses are dropped).
+pub fn page_first(
+    kind: CommandKind,
+    engine_reports: bool,
+    egui_has_keys: bool,
+    keyboard: Option<TabId>,
+    chrome_owns: Option<TabId>,
+) -> Option<TabId> {
+    if !engine_reports || egui_has_keys || kind.reserved() {
+        return None;
+    }
+    keyboard.filter(|&view| chrome_owns != Some(view))
+}
+
 /// One key event as the window reads it from winit.
 #[derive(Clone, Copy, Debug)]
 pub struct KeyStroke {
@@ -193,7 +225,10 @@ pub struct KeyStroke {
 ///    the initial press of an enabled extension's chord is that extension's
 ///    command (while egui has focus, only chords with Cmd or Ctrl, for
 ///    both). A command takes its key away from the page, so the chord's
-///    repeats and release never reach it.
+///    repeats and release never reach it; unless the window gives the
+///    page the key first ([`page_first`]) and says so with
+///    [`KeyRouter::hold_back`], after which the key is the page's like
+///    any other and the command waits for [`KeyRouter::left_alone`].
 /// 3. A press or repeat of a key the page holds goes to the view that holds
 ///    it, or is dropped if that view is gone.
 /// 4. egui gets the key while it has focus, or if it got the key's press.
@@ -205,6 +240,9 @@ pub struct KeyRouter {
     /// Keys the page holds, each with the view that received its press.
     page_keys: HashMap<Code, TabId>,
     egui_keys: HashSet<Code>,
+    /// The commands held back for a page, by the key whose press the
+    /// page was sent, each with the view it was sent to.
+    held_back: HashMap<Code, (TabId, CommandKind)>,
 }
 
 impl KeyRouter {
@@ -237,6 +275,11 @@ impl KeyRouter {
                 return Some(KeyTarget::Egui);
             }
             return egui_wants_keyboard.then_some(KeyTarget::Egui);
+        }
+        if !repeat {
+            // A new press of a key answers for itself: a command held for
+            // an earlier press of it, which the page took, is over.
+            self.held_back.remove(&code);
         }
         let first_cut = input::route_key(
             egui_wants_keyboard,
@@ -284,12 +327,45 @@ impl KeyRouter {
         Some(KeyTarget::Page(tab))
     }
 
+    /// The window sent `view` the press of `code`, a chord of the keymap's
+    /// command `kind`, in place of running the command ([`page_first`]):
+    /// call this straight after [`route`](KeyRouter::route) answered
+    /// [`KeyTarget::Command`] for that press. The key is then the page's:
+    /// its repeats and its release go to `view`. The command is held
+    /// until the engine says the page left the press alone
+    /// ([`left_alone`](KeyRouter::left_alone)), the key is pressed again,
+    /// or the window loses the keyboard; the key's release does not end
+    /// the wait, since the page's answer takes a round trip to it and a
+    /// tap is over sooner.
+    pub fn hold_back(&mut self, code: Code, view: TabId, kind: CommandKind) {
+        self.page_keys.insert(code, view);
+        self.held_back.insert(code, (view, kind));
+    }
+
+    /// The engine says the page of `view` left a press of `code` alone
+    /// (`EngineEvent::KeyUnhandled`). Returns the command that was held
+    /// back for that press, to run now, and forgets it: the auto-repeats
+    /// of a held chord are left alone too, and run nothing. `None` for a
+    /// key nobody held a command for, which is every ordinary key a page
+    /// ignores.
+    pub fn left_alone(&mut self, code: Code, view: TabId) -> Option<CommandKind> {
+        match self.held_back.get(&code) {
+            Some(&(held_for, kind)) if held_for == view => {
+                self.held_back.remove(&code);
+                Some(kind)
+            }
+            _ => None,
+        }
+    }
+
     /// Forget every key because the window lost focus: the releases will
     /// arrive elsewhere. Returns the keys the page holds, with their views,
     /// so the window can release them there; egui forgets its own held
-    /// keys on `WindowFocused(false)`.
+    /// keys on `WindowFocused(false)`. The commands held back for a page
+    /// are forgotten with them.
     pub fn release_all(&mut self) -> Vec<(Code, TabId)> {
         self.egui_keys.clear();
+        self.held_back.clear();
         self.page_keys.drain().collect()
     }
 }
@@ -1252,6 +1328,118 @@ mod tests {
             cmd(&mut keys, Code::KeyA, true, false, true),
             Some(KeyTarget::Egui)
         );
+    }
+
+    /// The view with the keyboard gets a command's key first when the
+    /// engine can say the page left it alone; nobody does otherwise.
+    #[test]
+    fn a_commands_key_goes_to_the_page_first_only_where_the_page_can_answer() {
+        let find = CommandKind::Find;
+        assert_eq!(
+            page_first(find, true, false, Some(TAB_A), None),
+            Some(TAB_A)
+        );
+        // The side panel's page, while it has the keyboard, even beside a
+        // tab the chrome draws over.
+        assert_eq!(
+            page_first(find, true, false, Some(PANEL), Some(TAB_A)),
+            Some(PANEL)
+        );
+        // An engine that never says a key was left alone.
+        assert_eq!(page_first(find, false, false, Some(TAB_A), None), None);
+        // A field of the chrome, or a prompt, has the keyboard.
+        assert_eq!(page_first(find, true, true, Some(TAB_A), None), None);
+        // A crash panel or a block page covers the page: its keys are
+        // dropped, so it could never answer.
+        assert_eq!(
+            page_first(find, true, false, Some(TAB_A), Some(TAB_A)),
+            None
+        );
+        assert_eq!(page_first(find, true, false, None, None), None);
+        // A reserved command is never the page's to take.
+        for kind in CommandKind::ALL {
+            assert_eq!(
+                page_first(kind, true, false, Some(TAB_A), None).is_none(),
+                kind.reserved(),
+                "{kind:?}"
+            );
+        }
+    }
+
+    /// Cmd+F held back for the page: the page gets the press, the
+    /// repeats and the release like any key of its own, and the command
+    /// runs when the engine says the page left the press alone, once.
+    #[test]
+    fn a_command_held_back_runs_when_the_page_leaves_its_key_alone() {
+        let mut keys = KeyRouter::default();
+        assert_eq!(
+            cmd(&mut keys, Code::KeyF, true, false, false),
+            Some(KeyTarget::Command(CommandKind::Find))
+        );
+        keys.hold_back(Code::KeyF, TAB_A, CommandKind::Find);
+        assert_eq!(
+            cmd(&mut keys, Code::KeyF, true, true, false),
+            Some(KeyTarget::Page(TAB_A))
+        );
+        assert_eq!(keys.left_alone(Code::KeyF, TAB_A), Some(CommandKind::Find));
+        // The repeats are left alone too: the command does not run again.
+        assert_eq!(keys.left_alone(Code::KeyF, TAB_A), None);
+        assert_eq!(
+            cmd(&mut keys, Code::KeyF, false, false, false),
+            Some(KeyTarget::Page(TAB_A))
+        );
+    }
+
+    /// The engine's word comes after a round trip to the page: a quick
+    /// tap is released before it, and the command still runs.
+    #[test]
+    fn a_command_held_back_outlives_its_keys_release() {
+        let mut keys = KeyRouter::default();
+        cmd(&mut keys, Code::KeyF, true, false, false);
+        keys.hold_back(Code::KeyF, TAB_A, CommandKind::Find);
+        cmd(&mut keys, Code::KeyF, false, false, false);
+        assert_eq!(keys.left_alone(Code::KeyF, TAB_A), Some(CommandKind::Find));
+    }
+
+    /// The page took Cmd+F for itself, so nothing was said. A plain F
+    /// typed afterwards, which the page leaves alone, must not run the
+    /// command that was held for the chord.
+    #[test]
+    fn a_later_press_of_the_key_forgets_the_command_held_for_it() {
+        let mut keys = KeyRouter::default();
+        cmd(&mut keys, Code::KeyF, true, false, false);
+        keys.hold_back(Code::KeyF, TAB_A, CommandKind::Find);
+        cmd(&mut keys, Code::KeyF, false, false, false);
+        assert_eq!(
+            plain(&mut keys, Code::KeyF, true, false, false),
+            Some(KeyTarget::Page(TAB_A))
+        );
+        assert_eq!(keys.left_alone(Code::KeyF, TAB_A), None);
+    }
+
+    /// Only the view that was sent the press answers for it, and a key
+    /// nobody held a command for runs nothing.
+    #[test]
+    fn a_key_left_alone_runs_only_the_command_held_for_that_view() {
+        let mut keys = KeyRouter::default();
+        assert_eq!(keys.left_alone(Code::KeyF, TAB_A), None);
+        cmd(&mut keys, Code::KeyF, true, false, false);
+        keys.hold_back(Code::KeyF, TAB_A, CommandKind::Find);
+        assert_eq!(keys.left_alone(Code::KeyF, TAB_B), None);
+        assert_eq!(keys.left_alone(Code::KeyG, TAB_A), None);
+        assert_eq!(keys.left_alone(Code::KeyF, TAB_A), Some(CommandKind::Find));
+    }
+
+    /// The window lost the keyboard before the page answered: the page
+    /// gets its key released, and an answer that comes late opens nothing
+    /// in a window nobody is typing in.
+    #[test]
+    fn losing_focus_forgets_the_commands_held_back() {
+        let mut keys = KeyRouter::default();
+        cmd(&mut keys, Code::KeyF, true, false, false);
+        keys.hold_back(Code::KeyF, TAB_A, CommandKind::Find);
+        assert_eq!(keys.release_all(), [(Code::KeyF, TAB_A)]);
+        assert_eq!(keys.left_alone(Code::KeyF, TAB_A), None);
     }
 
     fn claude() -> [ExtensionChord<'static>; 1] {

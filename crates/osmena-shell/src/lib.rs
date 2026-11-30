@@ -26,6 +26,7 @@ mod clipboard;
 mod default_browser;
 mod favicons;
 mod instance;
+mod key_equivalents;
 mod launch;
 mod load;
 mod locale;

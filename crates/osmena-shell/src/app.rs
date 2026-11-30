@@ -1754,8 +1754,9 @@ impl<E: Engine> ProfileApp<E> {
             {
                 w.request_redraw();
             }
-            // Commands the user picked from a page's context menu, run
-            // after the event itself is applied.
+            // Commands the user picked from a page's context menu, or
+            // whose key a page was given first and left alone, run after
+            // the event itself is applied.
             let mut menu_commands = Vec::new();
             match &event {
                 EngineEvent::EngineError(message) => {
@@ -1787,6 +1788,14 @@ impl<E: Engine> ProfileApp<E> {
                     }
                 }
                 EngineEvent::ClipboardImage(image) => clipboard::set_image(image),
+                // The page left alone a key it was given ahead of a
+                // keymap command: the command runs now.
+                EngineEvent::KeyUnhandled { tab, code } => {
+                    let browser = &self.browser;
+                    if let Some(w) = self.windows.values_mut().find(|w| w.hosts_tab(*tab)) {
+                        menu_commands.extend(w.key_left_alone(browser, *tab, *code));
+                    }
+                }
                 // An extension changed the strip, a folder or a panel, in
                 // whichever window: all of them show it.
                 EngineEvent::ExtensionRequest { .. } => self.redraw_all(),
@@ -2081,6 +2090,7 @@ fn tab_of(event: &EngineEvent) -> Option<TabId> {
         // The cursor and the clipboard are handled directly; no redraw.
         // An extension's request names no tab; `pump` redraws for it.
         EngineEvent::CursorChanged { .. }
+        | EngineEvent::KeyUnhandled { .. }
         | EngineEvent::ClipboardImage(_)
         | EngineEvent::EngineError(_)
         | EngineEvent::ExtensionsChanged(_)

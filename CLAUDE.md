@@ -5,7 +5,12 @@ model, the egui chrome, and the winit application, generic over an engine
 trait. The browsers are separate repositories that depend on these crates by
 git revision. `README.md` has the crate table and the engine contract.
 
-_Last updated: 2026-11-29 (an extension's shortcut can be switched off:
+_Last updated: 2026-11-29 (a page gets a shortcut's key before the
+browser, except for the reserved commands: `CommandKind::reserved`,
+`EngineInfo::unhandled_keys`, `EngineEvent::KeyUnhandled`,
+`routing::page_first`, `key_equivalents.rs`; see the convention "A page
+comes before the browser" and the status section of that date; before
+that, the same day, an extension's shortcut can be switched off:
 `Settings::extension_shortcuts_off`, `Command::SetExtensionShortcut`,
 the filter in `input::extension_chords`, the settings window's row and
 its sheet; see the convention "Extensions are the engine's" and the
@@ -740,6 +745,42 @@ No engine is needed; the workspace builds in under a minute.
   covers the active tab.
 - **Key routing has one rule.** `osmena_chrome::input::route_key`, applied
   by `routing::KeyRouter`. Change it there, with a unit test.
+- **A page comes before the browser, except for the reserved
+  commands.** When `route_key` says a press is a keymap command, the
+  window asks `routing::page_first`: on an engine that reports
+  (`EngineInfo::unhandled_keys`), with a page holding the keyboard (not
+  a field of the chrome, not a prompt, not a tab under a crash panel or
+  a block page) and a command that is not `CommandKind::reserved`, the
+  page is sent the key and the command is held back
+  (`KeyRouter::hold_back`); it runs when the engine answers
+  `EngineEvent::KeyUnhandled` for that view and key
+  (`KeyRouter::left_alone`, `BrowserWindow::key_left_alone`, from
+  `ProfileApp::pump`). A page that cancels the key-down is never
+  reported, so nothing runs: that is how a web application's shortcut
+  replaces the browser's. The hold outlives the key's release (the
+  answer takes a round trip to the page) and ends at the answer, at the
+  next press of that key, or when the window loses the keyboard; the
+  engine reports every key a page ignores, and only a key with a
+  command held for it runs anything. Reserved is a property of the
+  command, Chromium's list (new, close, reopen, next and previous tab;
+  new and close window; quit): add a command there only if a page must
+  never be able to keep its user from it. Extension shortcuts are not
+  part of this: they come before the page, as before. On macOS the
+  menu bar would take these keys before the window (AppKit offers a
+  key-down to the views as a key equivalent, then to the menus, before
+  any `keyDown:`), so `key_equivalents.rs` adds `performKeyEquivalent:`
+  to winit's view class, as `titlebar.rs` adds its method: for a chord
+  of `key_equivalents::chords` (the keymap's, less the reserved
+  commands', none on an engine that does not report) in the browser
+  window that claimed them (`claim` on `Focused(true)`, `release` on
+  `Focused(false)` and on drop) it calls the view's own `keyDown:` and
+  answers yes. The key then arrives as any other and the router
+  decides, so the claim need not know who has the keyboard: with a
+  field of the chrome focused the router runs the command at once,
+  which is what the menu's item would have done. The reserved chords,
+  the Edit menu's and the system's are still the menu bar's. A winit
+  that defines the method itself makes the addition a no-op, and a
+  warning says so at the first window.
 - **A held key or button belongs to the tab that got its press.**
   `KeyRouter` and `PointerCapture` both record the tab, so a release
   after a keyboard tab switch goes where the press went, and a hold
@@ -800,6 +841,79 @@ No engine is needed; the workspace builds in under a minute.
 - Commit to `main` unless asked for a branch. Conventional Commits.
 - The browsers' own docs (`README.md`, `CLAUDE.md`) describe what each one
   adds; the shared behaviour is documented here only.
+
+## Status and handoff (2026-11-29, a page's shortcuts first)
+
+The owner's report: in Google Docs, Cmd+F opened the browser's find
+bar and not the document's own find; an application's shortcuts should
+replace the browser's once its page has loaded, as in other browsers.
+
+The cause was the design, in two places. `route_key` made the press of
+every keymap chord a command, so the page never got the key; and on
+macOS the key did not reach the window at all, because the menu bar's
+items carry the keymap's chords and AppKit offers a key-down to the
+menus before the window.
+
+What changed (the convention "A page comes before the browser" says how
+it hangs together): `osmena-core` has `CommandKind::reserved`,
+`EngineInfo::unhandled_keys` and `EngineEvent::KeyUnhandled`;
+`osmena-chrome` has `routing::page_first`, `KeyRouter::hold_back` and
+`left_alone`, and `keyutils::code_of`; `osmena-shell` has
+`key_equivalents.rs`, the page-first branch of the window's key arm,
+`BrowserWindow::key_left_alone` and the event's arm in
+`ProfileApp::pump`. No trait of `osmena-engine` changed; an
+`EngineInfo` literal needs the new field. Made on the branch
+`page-first-keys` in a worktree (`.worktrees/page-first-keys/osmena`,
+beside Nautilus's) and merged to `main` the same day at the owner's
+word.
+
+Verified: the workspace's tests, clippy with `-D warnings`, `cargo fmt
+--all --check`; the routing tests failed before the code existed. In
+Nautilus's bundle on the Mac (Apple silicon), built against this
+branch, on scratch `--data-dir`s, with a temporary hook in the shell
+(since removed) that sent real key events through `-[NSApplication
+sendEvent:]` from inside the process, so through AppKit's key
+equivalents and winit: on a local page that ignores Cmd+F, the log has
+the chord kept from the menu bar, the page's key-down and key-up, the
+engine's "left KeyF alone", and the capture shows the find bar open; on
+the same page cancelling the key-down, the page's handler ran, nothing
+was reported, no find bar opened, and a plain F typed afterwards (left
+alone) opened nothing either; Cmd+T on that page opened the Launch
+Panel and the page saw no key.
+
+And by the owner's hand in that bundle, signed in to Google on a
+scratch profile (a scripted sign-in is stopped by Google's "I'm not a
+robot" check, which was left alone): Cmd+F in a loaded Google Docs
+document opened the document's find; the log has the chord kept from
+the menu bar and no key left alone.
+
+Not verified: Cmd+F while a document is still loading (expected to
+open the find bar, the page having no handler yet; nobody caught it).
+The second press that a document editor lets through. A chord with no Cmd (a
+rebound F5) through the claim. A side panel's page taking a key. A
+rebound keymap picked up when the window regains the keyboard. Two
+profiles with different keymaps. Windows and Linux, where no menu is
+in the way and only the router's part applies: nothing was run there.
+Paladin: not built; it needs `unhandled_keys: false` in its `INFO` when
+its pin moves, and keeps the old behaviour until it reports.
+
+Left, and known:
+
+- A page that cancels a key and does nothing visible leaves no way to
+  the command by that key (the menus still have it). The owner's idea
+  of noticing a page that takes the browser's shortcuts and asking at
+  its first load is not built; `left_alone` never being called for a
+  held command is where such a notice would start.
+- A pick of a keymap command from the menu bar with the pointer still
+  runs the browser's command at once, which is right; only the key is
+  the page's first.
+- The command runs a round trip to the page later than it did. Not
+  measured; not noticeable in the runs.
+- A page that hangs never answers, and its held commands never run
+  (the reserved ones do).
+- The Edit menu's chords still go the older way (the menu bar takes
+  them, the engine sends the page the key): two mechanisms for one
+  idea, which could become one.
 
 ## Status and handoff (2026-11-29, an extension's shortcut off)
 

@@ -182,6 +182,14 @@ pub struct EngineInfo {
     /// False for an engine whose state is process-global: every profile
     /// is then a process of its own, as before.
     pub profiles_in_process: bool,
+    /// Whether the engine says when a page left a key press alone
+    /// (`EngineEvent::KeyUnhandled`, for every key-down no handler of the
+    /// page cancelled and the engine did not use itself). The shell then
+    /// gives a page the keys of the commands that are not reserved
+    /// (`CommandKind::reserved`) before it runs them, and runs one only
+    /// on that word. An engine that cannot say gets no such key: the
+    /// command runs at once and the page never sees it, as before.
+    pub unhandled_keys: bool,
 }
 
 #[cfg(test)]
@@ -216,6 +224,7 @@ pub(crate) mod test_support {
         extensions: None,
         page_tools: PageTools::ALL,
         profiles_in_process: false,
+        unhandled_keys: false,
     };
 }
 
