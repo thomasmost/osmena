@@ -253,6 +253,26 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Fixed
 
+- The browser no longer hangs on a click beside the bookmark popover.
+  With the popover open (the star, or a chip's "Edit…"), any press
+  outside it froze the window for good: a click on the page, on the
+  star again, on the toolbar, or on a row of the group list where it
+  drops down past the popover's edge. The chrome judged the press in a
+  closure handed to `Context::input`, which egui runs with its context
+  locked, and asked `Popup::is_any_open` there, which waits for the
+  same lock. Done, Remove, Enter and Escape never took that path and
+  worked. The popup is now asked about before the input is read: a
+  press outside closes the popover and keeps the bookmark, as it was
+  meant to, and a row of the group list can be picked.
+
+- A bookmark on the bar is no longer moved by a later click after a
+  drag of its chip ended with no release (the window lost the keyboard
+  under the drag, Escape, or the bar was hidden with the button down).
+  The bar kept such a drag until any button went up anywhere and took
+  that for the drop. A chip's drag is now on only while egui holds the
+  chip, like a drag of tabs; only the chip's own release drops it, and
+  Escape calls it off.
+
 - macOS: Undo, Redo, Cut, Copy, Paste and Select All from the menu bar
   (and so their Cmd shortcuts) go to the side panel when it has the
   keyboard. They went to the page behind it. `Command::Page` is now

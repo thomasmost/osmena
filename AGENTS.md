@@ -5,7 +5,12 @@ model, the egui chrome, and the winit application, generic over an engine
 trait. The browsers are separate repositories that depend on these crates by
 git revision. `README.md` has the crate table and the engine contract.
 
-_Last updated: 2026-11-29 (a page gets a shortcut's key before the
+_Last updated: 2026-12-01 (the hang on a click beside the bookmark
+popover: nothing of egui's is called inside a closure handed to its
+context, see the convention "A closure handed to egui's context" and
+the status section of that date; a chip's drag on the bookmarks bar
+lives by egui's hold; `chrome/bookmark_tests.rs`; before that
+2026-11-29, a page gets a shortcut's key before the
 browser, except for the reserved commands: `CommandKind::reserved`,
 `EngineInfo::unhandled_keys`, `EngineEvent::KeyUnhandled`,
 `routing::page_first`, `key_equivalents.rs`; see the convention "A page
@@ -239,6 +244,15 @@ No engine is needed; the workspace builds in under a minute.
   directly, so bookmarks and history rank together. Site favicons are
   the shell's (`favicons.rs`, `Profile::favicons_dir`), handed to the
   chrome as `ChromeContext::site_icons` by host (`Bookmarks::site_key`).
+  A chip's drag along the bar is `ChromeState::bar_drag`, and like a
+  drag of tabs it is on only while egui holds the chip
+  (`bar_chip_id`): only the chip's own release is a drop, and a hold
+  that ended any other way (Escape, the window losing the keyboard,
+  the bar hidden) moves nothing. The popover and the chips are driven
+  in `chrome/bookmark_tests.rs`, with the rig of `drag_tests.rs`:
+  every way out of the popover (Done, Remove, Enter, Escape, a press
+  outside, the star, a row of the group list) has a test there, and a
+  new one needs one.
 - **The session is the shell's file; restoring is the model's.**
   `Session::capture` reads the model plus each window's geometry; the
   shell writes it on a timer after any command, URL or title change,
@@ -461,7 +475,8 @@ No engine is needed; the workspace builds in under a minute.
   methods. The tests are `chrome/drag_tests.rs`: the real
   `chrome::draw`, frame by frame, with pointer events and every
   command through `dispatch`; add to it for any change here, since
-  nothing else moves a pointer.
+  nothing else moves a pointer over the strip (`bookmark_tests.rs`
+  borrows its `Rig` for the popover and the bookmarks bar).
 - **Folders are contiguous runs of tabs.** `Tab::folder` names the
   folder; `Window::gather_folder` keeps a folder's tabs together where
   its first tab is, `prune_folders` drops a folder whose last tab went
@@ -808,6 +823,23 @@ No engine is needed; the workspace builds in under a minute.
   Never read `Context::has_requested_repaint` to decide on a redraw: it
   counts delayed requests, and the window would redraw continuously
   while a text field has focus.
+- **A closure handed to egui's context calls nothing of egui's.**
+  `Context::input`, `memory`, `data`, `output`, `fonts` and their
+  `_mut` forms (and the same on a `Ui`) run their closure with the
+  context's one lock held, `input` for writing, and the lock is not
+  reentrant: anything in the closure that goes back to the context
+  (`Popup::is_any_open`, a `Response`'s `has_focus` or
+  `clicked_elsewhere`, any function given the `Context` or a `Ui`)
+  waits for the lock its own caller holds. A debug build of egui
+  panics after ten seconds ("Deadlock?"); a release build never ends
+  the frame, and the browser hangs for good, which is what a click
+  beside the bookmark popover did until 2026-12-01. Read what the
+  closure needs into locals before it; inside, touch only its argument
+  and plain values (a `Response`'s `rect` is a field and is fine). A
+  popover that closes on a press outside has a test in
+  `chrome/bookmark_tests.rs` that makes that press, run under
+  `within_limit` so a lock taken twice fails the test instead of
+  hanging the run.
 - **The page is painted two ways.** `TabHost::paint_page` hands the shell a
   `PagePaint::Blit` (the engine drew into the window's GL context; the
   shell blits from egui's paint callback) or a `PagePaint::Frame` (pixels
@@ -841,6 +873,79 @@ No engine is needed; the workspace builds in under a minute.
 - Commit to `main` unless asked for a branch. Conventional Commits.
 - The browsers' own docs (`README.md`, `CLAUDE.md`) describe what each one
   adds; the shared behaviour is documented here only.
+
+## Status and handoff (2026-12-01, the bookmark popover's hang)
+
+The owner's report: opening the bookmark dialog consistently makes the
+browser unresponsive, whether the bookmark is then kept, removed or
+cancelled.
+
+The cause, read off the system's two hang reports of the installed
+Nautilus (`/Library/Logs/DiagnosticReports/Nautilus_*.hang`, 2026-11-28
+and 2026-12-01, the same stack in both): the main thread waiting for
+egui's context lock inside `draw_bookmark_prompt`, under a
+`Context::input` closure that called `Popup::is_any_open`. `input`
+holds the lock for writing, `is_any_open` asks for it again, and the
+frame never ends. It was there since the popover was written
+(2026-10-30). The closure is `&&`-chained, so the second lock is asked
+for only by a press outside the popover's rect: the page, the star,
+the toolbar, a row of the group list below the popover's edge. Done,
+Remove, Enter and Escape never reached it, which the tests and the
+bundle both showed before the fix; what the owner called removing and
+cancelling are presses outside (the star again, a click away).
+
+What changed: `draw_bookmark_prompt` asks `Popup::is_any_open` before
+the popover is drawn and outside any closure (the convention "A
+closure handed to egui's context"). A scan of every such closure in
+the workspace (54) found no other that goes back to the context. And
+one more defect on the way, in the bookmarks bar: `bar_drag` waited
+for any button to go up anywhere, so a chip's drag that ended with no
+release moved the bookmark at the next click; it now lives by egui's
+hold (`bar_chip_id`), as the convention on bookmarks says.
+`chrome/bookmark_tests.rs` is new; `drag_tests.rs`'s `Rig` is shared
+with it, shows the bookmarks bar on request, and hands a
+`ShowPrompt` to the chrome as the shell does. No trait, command or
+setting changed: the browsers only move their pins.
+
+Verified: the workspace's tests (659, 8 ignored), clippy with `-D
+warnings`, `cargo fmt --all --check`. Before the fix, the three tests
+that press outside the popover failed with egui's "Failed to acquire
+RwLock read after 10s. Deadlock?" and the four that do not passed; the
+two tests of a chip's lost drag failed with a `MoveBookmark` nobody
+asked for, and the Escape one under the old rule. In Nautilus's bundle
+on the Mac (Apple silicon), built against this checkout, on a scratch
+`--data-dir`, with a temporary probe in `ProfileApp::about_to_wait`
+(since removed) that sent `ToggleBookmark` and then `CursorMoved` and
+`MouseInput` through `ProfileApp::window_event`, so through the
+window's own pointer routing and egui-winit: Done kept the bookmark
+and Remove forgot it, each written to `bookmarks.toml`; a press on the
+page beside the popover closed it and kept the bookmark, for a
+bookmark just added and for one being edited; exit 0. The same probe
+on a bundle with the old closure stopped for good at that press and
+was killed by a watchdog.
+
+Not verified: a click by a real pointer (no Accessibility for scripted
+ones on this Mac; the probe starts at winit's event, not at AppKit's);
+the group list picked in the real window (the rig only); the star
+clicked under the open popover in the real window (the rig only); a
+chip's drag on the real bar; Windows and Linux (the code is shared;
+nothing was run there); Paladin (not built).
+
+Noticed and left alone, none of them a hang:
+
+- Picking "New group…" does not give the new field the keyboard: its
+  `request_focus` sits behind `!field.has_focus() && field.changed()`,
+  which is never true.
+- A click on the star while its popover is open closes the popover on
+  the press and opens it again on the release (the page is bookmarked
+  by then), so the star cannot close its own popover.
+- `bookmark_anchor` is set by a right click on a chip and cleared only
+  by the star's click or another prompt: a chip's menu dismissed with
+  no pick, then the bookmark shortcut, opens the popover under that
+  chip.
+- The system's "disk writes" diagnostics for the installed Nautilus
+  (eight in three days, up to 8.5 GB in four hours) have their
+  heaviest stack in Chromium's own threads, not the shell's.
 
 ## Status and handoff (2026-11-29, a page's shortcuts first)
 

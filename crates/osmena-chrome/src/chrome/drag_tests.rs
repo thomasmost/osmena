@@ -9,7 +9,8 @@ use std::path::PathBuf;
 
 use egui::{Event, Modifiers, PointerButton, RawInput};
 use osmena_core::{
-    Browser, EngineInfo, ExtensionSupport, PageTools, Platform, Profile, Settings, dispatch,
+    Browser, EngineAction, EngineInfo, ExtensionSupport, PageTools, Platform, Profile, Settings,
+    dispatch,
 };
 
 use super::*;
@@ -52,26 +53,29 @@ static ENGINE: EngineInfo = EngineInfo {
 
 const SIZE: Vec2 = Vec2::new(900.0, 600.0);
 
-/// A window of the chrome with a pointer over it.
-struct Rig {
-    ctx: egui::Context,
-    browser: Browser,
-    state: ChromeState,
+/// A window of the chrome with a pointer over it. `bookmark_tests` drives
+/// the same rig.
+pub(super) struct Rig {
+    pub(super) ctx: egui::Context,
+    pub(super) browser: Browser,
+    pub(super) state: ChromeState,
     keymap: Keymap,
     time: f64,
     frameless: bool,
+    /// Whether the bookmarks bar is drawn under the toolbar.
+    pub(super) bookmarks_bar: bool,
     /// The modifier keys held, as egui-winit reports them with every
     /// frame's input.
     modifiers: Modifiers,
     /// Every command the chrome has answered so far.
-    answered: Vec<Command>,
+    pub(super) answered: Vec<Command>,
     /// Whether the window has the keyboard, as each frame's input says.
     focused: bool,
 }
 
 impl Rig {
     /// One window of `tabs` tabs (ids 1 to `tabs`), the first active.
-    fn new(tabs: u64) -> Rig {
+    pub(super) fn new(tabs: u64) -> Rig {
         let profile = Profile {
             name: "default".to_string(),
             dir: PathBuf::from("profile"),
@@ -101,6 +105,7 @@ impl Rig {
             keymap: Keymap::defaults(Platform::MacOs),
             time: 0.0,
             frameless: true,
+            bookmarks_bar: false,
             modifiers: Modifiers::NONE,
             answered: Vec::new(),
             focused: true,
@@ -132,7 +137,7 @@ impl Rig {
 
     /// One frame, a sixtieth of a second after the last, with `events`
     /// arrived since. The commands go through `dispatch`, as in the shell.
-    fn frame(&mut self, events: Vec<Event>) -> Vec<Command> {
+    pub(super) fn frame(&mut self, events: Vec<Event>) -> Vec<Command> {
         self.time += 1.0 / 60.0;
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
@@ -148,6 +153,7 @@ impl Rig {
         let state = &mut self.state;
         let keymap = &self.keymap;
         let frameless = self.frameless;
+        let show_bookmarks_bar = self.bookmarks_bar;
         let _ = self.ctx.run_ui(input, |ui| {
             let context = ChromeContext {
                 color: browser.settings.chrome_color,
@@ -163,7 +169,7 @@ impl Rig {
                 history: &browser.history,
                 update: &browser.update,
                 bookmarks: &browser.bookmarks,
-                show_bookmarks_bar: false,
+                show_bookmarks_bar,
                 site_icons: &site_icons,
                 page_zoom: browser.settings.page_zoom,
                 downloads: &browser.downloads,
@@ -176,7 +182,13 @@ impl Rig {
             commands = draw(ui, &browser.windows[0], &context, state, keymap);
         });
         for command in &commands {
-            let _ = dispatch(&mut self.browser, command);
+            for action in dispatch(&mut self.browser, command) {
+                // A question is the window's chrome to ask, as in the
+                // shell; nothing else the model answers is acted on here.
+                if let EngineAction::ShowPrompt { prompt, .. } = action {
+                    self.state.open_prompt(prompt);
+                }
+            }
         }
         self.answered.extend(commands.iter().cloned());
         commands
@@ -206,7 +218,7 @@ impl Rig {
             .collect()
     }
 
-    fn press(&mut self, at: Pos2) {
+    pub(super) fn press(&mut self, at: Pos2) {
         self.frame(vec![Event::PointerMoved(at)]);
         self.frame(vec![Event::PointerButton {
             pos: at,
@@ -218,7 +230,7 @@ impl Rig {
 
     /// The pointer goes from `from` to `to` in steps of at most eight
     /// points, a frame each, the button held.
-    fn drag(&mut self, from: Pos2, to: Pos2) {
+    pub(super) fn drag(&mut self, from: Pos2, to: Pos2) {
         let steps = ((to - from).length() / 8.0).ceil().max(1.0) as usize;
         for step in 1..=steps {
             let at = from + (to - from) * (step as f32 / steps as f32);
@@ -230,7 +242,7 @@ impl Rig {
         }
     }
 
-    fn release(&mut self, at: Pos2) {
+    pub(super) fn release(&mut self, at: Pos2) {
         self.frame(vec![Event::PointerButton {
             pos: at,
             button: PointerButton::Primary,
@@ -245,7 +257,7 @@ impl Rig {
     /// The window loses the keyboard mid-drag, as on Alt+Tab or when a
     /// modal dialog opens: egui hears `WindowFocused(false)` and no
     /// button release follows.
-    fn lose_focus(&mut self) {
+    pub(super) fn lose_focus(&mut self) {
         self.focused = false;
         // The shell's `Focused(false)` handler calls the cancel before
         // egui hears the event, as here.
@@ -253,7 +265,7 @@ impl Rig {
         self.frame(vec![Event::WindowFocused(false)]);
     }
 
-    fn regain_focus(&mut self) {
+    pub(super) fn regain_focus(&mut self) {
         self.focused = true;
         self.frame(vec![Event::WindowFocused(true)]);
     }

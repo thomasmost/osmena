@@ -3084,6 +3084,13 @@ fn draw_bookmark_prompt(ui: &mut Ui, state: &mut ChromeState) -> Vec<Command> {
         return Vec::new();
     };
     let ctx = ui.ctx().clone();
+    // Whether the group list is dropped down as this frame's input
+    // arrives: it reaches past the popover's edge, and a press on one
+    // of its rows is the list's. Asked here and never inside a closure
+    // handed to `Context::input`: that closure runs with the context
+    // locked, `Popup::is_any_open` waits for the same lock, and the frame
+    // would never end.
+    let list_open = egui::Popup::is_any_open(&ctx);
     let content = ctx.content_rect();
     let position = match anchor {
         Some(rect) => Pos2::new(
@@ -3212,13 +3219,13 @@ fn draw_bookmark_prompt(ui: &mut Ui, state: &mut ChromeState) -> Vec<Command> {
                 done = true;
             }
         });
-    let pressed_outside = ctx.input(|i| {
-        i.pointer.any_pressed()
-            && i.pointer
-                .interact_pos()
-                .is_some_and(|p| !shown.as_ref().is_some_and(|s| s.response.rect.contains(p)))
-            && !egui::Popup::is_any_open(&ctx)
-    });
+    let pressed_outside = !list_open
+        && ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !shown.as_ref().is_some_and(|s| s.response.rect.contains(p)))
+        });
     if pressed_outside {
         done = true;
     }
@@ -3746,44 +3753,57 @@ fn bookmarks_bar(
         }
 
         // A chip being dragged: a line where it would land, and the
-        // move when the button goes up.
+        // move when the button goes up. Like a drag of tabs, it is on
+        // for as long as egui holds what was pressed. A hold that ends
+        // with no button going up (Escape, the window losing the
+        // keyboard, the bar hidden under the drag) is no drop, and the
+        // drag must not wait for the next button to go up anywhere: that
+        // click would move the bookmark.
         if let Some(from) = state.bar_drag {
+            let chip = bar.get(from).map(|b| bar_chip_id(window, b));
+            let held = chip.is_some_and(|id| ui.ctx().is_being_dragged(id));
+            let let_go = chip.is_some_and(|id| ui.ctx().drag_stopped_id() == Some(id));
             let (pointer, released) =
                 ui.input(|i| (i.pointer.interact_pos(), i.pointer.any_released()));
-            match pointer {
-                Some(p) if !rects.is_empty() => {
-                    let to = rects
-                        .iter()
-                        .position(|r| p.x < r.center().x)
-                        .unwrap_or(rects.len());
-                    let x = if to < rects.len() {
-                        rects[to].left() - BAR_CHIP_GAP / 2.0
-                    } else {
-                        rects[rects.len() - 1].right() + BAR_CHIP_GAP / 2.0
-                    };
-                    let y = rects[0].y_range();
-                    if to != from && to != from + 1 {
-                        ui.painter()
-                            .vline(x, y, Stroke::new(2.0_f32, ui.visuals().text_color()));
-                    }
-                    if released {
-                        state.bar_drag = None;
-                        commands.push(Command::MoveBookmark {
-                            group: Bookmarks::BAR.to_string(),
-                            from,
-                            to,
-                        });
-                    }
+            let dropped = let_go && released;
+            if !held {
+                state.bar_drag = None;
+            }
+            if (held || dropped)
+                && let Some(p) = pointer
+                && !rects.is_empty()
+            {
+                let to = rects
+                    .iter()
+                    .position(|r| p.x < r.center().x)
+                    .unwrap_or(rects.len());
+                let x = if to < rects.len() {
+                    rects[to].left() - BAR_CHIP_GAP / 2.0
+                } else {
+                    rects[rects.len() - 1].right() + BAR_CHIP_GAP / 2.0
+                };
+                let y = rects[0].y_range();
+                if held && to != from && to != from + 1 {
+                    ui.painter()
+                        .vline(x, y, Stroke::new(2.0_f32, ui.visuals().text_color()));
                 }
-                _ => {
-                    if released {
-                        state.bar_drag = None;
-                    }
+                if dropped {
+                    commands.push(Command::MoveBookmark {
+                        group: Bookmarks::BAR.to_string(),
+                        from,
+                        to,
+                    });
                 }
             }
         }
     });
     commands
+}
+
+/// The widget a bookmark's chip on the bar is, every frame: what egui
+/// holds while the chip is dragged.
+fn bar_chip_id(window: &Window, bookmark: &Bookmark) -> Id {
+    Id::new(("bookmark-chip", window.id, bookmark.url.as_str()))
 }
 
 /// One chip of the bookmarks bar, `width` wide: the site's favicon (a
@@ -3798,11 +3818,7 @@ fn bookmark_chip(
     width: f32,
 ) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, BAR_CHIP_HEIGHT), Sense::hover());
-    let response = ui.interact(
-        rect,
-        Id::new(("bookmark-chip", window.id, bookmark.url.as_str())),
-        Sense::click_and_drag(),
-    );
+    let response = ui.interact(rect, bar_chip_id(window, bookmark), Sense::click_and_drag());
     if !ui.is_rect_visible(rect) {
         return response;
     }
@@ -7075,5 +7091,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod bookmark_tests;
 #[cfg(test)]
 mod drag_tests;
