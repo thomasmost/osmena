@@ -5,7 +5,12 @@ model, the egui chrome, and the winit application, generic over an engine
 trait. The browsers are separate repositories that depend on these crates by
 git revision. `README.md` has the crate table and the engine contract.
 
-_Last updated: 2026-12-01 (the hang on a click beside the bookmark
+_Last updated: 2026-12-01 (files dragged in from another application
+reach the page: `file_drop.rs`, `EngineInput::FilesHovered`,
+`FilesLeft`, `FilesDropped`; before that, the same day, the address bar completes like the Launch
+Panel's field, `Suggest::completion` and `chrome/address_tests.rs`;
+closing a tab closes the Launch Panel over its window; before that,
+the same day, the hang on a click beside the bookmark
 popover: nothing of egui's is called inside a closure handed to its
 context, see the convention "A closure handed to egui's context" and
 the status section of that date; a chip's drag on the bookmarks bar
@@ -556,6 +561,16 @@ No engine is needed; the workspace builds in under a minute.
   `dispatch` from its `UrlTemplate`, like a search. The Launch
   Settings are drawn in the panel, not the settings window; the
   settings window's search rows edit the same `Settings::search`.
+  The address bar of an open tab completes the same way
+  (`address_suggestions`, `Suggest::completion`, the same core
+  function and the same rule for deletions): the completed page heads
+  its list and is what Enter navigates the tab to while the field
+  still reads as completed and no match is picked. It has no asking
+  and no `Head`; its tests are `chrome/address_tests.rs`. The panel
+  belongs to the window it was asked over: the shell closes it
+  (`ChromeState::close_launcher`) when `Command::CloseTab` closes a
+  tab of that window, which is what the close-tab key does while the
+  panel is up.
 - **The weather tile follows the device unless a place is named.**
   `WeatherSettings::location` of `None` means "where this device is":
   `launch_fetches` asks for `EngineAction::FetchLocation`, the shell's
@@ -840,6 +855,20 @@ No engine is needed; the workspace builds in under a minute.
   `chrome/bookmark_tests.rs` that makes that press, run under
   `within_limit` so a lock taken twice fails the test instead of
   hanging the run.
+- **Files dragged in from another application are followed by
+  asking for the pointer.** winit reports `HoveredFile`, `DroppedFile`
+  and `HoveredFileCancelled` with no position, and no pointer event
+  arrives during the system's drag. `BrowserWindow` keeps a
+  `file_drop::FileDrag` (pure, tested), and `tick_file_drag`, called
+  for every window from `ProfileApp::about_to_wait`, asks the system
+  where the pointer is (`file_drop::pointer_in`: AppKit's
+  `mouseLocationOutsideOfEventStream` on macOS, nothing elsewhere),
+  puts it in `cursor`, finds the view under it with the ordinary
+  pointer routing, and sends what `FileDrag::tick` answers:
+  `EngineInput::FilesHovered`, `FilesLeft`, `FilesDropped`. It ticks
+  every `FILE_DRAG_TICK` only while a drag is on. The drop is flushed
+  on the tick after winit's `DroppedFile`s, since they come one per
+  file.
 - **The page is painted two ways.** `TabHost::paint_page` hands the shell a
   `PagePaint::Blit` (the engine drew into the window's GL context; the
   shell blits from egui's paint callback) or a `PagePaint::Frame` (pixels

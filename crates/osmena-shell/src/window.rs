@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use egui::{Color32, LayerId, PaintCallback, Rect as EguiRect, pos2};
 use egui_glow::{CallbackFn, EguiGlow};
@@ -66,6 +66,10 @@ pub struct DroppedTabs {
     pub folder: Option<osmena_core::FolderId>,
 }
 
+/// How often the pointer is asked for while files from another
+/// application hover over a window: about a frame.
+const FILE_DRAG_TICK: Duration = Duration::from_millis(16);
+
 pub struct BrowserWindow<E: Engine> {
     id: WindowId,
     brand: &'static Brand,
@@ -85,6 +89,8 @@ pub struct BrowserWindow<E: Engine> {
     /// True while egui draws the page's rectangle itself (the crash panel,
     /// a block page). The side panel is not part of it.
     content_is_egui: bool,
+    /// Files being dragged over the window from another application.
+    file_drag: crate::file_drop::FileDrag,
     /// The side panel drawn in the last frame, if one was: `None` while
     /// the window shows no panel, is full screen, or is too narrow for
     /// one. The view in it is the one the engine was last told to show.
@@ -199,6 +205,7 @@ impl<E: Engine> BrowserWindow<E> {
             resize_edge: None,
             content_top_px: 0.0,
             content_is_egui: false,
+            file_drag: crate::file_drop::FileDrag::default(),
             panel: None,
             keyboard_in_panel: None,
             pointer_in_content: false,
@@ -406,6 +413,36 @@ impl<E: Engine> BrowserWindow<E> {
         self.repaints.poll(&self.window)
     }
 
+    /// Tell the view under the pointer about the files dragged over the
+    /// window from another application, and say when to look again: no
+    /// pointer event arrives while the system's drag is on, so the
+    /// pointer is asked for (`file_drop::pointer_in`) every
+    /// `FILE_DRAG_TICK` until the files are dropped or leave. Over the
+    /// chrome, or under a prompt or a popup, the files are nobody's.
+    pub fn tick_file_drag(&mut self, browser: &Browser) -> Option<Instant> {
+        if !self.file_drag.active() {
+            return None;
+        }
+        if let Some(position) = crate::file_drop::pointer_in(&self.window) {
+            self.cursor = Some(position);
+        }
+        let active = browser.window(self.id).map(|w| w.active);
+        let side = self.pointer_target();
+        let under = match side {
+            PointerTarget::Egui => None,
+            PointerTarget::Page | PointerTarget::Panel => self
+                .pointer_view(browser, active, side)
+                .zip(self.view_point(side))
+                .map(|(view, (x, y))| (view, x, y)),
+        };
+        for (view, input) in self.file_drag.tick(under, self.modifiers()) {
+            self.host.input(view, input);
+        }
+        self.file_drag
+            .active()
+            .then(|| Instant::now() + FILE_DRAG_TICK)
+    }
+
     pub fn focus_find(&mut self) {
         self.chrome.focus_find = true;
         self.window.request_redraw();
@@ -544,6 +581,14 @@ impl<E: Engine> BrowserWindow<E> {
     pub fn open_launcher(&mut self) {
         self.chrome.open_launcher();
         self.window.request_redraw();
+    }
+
+    /// Close the launcher, if it is open, with nothing opened.
+    pub fn close_launcher(&mut self) {
+        if self.chrome.has_launcher() {
+            self.chrome.close_launcher();
+            self.window.request_redraw();
+        }
     }
 
     /// Ask the user something over this window's page.
@@ -848,6 +893,22 @@ impl<E: Engine> BrowserWindow<E> {
             }
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
+            }
+            // Files dragged in from another application: what the view
+            // under the pointer is told is worked out before the next
+            // wait (`tick_file_drag`), winit naming the files and never
+            // the place.
+            WindowEvent::HoveredFile(path) => {
+                forward_to_egui = false;
+                self.file_drag.hovered(path.clone());
+            }
+            WindowEvent::HoveredFileCancelled => {
+                forward_to_egui = false;
+                self.file_drag.cancelled();
+            }
+            WindowEvent::DroppedFile(path) => {
+                forward_to_egui = false;
+                self.file_drag.dropped(path.clone());
             }
             WindowEvent::CursorMoved { position, .. } => {
                 // egui always sees cursor movement so it can hide tooltips

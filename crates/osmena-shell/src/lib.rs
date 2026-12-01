@@ -25,6 +25,7 @@ mod app;
 mod clipboard;
 mod default_browser;
 mod favicons;
+mod file_drop;
 mod instance;
 mod key_equivalents;
 mod launch;

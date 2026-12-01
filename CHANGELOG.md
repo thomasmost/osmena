@@ -6,6 +6,23 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Changed
 
+- The address bar of an open tab completes ahead of the typist, as
+  the Launch Panel's field does: before the first space it fills in
+  the most visited page whose address starts with the typing (`gi`
+  becomes `github.com`), the rest selected so the next character
+  replaces it. Enter opens that page in the tab; the page heads the
+  list under the bar, lit while it is what Enter opens; Backspace,
+  Delete or a cut leaves the typing alone; Up from the first match
+  comes back to it. The same `osmena_core::completion`, with the same
+  three bounds (a page and never a query or fragment, a typed address
+  never carried deeper, nothing once there is a space).
+
+- Closing a tab closes the Launch Panel open over its window: with
+  the panel up, the close-tab key (Cmd+W, Ctrl+W) closed the tab under
+  it and left the panel standing over the next one.
+  `ChromeState::close_launcher` is new; the shell calls it for
+  `Command::CloseTab`.
+
 - A page comes before the browser for every shortcut that is not
   reserved. On an engine that says when a page left a key alone
   (`EngineInfo::unhandled_keys`), the key of a keymap command goes to
@@ -158,6 +175,18 @@ All notable changes to the osmena crates. The crates version together.
   font.
 
 ### Added
+
+- Files dragged into a browser window from another application reach
+  the page. The shell follows the drag (winit names the files and not
+  the place, so the pointer is asked of the system on a short timer
+  while files hover: `file_drop.rs`) and tells the view under it with
+  three new `EngineInput`s: `FilesHovered { paths, x, y, modifiers }`
+  as the files come over a page or a side panel and move,
+  `FilesLeft`, and `FilesDropped`. Over the chrome, or under a prompt
+  or a popup, the files are nobody's. For a browser: an engine that
+  matches `EngineInput` exhaustively needs the three arms; ignoring
+  them is the old behaviour. The pointer is asked for on macOS only;
+  elsewhere the window's last pointer event stands in.
 
 - An extension's keyboard shortcut can be switched off, one shortcut at
   a time, so that the page keeps the keys (an extension that suggests

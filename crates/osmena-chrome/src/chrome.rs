@@ -15,10 +15,11 @@ use egui::{
 use keyboard_types::Code;
 use osmena_core::profile::DEFAULT_PROFILE_NAME;
 use osmena_core::{
-    Avatar, BlockedPage, Bookmark, Bookmarks, Brand, ChromeColor, Command, CommandKind, EngineInfo,
-    Extension, Favicon, Folder, FolderId, FolderTarget, History, KeyChord, Keymap, LaunchData,
-    LaunchSettings, LoadState, ProfileForm, Prompt, RgbaImage, StripItem, Suggestion,
-    SuggestionSource, Tab, TabId, UpdateStatus, UrlTemplate, Window, WindowId, suggestions,
+    Avatar, BlockedPage, Bookmark, Bookmarks, Brand, ChromeColor, Command, CommandKind, Completion,
+    EngineInfo, Extension, Favicon, Folder, FolderId, FolderTarget, History, KeyChord, Keymap,
+    LaunchData, LaunchSettings, LoadState, ProfileForm, Prompt, RgbaImage, StripItem, Suggestion,
+    SuggestionSource, Tab, TabId, UpdateStatus, UrlTemplate, Window, WindowId, completion,
+    suggestions,
 };
 use url::{ParseError, Url};
 
@@ -686,6 +687,10 @@ pub struct ChromeState {
 #[derive(Default)]
 struct Suggest {
     typed: String,
+    /// The page the field filled in ahead of the typing, as the Launch
+    /// Panel's field does: what Enter opens while no match is picked and
+    /// the field still reads as it was completed.
+    completion: Option<Completion>,
     picked: Option<usize>,
     open: bool,
 }
@@ -799,6 +804,13 @@ impl ChromeState {
 
     pub fn has_launcher(&self) -> bool {
         self.launcher.is_some()
+    }
+
+    /// Close the Launch Panel with nothing opened, for when the tab it
+    /// was asked over is closed: a panel left over another tab would
+    /// read as that tab's.
+    pub fn close_launcher(&mut self) {
+        self.launcher = None;
     }
 
     /// Something the chrome drew over the page wants every click: a
@@ -1498,9 +1510,17 @@ pub fn draw(
                         ui, window, history, bookmarks, state, &field, active.id,
                     ));
                     if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        // A URL loads; anything else is a search.
+                        // The page the field completed the typing to, while
+                        // the field still reads so; else a URL loads and
+                        // anything else is a search.
+                        let completed = state
+                            .suggest
+                            .completion
+                            .take()
+                            .filter(|c| state.address_dirty && state.address_text == c.text)
+                            .map(|c| c.suggestion.url);
                         let text = state.address_text.trim();
-                        if let Some(url) = location_input_to_url(text) {
+                        if let Some(url) = completed.or_else(|| location_input_to_url(text)) {
                             state.address_dirty = false;
                             commands.push(Command::Navigate {
                                 tab: active.id,
@@ -2607,17 +2627,50 @@ fn address_suggestions(
     if field.changed() {
         state.suggest.typed = state.address_text.clone();
         state.suggest.picked = None;
+        // The field completes ahead of the typist, as the Launch
+        // Panel's does: the most visited page whose address starts with
+        // the typing, the rest of it selected so the next character
+        // replaces it. A deletion never completes, and a typing that is
+        // an address already is finished within its host at most.
+        let deleting = ui.input(|i| {
+            i.key_pressed(Key::Backspace)
+                || i.key_pressed(Key::Delete)
+                || i.events.iter().any(|e| matches!(e, egui::Event::Cut))
+        });
+        state.suggest.completion = if deleting {
+            None
+        } else {
+            completion(
+                history,
+                bookmarks,
+                &state.suggest.typed,
+                location_input_to_url(&state.suggest.typed).is_some(),
+            )
+        };
+        if let Some(c) = &state.suggest.completion {
+            state.address_text = c.text.clone();
+            select_completion(ui, field.id, &state.suggest);
+        }
     }
     let typing = field.has_focus() && state.address_dirty && !state.address_text.trim().is_empty();
     if !typing && !state.suggest.open {
         return commands;
     }
-    let matches = suggestions(history, bookmarks, &state.suggest.typed);
-    if matches.is_empty() {
+    // The completed page heads the list; the matches follow it.
+    let head = state
+        .suggest
+        .completion
+        .as_ref()
+        .map(|c| c.suggestion.clone());
+    let mut matches = suggestions(history, bookmarks, &state.suggest.typed);
+    if let Some(head) = &head {
+        matches.retain(|m| m.url != head.url);
+    }
+    if matches.is_empty() && head.is_none() {
         state.suggest.open = false;
         return commands;
     }
-    if typing {
+    if typing && !matches.is_empty() {
         let (down, up) = ui.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
@@ -2626,11 +2679,20 @@ fn address_suggestions(
         });
         if down || up {
             state.suggest.picked = step_pick(state.suggest.picked, matches.len(), down);
-            state.address_text = match state.suggest.picked {
-                Some(i) => matches[i].url.to_string(),
-                None => state.suggest.typed.clone(),
-            };
-            caret_to_end(ui, field.id, state.address_text.chars().count());
+            match (state.suggest.picked, &state.suggest.completion) {
+                (Some(i), _) => {
+                    state.address_text = matches[i].url.to_string();
+                    caret_to_end(ui, field.id, state.address_text.chars().count());
+                }
+                (None, Some(c)) => {
+                    state.address_text = c.text.clone();
+                    select_completion(ui, field.id, &state.suggest);
+                }
+                (None, None) => {
+                    state.address_text = state.suggest.typed.clone();
+                    caret_to_end(ui, field.id, state.address_text.chars().count());
+                }
+            }
         }
     }
     let mut clicked = false;
@@ -2641,6 +2703,15 @@ fn address_suggestions(
         .show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_width(field.rect.width() - 16.0);
+                if let Some(head) = &head
+                    && suggestion_row(ui, head, picked.is_none()).clicked()
+                {
+                    commands.push(Command::Navigate {
+                        tab,
+                        url: head.url.clone(),
+                    });
+                    clicked = true;
+                }
                 for (i, entry) in matches.iter().enumerate() {
                     if suggestion_row(ui, entry, picked == Some(i)).clicked() {
                         commands.push(Command::Navigate {
@@ -2654,9 +2725,23 @@ fn address_suggestions(
         });
     if clicked {
         state.address_dirty = false;
+        state.suggest.completion = None;
     }
     state.suggest.open = typing && !clicked;
     commands
+}
+
+/// Select the completed rest of the address in the address bar, after
+/// the typing, so the next character replaces it.
+fn select_completion(ui: &Ui, id: Id, suggest: &Suggest) {
+    if let Some(c) = &suggest.completion {
+        select_range(
+            ui,
+            id,
+            suggest.typed.chars().count(),
+            c.text.chars().count(),
+        );
+    }
 }
 
 /// The pick after an arrow key over `count` matches: Down from nothing
@@ -5699,6 +5784,7 @@ fn sync_address_text(state: &mut ChromeState, tab: TabId, url: &Url) {
     if tab_changed || (url_changed && !state.address_dirty) {
         state.address_text = url.to_string();
         state.address_dirty = false;
+        state.suggest.completion = None;
     }
     state.shown_tab = Some(tab);
     state.shown_url = Some(url.clone());
@@ -7091,6 +7177,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod address_tests;
 #[cfg(test)]
 mod bookmark_tests;
 #[cfg(test)]

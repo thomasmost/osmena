@@ -971,6 +971,15 @@ impl<E: Engine> ProfileApp<E> {
             {
                 continue;
             }
+            // Closing a tab closes the Launch Panel open over its window
+            // (the close-tab key, with the panel up): the panel was asked
+            // for there, and would stand over whichever tab came next.
+            if let Command::CloseTab(tab) = &command
+                && let Some(window) = self.browser.window_of_tab(*tab)
+                && let Some(w) = self.window_for_core_id(window)
+            {
+                w.close_launcher();
+            }
             // Shared bookmarks are another browser's too: start from what
             // is on disk, so its additions survive ours.
             if command.changes_bookmarks() && self.bookmarks_shared() {
@@ -2249,6 +2258,7 @@ impl<E: Engine> ProfileApp<E> {
         // nothing below changes the model.
         self.sync_strip();
         for w in self.windows.values_mut() {
+            next = repaint::earliest(next, w.tick_file_drag(&self.browser));
             next = repaint::earliest(next, w.redraw_deadline());
         }
         if let Some(sw) = self.settings_window.as_mut() {

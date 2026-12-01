@@ -3,6 +3,8 @@
 //! This keeps the windowing library out of the engines and the engines out
 //! of the shell.
 
+use std::path::PathBuf;
+
 use keyboard_types::{Code, Key, KeyState, Location, Modifiers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,4 +71,24 @@ pub enum EngineInput {
     ImePreedit(String),
     ImeCommit(String),
     ImeDismissed,
+    /// Files dragged in from another application (the desktop, a file
+    /// manager) are over the page at `(x, y)`: sent when they arrive
+    /// over it and again as they move. The engine tells the page a drag
+    /// entered, the first time, and that it moved.
+    FilesHovered {
+        paths: Vec<PathBuf>,
+        x: f32,
+        y: f32,
+        modifiers: Modifiers,
+    },
+    /// The files left the page, or their drag was called off.
+    FilesLeft,
+    /// The files were let go of over the page at `(x, y)`: the page's
+    /// `drop`.
+    FilesDropped {
+        paths: Vec<PathBuf>,
+        x: f32,
+        y: f32,
+        modifiers: Modifiers,
+    },
 }

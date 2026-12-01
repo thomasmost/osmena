@@ -294,7 +294,9 @@ The engine contract, in `osmena-engine`:
   Fahrenheit or Celsius (unchosen, they follow the country the tile is
   showing), the Google account, and the tiles in edit mode, dragged to reorder and closed to remove, with
   "Restore default widgets". The same matches drop down under the
-  address bar of an existing tab as you type. The history
+  address bar of an existing tab as you type, and the bar completes
+  the typing to the most visited page the same way (Enter opens it in
+  the tab). Closing a tab with the panel open closes the panel too. The history
   (`history.toml` in the profile) keeps every page that finished
   loading, with its title and visit count, up to 5000 entries.
 - **Tabs that read at any width.** Favicons are fitted to the pixels
