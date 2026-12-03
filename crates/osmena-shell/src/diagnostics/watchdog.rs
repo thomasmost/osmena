@@ -144,8 +144,6 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 static STALL_NOW: Mutex<Option<Stall>> = Mutex::new(None);
 /// The number the next stall takes.
 static NEXT_STALL: AtomicU64 = AtomicU64::new(1);
-/// Whether a sample of this process is being taken now.
-static SAMPLING: AtomicBool = AtomicBool::new(false);
 
 fn stall_slot() -> MutexGuard<'static, Option<Stall>> {
     STALL_NOW.lock().unwrap_or_else(PoisonError::into_inner)
@@ -208,14 +206,6 @@ fn run(proxy: &EventLoopProxy<AppEvent>) {
     }
 }
 
-/// Whether a stall's sample is wanted now: none is running and the last
-/// one began a minute ago or more, or the last one is still running (a
-/// stall that began during it takes its own; two sampling processes at
-/// once were not seen to be a problem, and at most one stall is open).
-fn sample_wanted(last: Option<Instant>, now: Instant, running: bool) -> bool {
-    running || sample_due(last, now)
-}
-
 /// Begin a stall in `slot`, unless a stall is there and unanswered: that
 /// one is kept with its report and its sample. Returns whether `stall`
 /// was begun.
@@ -259,15 +249,15 @@ fn stall_began(now: Instant, sampled: &mut Option<Instant>) {
 }
 
 /// The file a stall's sample is written to, when one is due: on macOS
-/// with a recorder's directory, once the last one is more than a minute
-/// old or while one is running.
+/// with a recorder's directory, and once the last one is a minute old or
+/// more. A stall within that minute is not sampled and names no file.
 fn plan_sample(
     dir: Option<PathBuf>,
     now: Instant,
     sampled: &mut Option<Instant>,
 ) -> Option<PathBuf> {
     let dir = dir.filter(|_| cfg!(target_os = "macos"))?;
-    if !sample_wanted(*sampled, now, SAMPLING.load(Ordering::SeqCst)) {
+    if !sample_due(*sampled, now) {
         return None;
     }
     *sampled = Some(now);
@@ -460,18 +450,15 @@ fn sample_due(last: Option<Instant>, now: Instant) -> bool {
 /// thread's part.
 /// Returns whether the thread was started.
 fn spawn_sample(into: PathBuf, then: impl FnOnce(&Path, Option<String>) + Send + 'static) -> bool {
-    SAMPLING.store(true, Ordering::SeqCst);
     let spawned = std::thread::Builder::new()
         .name("DiagnosticsSample".to_string())
         .spawn(move || {
             let main = system::sample(std::process::id(), 2, &into);
-            SAMPLING.store(false, Ordering::SeqCst);
             then(&into, main);
         });
     match spawned {
         Ok(_) => true,
         Err(e) => {
-            SAMPLING.store(false, Ordering::SeqCst);
             log::warn!("cannot sample this process: {e}");
             false
         }
@@ -835,22 +822,20 @@ mod tests {
     }
 
     #[test]
-    fn a_sample_starts_for_a_stall_that_begins_while_an_earlier_sample_still_runs() {
+    fn a_stall_within_a_minute_of_a_sampled_one_names_no_file_while_that_sample_runs() {
         let start = Instant::now();
         let later = start + Duration::from_secs(5);
-        assert!(sample_wanted(Some(start), later, true));
-        assert!(!sample_wanted(Some(start), later, false));
-        assert!(sample_wanted(None, start, false));
+        let mut sampled = Some(start);
+        // The earlier sample may still be running: that changes nothing.
+        let planned = plan_sample(Some(PathBuf::from("/d")), later, &mut sampled);
+        assert_eq!(planned, None);
+        assert_eq!(sampled, Some(start), "the minute is still the one before");
     }
 
     #[test]
     fn a_stall_begun_after_a_sample_is_written_up_is_judged_by_the_minute() {
         let start = Instant::now();
-        assert!(!sample_wanted(
-            Some(start),
-            start + Duration::from_secs(59),
-            false
-        ));
+        assert!(!sample_due(Some(start), start + Duration::from_secs(59)));
     }
 
     #[test]
