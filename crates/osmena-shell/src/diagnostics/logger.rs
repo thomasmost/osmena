@@ -35,15 +35,36 @@ pub(crate) fn records(target: &str, level: Level, prefixes: &[String]) -> bool {
 /// its user and password go (an `@` before the address's first `/`, `?`
 /// or `#`), and so do its query and fragment. An `@` anywhere else in the
 /// line is left alone.
+///
+/// Where an address ends, the rule is to cut more rather than less. An
+/// address runs from its `://` to the first white space, quote, `<` or
+/// `>`: a `)` or a `]` does not end it, because `]` closes a bracketed
+/// IPv6 host and a `)` may sit in a path, and a query behind either would
+/// otherwise survive. Within that run the query and fragment go from the
+/// first `?` or `#`, so whatever follows them (a `)`, a `]`, more text)
+/// goes too. A second `://` inside the run starts the next address, so it
+/// is scrubbed on its own. A line end, an unclosed `[` or non-ASCII text
+/// is no special case.
 pub(crate) fn scrub(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find("://") {
         let (before, from) = rest.split_at(at);
         out.push_str(before);
-        let end = from
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']'))
+        let run_end = from
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
             .unwrap_or(from.len());
+        let run = &from[..run_end];
+        // `from` starts with "://"; a second "://" in the run begins the next
+        // address, whose scheme (the letters just before it) is not this one's.
+        let end = match run[3..].find("://") {
+            Some(next) => run[..3 + next]
+                .trim_end_matches(|c: char| {
+                    c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')
+                })
+                .len(),
+            None => run_end,
+        };
         let address = &from[..end];
         // `address` starts with "://"; what follows is the authority, then
         // the path, query and fragment.
@@ -303,6 +324,53 @@ mod tests {
             scrub("https://u:p@a.example/ and https://v@b.example/?q"),
             "https://a.example/ and https://b.example/"
         );
+    }
+
+    #[test]
+    fn an_address_with_a_bracketed_ipv6_host_loses_its_query_and_fragment() {
+        assert_eq!(
+            scrub("http://[::1]:8080/x?token=secret#f"),
+            "http://[::1]:8080/x"
+        );
+        assert_eq!(scrub("http://u:p@[::1]/x?t=1"), "http://[::1]/x");
+        assert_eq!(scrub("http://[::1/x?q"), "http://[::1/x");
+        assert_eq!(
+            scrub("http://[::1]/a?x=1 and https://b.example/?y=2"),
+            "http://[::1]/a and https://b.example/"
+        );
+    }
+
+    #[test]
+    fn a_closing_bracket_or_parenthesis_in_the_path_does_not_let_a_query_through() {
+        assert_eq!(scrub("https://host/a)?q=1"), "https://host/a)");
+        assert_eq!(scrub("https://host/a]?q=1"), "https://host/a]");
+        assert_eq!(
+            scrub("(https://a/x)https://u:p@b/y?z"),
+            "(https://a/x)https://b/y"
+        );
+    }
+
+    #[test]
+    fn an_address_in_parentheses_keeps_the_text_after_it() {
+        let out = scrub("(see https://host/p?q=1) and then");
+        assert_eq!(out, "(see https://host/p and then");
+        assert!(out.contains(" and then"));
+        assert!(!out.contains("q=1"));
+    }
+
+    #[test]
+    fn an_address_in_quotes_ends_at_the_quote() {
+        assert_eq!(
+            scrub("\"https://host/p?q=1\" loaded"),
+            "\"https://host/p\" loaded"
+        );
+    }
+
+    #[test]
+    fn an_address_at_the_end_of_a_line_or_beside_non_ascii_text_does_not_panic() {
+        assert_eq!(scrub("://"), "://");
+        assert_eq!(scrub("see http://"), "see http://");
+        assert_eq!(scrub("café https://h/p?q=é ok"), "café https://h/p ok");
     }
 
     #[test]
