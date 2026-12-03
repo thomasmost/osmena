@@ -331,6 +331,17 @@ All notable changes to the osmena crates. The crates version together.
 - `Engine::diagnose` and `TabHost::diagnose`, both defaulted to nothing:
   what an engine holds for itself and for a view, shown in a report's
   snapshot.
+- A Diagnostics panel over the window, opened by Shift+Opt+Cmd+D on
+  macOS and Ctrl+Shift+Alt+D elsewhere, from the View menu and from the
+  window menu: what the window's input is doing, a pointer test, the
+  run's incidents, and four actions (save a report, copy one, show the
+  reports folder, reset input), all of it worked by keys alone. The
+  command is `CommandKind::Diagnostics` (`diagnostics` in
+  `keymap.toml`), reserved, so a page is never offered its key. New
+  commands and engine actions of the same names: `ShowDiagnostics`,
+  `SaveDiagnosticReport`, `CopyDiagnosticReport`, `RevealDiagnostics`,
+  `ResetInput`. `ChromeContext` has a `diagnostics` field. A browser
+  needs no change.
 
 ### Fixed
 
@@ -447,6 +458,9 @@ All notable changes to the osmena crates. The crates version together.
   (`profiles::sweep_engine_data`). An engine that keeps running after
   a profile closes may still hold that profile's data in memory, and
   may write its directory once more as it lets go.
+- A question or the Launch Panel opened in full screen is drawn there.
+  It was opened and never drawn, and held the pointer and every key
+  with nothing on screen to answer until full screen ended.
 
 ### Added
 
