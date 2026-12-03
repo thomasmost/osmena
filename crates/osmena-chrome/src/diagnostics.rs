@@ -31,8 +31,13 @@ const VALUE_COLUMN: f32 = 230.0;
 /// The space a label keeps clear of the value's column.
 const LABEL_GUTTER: f32 = 12.0;
 /// The most lines the detail block under the list wraps the focused row
-/// to. The block's height is reserved for them whatever the focus is.
-const DETAIL_LINES: usize = 4;
+/// to: a finding's title and detail, then its owner on a line of its own. At
+/// the panel's full width the rules' longest text without a quoted title
+/// takes four (one line of title, two of detail, one of owner), and the
+/// engine's longest owner takes one. A narrower panel wraps the owner onto
+/// more lines, and the fifth line is the room for that. The block's height is
+/// reserved for them whatever the focus is.
+const DETAIL_LINES: usize = 5;
 /// The text size of the rows and of the detail block.
 const ROW_TEXT: f32 = 13.0;
 /// The text size of the hint row, the owner line and the words of an
@@ -335,10 +340,13 @@ fn reveal_rect(row: Rect, index: usize, count: usize, fade: f32) -> Rect {
 pub(crate) struct Detail {
     /// The label, or the text of an incident or a notice.
     pub(crate) head: String,
-    /// The value of a line; empty for the rows with no second part.
+    /// The value of a line, or a finding's detail; empty for the rows with no
+    /// second part.
     pub(crate) body: String,
     /// How the body is coloured.
     pub(crate) tone: Tone,
+    /// A finding's owner, shown on a line of its own under the rest.
+    pub(crate) owner: Option<String>,
 }
 
 /// The detail of `row`, or `None` for a row that has none to show.
@@ -349,24 +357,38 @@ pub(crate) fn detail_of(row: &Row) -> Option<Detail> {
             head: text.clone(),
             body: String::new(),
             tone: *tone,
+            owner: None,
+        }),
+        Row::Finding {
+            title,
+            detail,
+            owner,
+            tone,
+        } => Some(Detail {
+            head: title.clone(),
+            body: detail.clone(),
+            tone: *tone,
+            owner: Some(owner.to_string()),
         }),
         Row::Line { label, value, tone } => Some(Detail {
             head: label.clone(),
             body: value.clone(),
             tone: *tone,
+            owner: None,
         }),
         Row::Incident { text, .. } => Some(Detail {
             head: text.clone(),
             body: String::new(),
             tone: Tone::Plain,
+            owner: None,
         }),
     }
 }
 
-/// The layout of a detail: the head in the medium family, the body on the
-/// next line in the tone's colour, wrapped to `width` and cut after
-/// [`DETAIL_LINES`] lines with an ellipsis.
-fn detail_job(detail: &Detail, palette: &Palette, width: f32, body: Color32) -> LayoutJob {
+/// The layout of a detail's head and body: the head in the medium family, the
+/// body on the next line in the tone's colour, wrapped to `width` and cut
+/// after `max_rows` lines with an ellipsis.
+fn detail_job(detail: &Detail, palette: &Palette, width: f32, max_rows: usize) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.append(
         &detail.head,
@@ -385,15 +407,34 @@ fn detail_job(detail: &Detail, palette: &Palette, width: f32, body: Color32) -> 
         job.append(
             &detail.body,
             0.0,
-            TextFormat::simple(FontId::proportional(ROW_TEXT), body),
+            TextFormat::simple(
+                FontId::proportional(ROW_TEXT),
+                tone_colour(palette, detail.tone),
+            ),
         );
     }
     job.wrap = TextWrapping {
         max_width: width,
-        max_rows: DETAIL_LINES,
+        max_rows,
         break_anywhere: false,
         overflow_character: Some('\u{2026}'),
     };
+    job
+}
+
+/// The layout of a finding's owner: its own line in the hint colour, wrapped
+/// to `width`. Never cut: a word longer than the width breaks, and a row past
+/// the block's lines is shown.
+fn owner_job(owner: &str, palette: &Palette, width: f32) -> LayoutJob {
+    let mut job = LayoutJob::simple(
+        owner.to_string(),
+        FontId::proportional(HINT_TEXT),
+        palette.hint,
+        width,
+    );
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = None;
+    job.wrap.max_rows = usize::MAX;
     job
 }
 
@@ -413,13 +454,25 @@ fn detail_block(
     let (rect, _) = allocate_as(ui, Vec2::new(inner, height), id, Sense::hover());
     let painter = ui.painter().with_clip_rect(rect);
     if let Some(detail) = detail {
-        let galley = ui.painter().layout_job(detail_job(
+        // The owner is laid out first, and the head and body get what lines
+        // the owner leaves of the block: the ellipsis falls on the head, never
+        // on the owner, which is shown whole under it.
+        let owner = detail
+            .owner
+            .as_deref()
+            .map(|owner| ui.painter().layout_job(owner_job(owner, palette, inner)));
+        let owner_rows = owner.as_ref().map_or(0, |galley| galley.rows.len());
+        let head = ui.painter().layout_job(detail_job(
             detail,
             palette,
             inner,
-            tone_colour(palette, detail.tone),
+            DETAIL_LINES.saturating_sub(owner_rows).max(1),
         ));
-        painter.galley(rect.min, galley, palette.ink);
+        let head_height = head.size().y;
+        painter.galley(rect.min, head, palette.ink);
+        if let Some(owner) = owner {
+            painter.galley(rect.min + Vec2::new(0.0, head_height), owner, palette.hint);
+        }
     } else if let Some(band) = band {
         cut_text(
             &painter,
@@ -511,7 +564,10 @@ pub(crate) fn enter_does(row: &Row) -> Option<&'static str> {
         Row::Incident {
             report: Some(_), ..
         } => Some("Enter shows the report"),
-        Row::Incident { report: None, .. } | Row::Notice { .. } | Row::Line { .. } => None,
+        Row::Incident { report: None, .. }
+        | Row::Notice { .. }
+        | Row::Line { .. }
+        | Row::Finding { .. } => None,
     }
 }
 
@@ -594,27 +650,18 @@ fn draw_row(
             );
         }
         Row::Line { label, value, tone } => {
-            // A label is cut short of the value's column, so that a long
-            // title never runs into the value beside it; a value is cut at
-            // the row's right edge. The whole of either is in the detail.
-            cut_text(
-                &painter,
-                Pos2::new(rect.left() + 22.0, centre),
-                Align2::LEFT_CENTER,
-                label,
-                FontId::proportional(ROW_TEXT),
-                palette.ink.gamma_multiply(0.75),
-                VALUE_COLUMN - LABEL_GUTTER - 22.0,
-            );
-            cut_text(
-                &painter,
-                Pos2::new(rect.left() + VALUE_COLUMN, centre),
-                Align2::LEFT_CENTER,
-                value,
-                FontId::proportional(ROW_TEXT),
-                tone_color(tone),
-                inner - VALUE_COLUMN - 10.0,
-            );
+            draw_line(&painter, rect, palette, inner, label, value, *tone);
+        }
+        Row::Finding {
+            title,
+            detail,
+            owner,
+            tone,
+        } => {
+            // The list shows the detail with its owner; the detail block shows
+            // the owner whole on a line of its own.
+            let value = format!("{detail} ({owner})");
+            draw_line(&painter, rect, palette, inner, title, &value, *tone);
         }
         Row::Incident { text, report } => {
             // The text stops short of the report's label at the right.
@@ -652,6 +699,39 @@ fn draw_row(
         }
     }
     response
+}
+
+/// A labelled line of the list: the label cut short of the value's column,
+/// so that a long title never runs into the value beside it, and the value
+/// cut at the row's right edge. The whole of either is in the detail block.
+fn draw_line(
+    painter: &Painter,
+    rect: Rect,
+    palette: &Palette,
+    inner: f32,
+    label: &str,
+    value: &str,
+    tone: Tone,
+) {
+    let centre = rect.center().y;
+    cut_text(
+        painter,
+        Pos2::new(rect.left() + 22.0, centre),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(ROW_TEXT),
+        palette.ink.gamma_multiply(0.75),
+        VALUE_COLUMN - LABEL_GUTTER - 22.0,
+    );
+    cut_text(
+        painter,
+        Pos2::new(rect.left() + VALUE_COLUMN, centre),
+        Align2::LEFT_CENTER,
+        value,
+        FontId::proportional(ROW_TEXT),
+        tone_colour(palette, tone),
+        inner - VALUE_COLUMN - 10.0,
+    );
 }
 
 /// How many rows Page Up and Page Down move by.
@@ -767,7 +847,19 @@ pub(crate) enum Row {
         /// How many lines the section has, shown or not.
         count: usize,
     },
-    /// A labelled fact or finding.
+    /// A finding of the rules: its title, its detail and the file that owns
+    /// it. The owner is its own part, so the detail block can show it whole.
+    Finding {
+        /// The finding's title.
+        title: String,
+        /// What the finding says of the title.
+        detail: String,
+        /// The file the finding's rule lives in.
+        owner: &'static str,
+        /// How the finding is coloured, by its severity.
+        tone: Tone,
+    },
+    /// A labelled fact.
     Line {
         /// What the line is about.
         label: String,
@@ -1022,9 +1114,10 @@ fn finding_lines(findings: &[Finding]) -> Vec<Row> {
     }
     findings
         .iter()
-        .map(|finding| Row::Line {
-            label: finding.title.clone(),
-            value: format!("{} ({})", finding.detail, finding.owner),
+        .map(|finding| Row::Finding {
+            title: finding.title.clone(),
+            detail: finding.detail.clone(),
+            owner: finding.owner,
             tone: match finding.severity {
                 Severity::Error => Tone::Error,
                 Severity::Warning => Tone::Warning,
@@ -1461,15 +1554,41 @@ mod tests {
     #[test]
     fn findings_carry_their_owner_and_their_severitys_tone() {
         let shown = sample_rows();
-        let Row::Line { value, tone, .. } = &shown[5] else {
-            panic!("the first finding is a line");
+        let Row::Finding {
+            detail,
+            owner,
+            tone,
+            ..
+        } = &shown[5]
+        else {
+            panic!("the first finding is a finding");
         };
         assert_eq!(*tone, Tone::Error);
-        assert!(value.ends_with("(crates/osmena-chrome/src/routing.rs)"));
-        let Row::Line { tone, .. } = &shown[7] else {
-            panic!("the third finding is a line");
+        assert_eq!(*owner, "crates/osmena-chrome/src/routing.rs");
+        assert!(!detail.is_empty());
+        let Row::Finding { tone, .. } = &shown[7] else {
+            panic!("the third finding is a finding");
         };
         assert_eq!(*tone, Tone::Plain);
+    }
+
+    #[test]
+    fn a_finding_has_its_owner_as_its_own_part_of_its_detail() {
+        let finding = Row::Finding {
+            title: "A title".into(),
+            detail: "The detail".into(),
+            owner: "crates/osmena-chrome/src/diagnostics.rs",
+            tone: Tone::Warning,
+        };
+        assert_eq!(
+            detail_of(&finding),
+            Some(Detail {
+                head: "A title".into(),
+                body: "The detail".into(),
+                tone: Tone::Warning,
+                owner: Some("crates/osmena-chrome/src/diagnostics.rs".into()),
+            })
+        );
     }
 
     #[test]
@@ -1788,6 +1907,7 @@ mod tests {
                 head: "Window 1 of profile \"default\": a long title".into(),
                 body: "a long detail (crates/osmena-chrome/src/routing.rs)".into(),
                 tone: Tone::Error,
+                owner: None,
             })
         );
     }
@@ -1812,6 +1932,7 @@ mod tests {
                 head: "Reports cannot be saved: the folder could not be made".into(),
                 body: String::new(),
                 tone: Tone::Error,
+                owner: None,
             })
         );
     }
@@ -1834,12 +1955,32 @@ mod tests {
             head: "head".into(),
             body: "body".into(),
             tone: Tone::Plain,
+            owner: None,
         };
-        let job = detail_job(&detail, &palette, 300.0, palette.ink);
+        let job = detail_job(&detail, &palette, 300.0, 3);
         assert_eq!(job.text, "head\nbody");
-        assert_eq!(job.wrap.max_rows, DETAIL_LINES);
+        assert_eq!(job.wrap.max_rows, 3);
         assert_eq!(job.wrap.max_width, 300.0);
         assert_eq!(job.wrap.overflow_character, Some('\u{2026}'));
+    }
+
+    #[test]
+    fn the_owner_wraps_to_the_width_and_is_never_cut() {
+        let palette = Palette::new(ChromeColor::Shell, false);
+        let owner = "the engine crate's Engine::diagnose and TabHost::diagnose (the traits: crates/osmena-engine/src/lib.rs)";
+        let job = owner_job(owner, &palette, 300.0);
+        assert_eq!(job.text, owner);
+        assert_eq!(job.wrap.max_width, 300.0);
+        assert!(
+            job.wrap.break_anywhere,
+            "a word too long for the width breaks"
+        );
+        assert_eq!(
+            job.wrap.max_rows,
+            usize::MAX,
+            "no row is cut from the owner"
+        );
+        assert_eq!(job.wrap.overflow_character, None);
     }
 
     #[test]

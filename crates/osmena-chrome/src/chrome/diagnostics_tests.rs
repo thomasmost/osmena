@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use egui::{Event, Key, Modifiers};
+use osmena_core::diagnostics::{Finding, Severity};
 
 use super::drag_tests::{Rig, within_limit};
 use super::*;
@@ -658,25 +659,41 @@ fn a_focused_finding_is_read_whole_in_the_detail_block() {
         let finding = longest_finding();
         let line = position(
             &rig,
-            |row| matches!(row, Row::Line { label, .. } if *label == finding.title),
+            |row| matches!(row, Row::Finding { title, .. } if *title == finding.title),
         );
         move_to(&mut rig, line);
         rig.frame(Vec::new());
         let panel = drawn(&rig).expect("the panel is drawn");
-        let parts = [
-            squeezed(&finding.title),
-            squeezed(&finding.detail),
-            squeezed(finding.owner),
-        ];
-        let block = painted(&rig)
-            .into_iter()
-            .find(|(_, text, cut)| !cut && parts.iter().all(|part| text.contains(part.as_str())));
-        let (rect, _, _) = block.expect("the detail block holds the whole finding, uncut");
+        let block = drawn_at(&rig, detail_id(WINDOW), "the detail block");
         assert!(
-            panel.contains(rect.min) && panel.contains(rect.max),
-            "the detail block is inside the panel: {rect:?} in {panel:?}"
+            panel.contains(block.min) && panel.contains(block.max),
+            "the detail block is inside the panel: {block:?} in {panel:?}"
+        );
+        // The title and the detail are one uncut text, and the owner is a
+        // text of its own, uncut, under them, all inside the block.
+        assert!(
+            read_whole(
+                &rig,
+                block,
+                &[squeezed(&finding.title), squeezed(&finding.detail)]
+            ),
+            "the title and the detail read whole in the block"
+        );
+        assert!(
+            read_whole(&rig, block, &[squeezed(finding.owner)]),
+            "the owner reads whole in the block"
         );
     });
+}
+
+/// Whether one text the last frame painted, uncut, holds every one of `parts`
+/// and lies inside `block`.
+fn read_whole(rig: &Rig, block: Rect, parts: &[String]) -> bool {
+    painted(rig).iter().any(|(rect, text, cut)| {
+        !cut && block.contains(rect.min)
+            && block.contains(rect.max)
+            && parts.iter().all(|part| text.contains(part.as_str()))
+    })
 }
 
 #[test]
@@ -723,20 +740,124 @@ fn the_longest_owner_an_engine_finding_names_is_read_whole_too() {
         settled(&mut rig);
         let line = position(
             &rig,
-            |row| matches!(row, Row::Line { label, .. } if *label == finding.title),
+            |row| matches!(row, Row::Finding { title, .. } if *title == finding.title),
         );
         move_to(&mut rig, line);
         rig.frame(Vec::new());
-        let parts = [
-            squeezed(&finding.title),
-            squeezed(&finding.detail),
-            squeezed(owner),
-        ];
+        let block = drawn_at(&rig, detail_id(WINDOW), "the detail block");
         assert!(
-            painted(&rig)
-                .iter()
-                .any(|(_, text, cut)| !cut && parts.iter().all(|part| text.contains(part.as_str()))),
-            "the detail block holds the title, the detail and the longest owner, uncut"
+            read_whole(
+                &rig,
+                block,
+                &[squeezed(&finding.title), squeezed(&finding.detail)]
+            ),
+            "the title and the detail read whole in the block"
+        );
+        assert!(
+            read_whole(&rig, block, &[squeezed(owner)]),
+            "the longest owner reads whole in the block, on its own lines"
+        );
+    });
+}
+
+#[test]
+fn a_finding_the_rules_build_without_a_quoted_title_is_read_whole() {
+    within_limit(|| {
+        let mut rig = Rig::new(2);
+        let mut view = sample_view();
+        // The rules' longest text that quotes no window's title: a capture
+        // held on a tab the window does not show, with its owner. Its title
+        // and its detail need two lines each at the panel's width.
+        let title = "Window 1 of profile \"default\": the pointer capture belongs to tab 12, which is not what the window shows";
+        let detail = "Held for 1 min 12 s with Left, Right. The window shows tab 1. This is ordinary while the button is truly down across a tab switch, and a wedge otherwise.";
+        let owner = "crates/osmena-chrome/src/routing.rs";
+        view.findings.insert(
+            0,
+            Finding {
+                severity: Severity::Warning,
+                title: title.into(),
+                detail: detail.into(),
+                owner,
+            },
+        );
+        rig.diagnostics = Some(view);
+        rig.run(Command::ShowDiagnostics(WINDOW));
+        settled(&mut rig);
+        let line = position(
+            &rig,
+            |row| matches!(row, Row::Finding { title: t, .. } if t == title),
+        );
+        move_to(&mut rig, line);
+        settled(&mut rig);
+        let block = drawn_at(&rig, detail_id(WINDOW), "the detail block");
+        assert!(
+            read_whole(&rig, block, &[squeezed(title), squeezed(detail)]),
+            "the title and the detail read whole in the block"
+        );
+        assert!(
+            read_whole(&rig, block, &[squeezed(owner)]),
+            "the owner reads whole in the block"
+        );
+    });
+}
+
+#[test]
+fn a_finding_too_long_for_the_detail_block_keeps_its_owner_whole() {
+    within_limit(|| {
+        let mut rig = Rig::new(2);
+        let mut view = sample_view();
+        // A window's title of a few hundred characters, quoted in the title
+        // and the detail as a system window's finding quotes it.
+        let page = "Notes from the planning round, with every draft attached for review by the whole team and its guests";
+        let title = format!("Window 1 of profile \"default\": {page}, then more of it");
+        let detail =
+            "The quoted title is above in full, and nothing of it is cut from the title itself. "
+                .repeat(12);
+        let owner = "crates/osmena-chrome/src/diagnostics.rs";
+        view.findings.insert(
+            0,
+            Finding {
+                severity: Severity::Warning,
+                title: title.clone(),
+                detail: detail.clone(),
+                owner,
+            },
+        );
+        rig.diagnostics = Some(view);
+        rig.run(Command::ShowDiagnostics(WINDOW));
+        settled(&mut rig);
+        let line = position(
+            &rig,
+            |row| matches!(row, Row::Finding { title: t, .. } if *t == title),
+        );
+        move_to(&mut rig, line);
+        settled(&mut rig);
+        let block = drawn_at(&rig, detail_id(WINDOW), "the detail block");
+        let panel = drawn(&rig).expect("the panel is drawn");
+        // The owner is painted whole, inside the block and the panel.
+        let owner_text = squeezed(owner);
+        let (owner_rect, _, owner_cut) = painted(&rig)
+            .into_iter()
+            .find(|(_, text, _)| text.contains(&owner_text))
+            .expect("the owner is painted");
+        assert!(!owner_cut, "the owner is not cut");
+        assert!(
+            block.contains(owner_rect.min) && block.contains(owner_rect.max),
+            "the owner is inside the detail block: {owner_rect:?} in {block:?}"
+        );
+        assert!(
+            panel.contains(owner_rect.min) && panel.contains(owner_rect.max),
+            "the owner is inside the panel: {owner_rect:?} in {panel:?}"
+        );
+        // The detail is what is cut: painted with an ellipsis, inside the block.
+        let detail_start = squeezed("The quoted title is above in full");
+        assert!(
+            painted(&rig).iter().any(|(rect, text, cut)| {
+                *cut && text.ends_with('\u{2026}')
+                    && text.contains(&detail_start)
+                    && block.contains(rect.min)
+            }),
+            "the detail is cut with an ellipsis inside the block"
         );
     });
 }

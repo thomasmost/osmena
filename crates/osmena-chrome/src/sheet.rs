@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use egui::{Color32, Pos2, Vec2};
+use osmena_core::diagnostics::{DiagnosticsView, Finding, Severity};
 use osmena_core::{
     Avatar, Brand, Browser, ChromeColor, EngineInfo, ExtensionSupport, FindState, Keymap,
     PageTools, Platform, Profile, ProfileForm, Prompt, Settings, Tab, TabId, Window, WindowId,
@@ -21,6 +22,7 @@ use osmena_core::{
 use url::Url;
 
 use crate::chrome::{self, ChromeContext, ChromeState};
+use crate::diagnostics::{DiagnosticsPanel, Row, Section};
 use crate::icons::{self, Icon};
 use crate::raster::{self, Picture};
 
@@ -290,35 +292,154 @@ fn sheet_of_the_diagnostics_panel() {
         opened,
     );
     save(&picture, "diagnostics-cannot-save", 1);
+    // The focused pictures below show the sample as the panel would, with no
+    // notice about saving.
+    let view = sample_for(&browser, None);
     // The focus on the longest finding: its whole text is in the detail
     // block under the list, and the focused row is the error's selection.
     let finding = crate::diagnostics::longest_finding();
     for dark in [false, true] {
         let theme = if dark { "dark" } else { "light" };
+        let focus = row_index(
+            &browser,
+            &view,
+            |row| matches!(row, Row::Finding { title, .. } if *title == finding.title),
+        );
         let picture = chrome_picture_with(
             &browser,
             Vec2::new(1100.0, 760.0),
             1.0,
             dark,
             Some(&view),
-            |state| {
-                opened(state);
-                let panel = state.diagnostics.as_mut().expect("the panel is open");
-                let shown = crate::diagnostics::rows(
-                    Some(&view),
-                    &browser.profile.name,
-                    WindowId(1),
-                    &panel.open,
-                );
-                panel.focus = shown
-                    .iter()
-                    .position(|row| {
-                        matches!(row, crate::diagnostics::Row::Line { label, .. } if *label == finding.title)
-                    })
-                    .expect("the longest finding is a row");
-            },
+            opened_at(focus),
         );
         save(&picture, &format!("diagnostics-focus-{theme}"), 1);
+    }
+    // A finding whose title quotes a page's title of a few hundred characters
+    // and whose detail runs to many lines: the owner stays whole under the
+    // detail's ellipsis.
+    let long = very_long_finding();
+    let long_view = sample_for(&browser, Some(long.clone()));
+    let focus = row_index(
+        &browser,
+        &long_view,
+        |row| matches!(row, Row::Finding { title, .. } if *title == long.title),
+    );
+    let picture = chrome_picture_with(
+        &browser,
+        Vec2::new(1100.0, 760.0),
+        1.0,
+        false,
+        Some(&long_view),
+        opened_at(focus),
+    );
+    save(&picture, "diagnostics-focus-very-long", 1);
+    // The focus in the middle of the list, a fact of the window's input, in
+    // both modes.
+    for dark in [false, true] {
+        let theme = if dark { "dark" } else { "light" };
+        let focus = row_index(
+            &browser,
+            &view,
+            |row| matches!(row, Row::Line { label, .. } if label.as_str() == "Capture"),
+        );
+        let picture = chrome_picture_with(
+            &browser,
+            Vec2::new(1100.0, 760.0),
+            1.0,
+            dark,
+            Some(&view),
+            opened_at(focus),
+        );
+        save(&picture, &format!("diagnostics-focus-middle-{theme}"), 1);
+    }
+    // The last row of the list, at the list's foot.
+    let last = crate::diagnostics::rows(
+        Some(&view),
+        &browser.profile.name,
+        WindowId(1),
+        &DiagnosticsPanel::new().open,
+    )
+    .len()
+        - 1;
+    let picture = chrome_picture_with(
+        &browser,
+        Vec2::new(1100.0, 760.0),
+        1.0,
+        false,
+        Some(&view),
+        opened_at(last),
+    );
+    save(&picture, "diagnostics-focus-last-light", 1);
+    // A heading in the dark, focused: what Enter does on it.
+    let focus = row_index(&browser, &view, |row| {
+        matches!(
+            row,
+            Row::Heading {
+                section: Section::PointerTest,
+                ..
+            }
+        )
+    });
+    let picture = chrome_picture_with(
+        &browser,
+        Vec2::new(1100.0, 760.0),
+        1.0,
+        true,
+        Some(&view),
+        opened_at(focus),
+    );
+    save(&picture, "diagnostics-focus-heading-dark", 1);
+}
+
+/// The sample view with the browser's profile named, and optionally one more
+/// finding at its top.
+fn sample_for(browser: &Browser, extra: Option<Finding>) -> DiagnosticsView {
+    let mut view = crate::diagnostics::sample_view();
+    if let Some(snapshot) = view.snapshot.as_mut() {
+        snapshot.profiles[0].name = browser.profile.name.clone();
+    }
+    if let Some(finding) = extra {
+        view.findings.insert(0, finding);
+    }
+    view
+}
+
+/// A finding whose title quotes a page's title of a few hundred characters,
+/// and whose detail runs to many lines. The words are invented.
+fn very_long_finding() -> Finding {
+    let page = "Notes from the planning round, with every draft attached for review by the whole team, the guests and the people who joined late, and the comments left on each of them";
+    Finding {
+        severity: Severity::Warning,
+        title: format!("Window 1 of profile \"default\": its page is titled \"{page}\""),
+        detail:
+            "The quoted title is above in full, and nothing of it is cut from the title itself. "
+                .repeat(12),
+        owner: "crates/osmena-chrome/src/diagnostics.rs",
+    }
+}
+
+/// The index of the first row of the panel over `view` that `matches` names,
+/// with the sections open as the panel opens them.
+fn row_index(browser: &Browser, view: &DiagnosticsView, matches: impl Fn(&Row) -> bool) -> usize {
+    crate::diagnostics::rows(
+        Some(view),
+        &browser.profile.name,
+        WindowId(1),
+        &DiagnosticsPanel::new().open,
+    )
+    .iter()
+    .position(matches)
+    .expect("a row of that kind")
+}
+
+/// The panel opened and past its entrance, its focus on row `index`.
+fn opened_at(index: usize) -> impl FnOnce(&mut ChromeState) {
+    move |state| {
+        opened(state);
+        if let Some(panel) = state.diagnostics.as_mut() {
+            panel.focus = index;
+        }
     }
 }
 
