@@ -131,6 +131,149 @@ pub(crate) fn is_first_part(name: &str) -> bool {
         })
 }
 
+/// The most frames of a crashed thread a post-mortem quotes.
+const FRAMES: usize = 60;
+
+/// What the system's crash file says of a process's end.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Crash {
+    /// The process id the file names.
+    pub pid: u32,
+    /// The process's name, as the file gives it.
+    pub process: String,
+    /// The exception: its type, its signal and its subtype.
+    pub exception: String,
+    /// Which thread crashed, with its name when it has one.
+    pub thread: String,
+    /// The crashed thread's frames, innermost first, by image and symbol.
+    pub frames: Vec<String>,
+}
+
+/// Read an `.ips` file: a line of JSON about the file, then a JSON
+/// object about the process.
+pub(crate) fn read_ips(text: &str) -> Option<Crash> {
+    use serde_json::Value;
+
+    let (_, body) = text.split_once('\n')?;
+    let body: Value = serde_json::from_str(body).ok()?;
+    let pid = u32::try_from(body.get("pid")?.as_u64()?).ok()?;
+    let text_of = |value: &Value, key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let exception = body.get("exception").map_or_else(String::new, |e| {
+        let mut said = text_of(e, "type");
+        let signal = text_of(e, "signal");
+        if !signal.is_empty() {
+            said.push_str(&format!(" ({signal})"));
+        }
+        let subtype = text_of(e, "subtype");
+        if !subtype.is_empty() {
+            said.push_str(&format!(": {subtype}"));
+        }
+        said
+    });
+    let images: Vec<String> = body
+        .get("usedImages")
+        .and_then(Value::as_array)
+        .map(|images| images.iter().map(|image| text_of(image, "name")).collect())
+        .unwrap_or_default();
+    let crashed = body
+        .get("faultingThread")
+        .and_then(Value::as_u64)
+        .and_then(|index| {
+            let thread = body
+                .get("threads")?
+                .as_array()?
+                .get(usize::try_from(index).ok()?)?;
+            Some((index, thread))
+        });
+    let (thread, frames) = match crashed {
+        None => ("no thread named".to_string(), Vec::new()),
+        Some((index, thread)) => {
+            let name = ["name", "queue"]
+                .iter()
+                .map(|key| text_of(thread, key))
+                .find(|name| !name.is_empty());
+            let title = match name {
+                Some(name) => format!("thread {index} ({name})"),
+                None => format!("thread {index}"),
+            };
+            let frames = thread
+                .get("frames")
+                .and_then(Value::as_array)
+                .map(|frames| {
+                    frames
+                        .iter()
+                        .take(FRAMES)
+                        .map(|frame| {
+                            let image = frame
+                                .get("imageIndex")
+                                .and_then(Value::as_u64)
+                                .and_then(|i| images.get(usize::try_from(i).ok()?))
+                                .map_or("?", String::as_str);
+                            let offset = frame
+                                .get("imageOffset")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
+                            match frame.get("symbol").and_then(Value::as_str) {
+                                Some(symbol) => {
+                                    let at = frame
+                                        .get("symbolLocation")
+                                        .and_then(Value::as_u64)
+                                        .unwrap_or(0);
+                                    format!("{symbol} + {at} ({image})")
+                                }
+                                None => format!("{image} + {offset}"),
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            (title, frames)
+        }
+    };
+    Some(Crash {
+        pid,
+        process: text_of(&body, "procName"),
+        exception,
+        thread,
+        frames,
+    })
+}
+
+/// The crash file under `dirs` for process `pid`: the newest, should
+/// the system have used the number twice.
+pub(crate) fn find_ips(dirs: &[PathBuf], pid: u32) -> Option<PathBuf> {
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("ips") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            if read_ips(&text).is_some_and(|crash| crash.pid == pid) {
+                let written = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                found.push((written, path));
+            }
+        }
+    }
+    found.sort();
+    found.pop().map(|(_, path)| path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,5 +437,65 @@ mod tests {
         assert_eq!(log.pid, None);
         assert!(!log.clean);
         assert!(log.lines.is_empty());
+    }
+
+    const IPS: &str = include_str!("fixtures/Browser-2026-12-02-154011.ips");
+
+    #[test]
+    fn a_crash_file_gives_the_exception_and_the_crashed_threads_frames() {
+        let crash = read_ips(IPS).expect("a crash file");
+        assert_eq!(crash.pid, 64021);
+        assert_eq!(crash.process, "Browser");
+        assert_eq!(
+            crash.exception,
+            "EXC_BAD_ACCESS (SIGSEGV): KERN_INVALID_ADDRESS at 0x0000000000000010"
+        );
+        assert_eq!(crash.thread, "thread 1 (Worker)");
+        assert_eq!(
+            crash.frames,
+            [
+                "_platform_strlen + 4 (libsystem_kernel.dylib)",
+                "engine::host::paint + 32 (Browser)",
+                "Browser + 4096",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_crash_file_printed_over_many_lines_reads_the_same() {
+        let (header, body) = IPS.split_once('\n').unwrap();
+        let value: serde_json::Value = serde_json::from_str(body).unwrap();
+        let printed = format!(
+            "{header}\n{}\n",
+            serde_json::to_string_pretty(&value).unwrap()
+        );
+        assert!(read_ips(&printed).is_some());
+        assert_eq!(read_ips(&printed), read_ips(IPS));
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_crash_file_gives_nothing() {
+        assert_eq!(read_ips(""), None);
+        assert_eq!(read_ips("{}\n"), None);
+        assert_eq!(read_ips("not json\n{}"), None);
+        let no_thread = "{}\n{\"pid\":7,\"procName\":\"Browser\"}\n";
+        let crash = read_ips(no_thread).expect("a crash file without a thread");
+        assert_eq!(crash.thread, "no thread named");
+        assert!(crash.frames.is_empty());
+    }
+
+    #[test]
+    fn the_crash_file_of_a_pid_is_found_among_others() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Browser-2026-12-02-154011.ips"), IPS).unwrap();
+        let other = IPS.replace("\"pid\":64021", "\"pid\":7");
+        std::fs::write(dir.path().join("Browser-2026-12-02-154012.ips"), other).unwrap();
+        std::fs::write(dir.path().join("Browser_2026-12-02-154000_host.diag"), "x").unwrap();
+        let dirs = [dir.path().to_path_buf()];
+        assert_eq!(
+            find_ips(&dirs, 64021),
+            Some(dir.path().join("Browser-2026-12-02-154011.ips"))
+        );
+        assert_eq!(find_ips(&dirs, 99), None);
     }
 }
