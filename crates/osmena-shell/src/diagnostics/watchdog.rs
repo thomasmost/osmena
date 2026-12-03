@@ -271,7 +271,10 @@ fn plan_sample(
 /// attached to the stall if the stall is still the one in the slot.
 fn start_sample(id: u64, into: PathBuf) {
     let started = spawn_sample(into, move |into, main| {
-        if let Some(report) = sample_finished(&mut stall_slot(), id) {
+        // The answer is taken in a statement of its own: the slot's lock
+        // is released before any file is touched.
+        let report = sample_finished(&mut stall_slot(), id);
+        if let Some(report) = report {
             // The stall became a hang while the sample was being made: the
             // report is on disk already, so its first sample is added to it.
             keep_first_sample(into, &report);
