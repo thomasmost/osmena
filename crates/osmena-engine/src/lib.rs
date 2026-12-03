@@ -15,6 +15,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use osmena_core::diagnostics::Fact;
 use osmena_core::extension::{ExtensionReply, SidePanel};
 use osmena_core::{
     Browser, EngineEvent, EngineInput, ExtensionSource, Folder, FolderId, LoadState, PageCommand,
@@ -383,6 +384,14 @@ pub trait TabHost {
     /// after every frame that draws the view and when the window moves.
     /// Default: ignored.
     fn set_view_origin(&mut self, _view: TabId, _x: i32, _y: i32) {}
+    /// What the engine holds for `view` that bears on its input and its
+    /// painting (focus, a drag, a paused or hidden view, whether its
+    /// page answers), for a diagnostic report. Called when a snapshot is
+    /// taken, about once a second at most, never per frame. A fact whose
+    /// `concern` is set is shown as a finding. Default: nothing.
+    fn diagnose(&self, _view: TabId) -> Vec<Fact> {
+        Vec::new()
+    }
 }
 
 /// One profile's engine. The shell builds it through a closure the
@@ -465,6 +474,11 @@ pub trait Engine: 'static {
     /// [`Engine::strip_changed`] that shows the request's effect.
     /// Default: nothing.
     fn extension_reply(&self, _token: u64, _reply: ExtensionReply) {}
+    /// What the engine says of itself as a whole, for a diagnostic
+    /// report: called like [`TabHost::diagnose`]. Default: nothing.
+    fn diagnose(&self) -> Vec<Fact> {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]
