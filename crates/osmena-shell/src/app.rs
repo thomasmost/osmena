@@ -347,7 +347,10 @@ impl<E: Engine> ProfileApp<E> {
     }
 
     /// The last snapshot published, with this profile's part taken now:
-    /// the snapshot that a report written on the main thread carries.
+    /// the snapshot that a report written on the main thread carries. It
+    /// is the one snapshot the shell takes for a report on the main
+    /// thread, so a caller that needs one calls it, and a fact added to
+    /// it reaches every report.
     pub(crate) fn fresh_snapshot(&self) -> Snapshot {
         let mut snapshot = diagnostics::last_snapshot().unwrap_or(Snapshot {
             uptime: diagnostics::uptime(),
@@ -1713,11 +1716,7 @@ impl<E: Engine> ProfileApp<E> {
                 else {
                     return;
                 };
-                let snapshot = diagnostics::panel::with_profile(
-                    diagnostics::last_snapshot(),
-                    diagnostics::uptime(),
-                    self.facts(),
-                );
+                let snapshot = self.fresh_snapshot();
                 let saved = diagnostics::report(
                     IncidentKind::Requested,
                     diagnostics::panel::REQUESTED,
@@ -1754,11 +1753,7 @@ impl<E: Engine> ProfileApp<E> {
                 else {
                     return;
                 };
-                let snapshot = diagnostics::panel::with_profile(
-                    diagnostics::last_snapshot(),
-                    diagnostics::uptime(),
-                    self.facts(),
-                );
+                let snapshot = self.fresh_snapshot();
                 let bare = diagnostics::panel::bare_report(
                     &snapshot,
                     &test,

@@ -74,25 +74,6 @@ pub(crate) fn with_window(
     snapshot
 }
 
-/// The same for a whole profile, for a report the user asks for.
-pub(crate) fn with_profile(
-    last: Option<Snapshot>,
-    uptime: Duration,
-    profile: ProfileFacts,
-) -> Snapshot {
-    let mut snapshot = last.unwrap_or_else(|| empty(uptime));
-    snapshot.uptime = uptime;
-    match snapshot
-        .profiles
-        .iter()
-        .position(|p| p.name == profile.name)
-    {
-        Some(at) => snapshot.profiles[at] = profile,
-        None => snapshot.profiles.push(profile),
-    }
-    snapshot
-}
-
 /// What the panel draws.
 pub(crate) fn view(
     snapshot: Snapshot,
@@ -308,38 +289,6 @@ mod tests {
         assert_eq!(snapshot.profiles[0].name, "default");
         assert_eq!(snapshot.profiles[0].windows.len(), 1);
         assert_eq!(side_of(&snapshot, "default", 1), PointerSide::Page);
-    }
-
-    #[test]
-    fn a_profiles_fresh_facts_replace_its_old_ones() {
-        let snapshot = with_profile(
-            Some(last()),
-            Duration::from_secs(9),
-            profile(
-                "work",
-                vec![window(1, PointerSide::Page), window(2, PointerSide::Page)],
-            ),
-        );
-        let work = snapshot.profiles.iter().find(|p| p.name == "work").unwrap();
-        assert_eq!(work.windows.len(), 2);
-        assert_eq!(side_of(&snapshot, "work", 1), PointerSide::Page);
-        assert_eq!(side_of(&snapshot, "work", 2), PointerSide::Page);
-        let default = snapshot
-            .profiles
-            .iter()
-            .find(|p| p.name == "default")
-            .unwrap();
-        assert_eq!(default.windows.len(), 2);
-        assert_eq!(side_of(&snapshot, "default", 1), PointerSide::Chrome);
-
-        let appended = with_profile(
-            Some(last()),
-            Duration::from_secs(9),
-            profile("guest", vec![window(7, PointerSide::Page)]),
-        );
-        assert_eq!(appended.profiles.len(), 3);
-        assert_eq!(appended.profiles[2].name, "guest");
-        assert_eq!(side_of(&appended, "guest", 7), PointerSide::Page);
     }
 
     #[test]
