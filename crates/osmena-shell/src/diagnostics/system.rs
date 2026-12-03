@@ -4,6 +4,10 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use osmena_core::WindowId;
+use osmena_core::diagnostics::SystemWindow;
+use winit::event::MouseButton;
+
 /// The longest part of a sample a report quotes.
 const SAMPLE_LINES: usize = 200;
 
@@ -134,6 +138,233 @@ pub(crate) fn sample(_pid: u32, _seconds: u32, _into: &Path) -> Option<String> {
     None
 }
 
+/// The buttons a mask of `+[NSEvent pressedMouseButtons]` names: bit 0
+/// the left, 1 the right, 2 the middle, 3 and 4 back and forward.
+fn buttons_from_mask(mask: usize) -> Vec<MouseButton> {
+    [
+        MouseButton::Left,
+        MouseButton::Right,
+        MouseButton::Middle,
+        MouseButton::Back,
+        MouseButton::Forward,
+    ]
+    .into_iter()
+    .enumerate()
+    .filter(|(bit, _)| mask & (1 << bit) != 0)
+    .map(|(_, button)| button)
+    .collect()
+}
+
+/// The mask `+[NSEvent pressedMouseButtons]` gives: the buttons down
+/// whatever the event stream says. Callable from any thread.
+#[cfg(target_os = "macos")]
+fn pressed_mask() -> Option<usize> {
+    use objc2::{class, msg_send};
+    // SAFETY: a class method with no arguments returning NSUInteger, which
+    // is `usize`.
+    let mask: usize = unsafe { msg_send![class!(NSEvent), pressedMouseButtons] };
+    Some(mask)
+}
+
+/// Elsewhere the system is not asked which buttons are down.
+#[cfg(not(target_os = "macos"))]
+fn pressed_mask() -> Option<usize> {
+    None
+}
+
+/// The mouse buttons the system reports down right now, whatever the
+/// event stream says. `None` where the system is not asked.
+// Called once a capture is reconciled with the system's buttons.
+#[allow(dead_code)]
+pub(crate) fn buttons_down() -> Option<Vec<MouseButton>> {
+    pressed_mask().map(buttons_from_mask)
+}
+
+/// Where the system says the pointer is, in screen points from the
+/// bottom left of the main screen. Callable from any thread.
+#[cfg(target_os = "macos")]
+// Called once the pointer is asked for under a window.
+#[allow(dead_code)]
+pub(crate) fn pointer() -> Option<(f64, f64)> {
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSPoint;
+    // SAFETY: a class method with no arguments returning NSPoint.
+    let point: NSPoint = unsafe { msg_send![class!(NSEvent), mouseLocation] };
+    Some((point.x, point.y))
+}
+
+/// Elsewhere the system is not asked where the pointer is.
+#[cfg(not(target_os = "macos"))]
+// Called once the pointer is asked for under a window.
+#[allow(dead_code)]
+pub(crate) fn pointer() -> Option<(f64, f64)> {
+    None
+}
+
+/// The number of the topmost window at `point` (screen points), of any
+/// application; `None` over the bare desktop or where it is not asked.
+/// Callable from any thread.
+#[cfg(target_os = "macos")]
+// Called by `listed` and, from the starvation check on, by the window
+// under the pointer.
+#[allow(dead_code)]
+pub(crate) fn window_under(point: (f64, f64)) -> Option<isize> {
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSPoint;
+    let point = NSPoint::new(point.0, point.1);
+    // SAFETY: a class method taking NSPoint and NSInteger, returning
+    // NSInteger; 0 for "below no window" asks for the topmost.
+    let number: isize = unsafe {
+        msg_send![
+            class!(NSWindow),
+            windowNumberAtPoint: point,
+            belowWindowWithWindowNumber: 0isize
+        ]
+    };
+    (number != 0).then_some(number)
+}
+
+/// Elsewhere the system is not asked which window is under a point.
+#[cfg(not(target_os = "macos"))]
+// Called by `listed` and, from the starvation check on, by the window
+// under the pointer.
+#[allow(dead_code)]
+pub(crate) fn window_under(_point: (f64, f64)) -> Option<isize> {
+    None
+}
+
+/// The system's number for `window`. Main thread only.
+#[cfg(target_os = "macos")]
+// Called by the browser windows that name themselves to the system.
+#[allow(dead_code)]
+pub(crate) fn window_number(window: &winit::window::Window) -> Option<isize> {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = window.window_handle().ok()?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return None;
+    };
+    // SAFETY: plain getters on the window's live content view and its
+    // window, on the main thread; the window is nil-checked.
+    unsafe {
+        let view: &AnyObject = handle.ns_view.cast::<AnyObject>().as_ref();
+        let ns_window: *mut AnyObject = msg_send![view, window];
+        let ns_window = ns_window.as_ref()?;
+        let number: isize = msg_send![ns_window, windowNumber];
+        Some(number)
+    }
+}
+
+/// Elsewhere the system's window numbers are not asked for.
+#[cfg(not(target_os = "macos"))]
+// Called by the browser windows that name themselves to the system.
+#[allow(dead_code)]
+pub(crate) fn window_number(_window: &winit::window::Window) -> Option<isize> {
+    None
+}
+
+/// Every window of this process as the system lists it, with the one
+/// that is topmost under `under` (screen points) marked, and the browser
+/// windows among them named: `browser`
+/// pairs a system window number ([`window_number`]) with the window's
+/// id in its profile's model. Main thread only: it reads `NSApp` and its
+/// windows. Empty where the system is not asked.
+#[cfg(target_os = "macos")]
+// Called by the browser windows and the profile's snapshot.
+#[allow(dead_code)]
+pub(crate) fn listed(
+    under: Option<(f64, f64)>,
+    browser: &[(isize, WindowId)],
+) -> Vec<SystemWindow> {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSRect;
+
+    /// The text of an `NSString`; empty for nil.
+    ///
+    /// SAFETY: `string` is nil or a live `NSString`.
+    unsafe fn text(string: *mut AnyObject) -> String {
+        let Some(string) = (unsafe { string.as_ref() }) else {
+            return String::new();
+        };
+        let utf8: *const std::ffi::c_char = unsafe { msg_send![string, UTF8String] };
+        if utf8.is_null() {
+            return String::new();
+        }
+        unsafe { std::ffi::CStr::from_ptr(utf8) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    let topmost = under.and_then(window_under);
+    let mut list = Vec::new();
+    // SAFETY: getters on the shared application and its windows, on the
+    // main thread; every object is nil-checked before it is used.
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let Some(app) = app.as_ref() else {
+            return list;
+        };
+        let modal: *mut AnyObject = msg_send![app, modalWindow];
+        let all: *mut AnyObject = msg_send![app, windows];
+        let Some(all) = all.as_ref() else {
+            return list;
+        };
+        let count: usize = msg_send![all, count];
+        for index in 0..count {
+            let window: *mut AnyObject = msg_send![all, objectAtIndex: index];
+            let Some(window_ref) = window.as_ref() else {
+                continue;
+            };
+            let class_name: *mut AnyObject = msg_send![window_ref, className];
+            let title: *mut AnyObject = msg_send![window_ref, title];
+            let frame: NSRect = msg_send![window_ref, frame];
+            let visible: bool = msg_send![window_ref, isVisible];
+            let alpha: f64 = msg_send![window_ref, alphaValue];
+            let level: isize = msg_send![window_ref, level];
+            let ignores_pointer: bool = msg_send![window_ref, ignoresMouseEvents];
+            let key: bool = msg_send![window_ref, isKeyWindow];
+            let sheet: *mut AnyObject = msg_send![window_ref, attachedSheet];
+            let number: isize = msg_send![window_ref, windowNumber];
+            list.push(SystemWindow {
+                class: text(class_name),
+                title: text(title),
+                frame: [
+                    frame.origin.x,
+                    frame.origin.y,
+                    frame.size.width,
+                    frame.size.height,
+                ],
+                visible,
+                alpha,
+                level: level as i64,
+                ignores_pointer,
+                key,
+                has_sheet: !sheet.is_null(),
+                modal: !modal.is_null() && std::ptr::eq(modal, window),
+                under_pointer: topmost == Some(number),
+                browser_window: browser
+                    .iter()
+                    .find(|(n, _)| *n == number)
+                    .map(|(_, id)| *id),
+            });
+        }
+    }
+    list
+}
+
+/// Elsewhere the system lists no windows.
+#[cfg(not(target_os = "macos"))]
+// Called by the browser windows and the profile's snapshot.
+#[allow(dead_code)]
+pub(crate) fn listed(
+    _under: Option<(f64, f64)>,
+    _browser: &[(isize, WindowId)],
+) -> Vec<SystemWindow> {
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,5 +461,39 @@ Total number in stack (recursive counted multiple, when >=5):
         // The test harness's main thread is waiting for this test.
         let main = main.expect("the main thread's part");
         assert!(main.contains("com.apple.main-thread"), "{main}");
+    }
+
+    #[test]
+    fn a_button_mask_names_its_buttons() {
+        assert!(buttons_from_mask(0).is_empty());
+        assert_eq!(buttons_from_mask(0b1), vec![MouseButton::Left]);
+        assert_eq!(
+            buttons_from_mask(0b110),
+            vec![MouseButton::Right, MouseButton::Middle]
+        );
+        assert_eq!(
+            buttons_from_mask(0b11000),
+            vec![MouseButton::Back, MouseButton::Forward]
+        );
+        // A bit past the fifth names nothing the capture can hold.
+        assert!(buttons_from_mask(1 << 7).is_empty());
+    }
+
+    /// The two class-method probes answer on a Mac with nobody at the
+    /// keyboard (they ask no permission and need no window).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_system_says_which_buttons_are_down_and_where_the_pointer_is() {
+        assert!(buttons_down().is_some());
+        assert!(pointer().is_some());
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn nothing_is_asked_of_other_systems() {
+        assert_eq!(buttons_down(), None);
+        assert_eq!(pointer(), None);
+        assert_eq!(window_under((0.0, 0.0)), None);
+        assert!(listed(None, &[]).is_empty());
     }
 }
