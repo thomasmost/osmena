@@ -9,7 +9,10 @@ use egui::{Event, Key, Modifiers};
 
 use super::drag_tests::{Rig, within_limit};
 use super::*;
-use crate::diagnostics::{PAGE, Row, Section, list_id, longest_finding, row_id, rows, sample_view};
+use crate::diagnostics::{
+    HINT_GAP, PAGE, Row, SECTION_GAP, Section, detail_id, hairline_id, hint_id, list_id,
+    longest_finding, row_id, rows, sample_view,
+};
 
 const WINDOW: WindowId = WindowId(1);
 
@@ -366,13 +369,122 @@ fn the_keys_keep_the_focused_row_in_the_list() {
             "Home brings the first row into the list"
         );
         // Down past the fold one row at a time, the focused row in view after
-        // each.
+        // each, and clear of the fade at the list's foot while rows remain
+        // below it.
+        let fade = rig.ctx.global_style().spacing.scroll.fade.size;
         for step in 1..count {
             rig.key(Key::ArrowDown);
             settled(&mut rig);
             assert_eq!(focus(&rig), step);
             assert!(focus_in_view(&rig), "row {step} is in the list after Down");
+            if step + 1 < count {
+                let (row, list) = (focused_rect(&rig), list_rect(&rig));
+                assert!(
+                    row.bottom() <= list.bottom() - fade + 0.5,
+                    "row {step} clears the fade of {fade} at the foot: {row:?} in {list:?}"
+                );
+            }
         }
+        // Up from the last row, the focused row clear of the fade at the top
+        // while rows remain above it.
+        for step in (0..count - 1).rev() {
+            rig.key(Key::ArrowUp);
+            settled(&mut rig);
+            assert_eq!(focus(&rig), step);
+            assert!(focus_in_view(&rig), "row {step} is in the list after Up");
+            if step > 0 {
+                let (row, list) = (focused_rect(&rig), list_rect(&rig));
+                assert!(
+                    row.top() >= list.top() + fade - 0.5,
+                    "row {step} clears the fade of {fade} at the head: {row:?} in {list:?}"
+                );
+            }
+        }
+    });
+}
+
+/// Where the element `id` was drawn in the last frame.
+fn drawn_at(rig: &Rig, id: Id, what: &str) -> Rect {
+    rig.ctx
+        .read_response(id)
+        .unwrap_or_else(|| panic!("{what} is drawn"))
+        .rect
+}
+
+#[test]
+fn the_list_is_set_off_from_the_detail_by_a_hairline_and_gaps() {
+    within_limit(|| {
+        let mut rig = open();
+        settled(&mut rig);
+        let list = list_rect(&rig);
+        let line = drawn_at(&rig, hairline_id(WINDOW), "the hairline");
+        let detail = drawn_at(&rig, detail_id(WINDOW), "the detail block");
+        let hint = drawn_at(&rig, hint_id(WINDOW), "the hint row");
+        assert!(
+            (line.top() - list.bottom() - SECTION_GAP).abs() < 0.5,
+            "{SECTION_GAP} points between the list and the hairline: {list:?} {line:?}"
+        );
+        assert!(
+            (line.height() - 1.0).abs() < 0.5,
+            "the hairline is one point high: {line:?}"
+        );
+        assert!(
+            (detail.top() - line.bottom() - SECTION_GAP).abs() < 0.5,
+            "{SECTION_GAP} points between the hairline and the detail block: {line:?} {detail:?}"
+        );
+        assert!(
+            (hint.top() - detail.bottom() - HINT_GAP).abs() < 0.5,
+            "{HINT_GAP} points between the detail block and the hint row: {detail:?} {hint:?}"
+        );
+        let dark = rig.ctx.global_style().visuals.dark_mode;
+        let palette = Palette::new(rig.browser.settings.chrome_color, dark);
+        let painted_line = rig.shapes.iter().any(|clipped| {
+            matches!(
+                &clipped.shape,
+                egui::Shape::LineSegment { points, stroke }
+                    if stroke.color == palette.hairline
+                        && (points[0].y - line.center().y).abs() < 0.5
+            )
+        });
+        assert!(
+            painted_line,
+            "the hairline is painted in the hairline colour"
+        );
+    });
+}
+
+#[test]
+fn an_action_or_a_heading_says_what_enter_does_in_the_detail_block() {
+    within_limit(|| {
+        let mut rig = open();
+        settled(&mut rig);
+        let block = drawn_at(&rig, detail_id(WINDOW), "the detail block");
+        // The first row is the Save action.
+        let said = |rig: &Rig, words: &str| -> bool {
+            let words = squeezed(words);
+            painted(rig).iter().any(|(rect, text, _)| {
+                *text == words && block.contains(rect.min) && block.contains(rect.max)
+            })
+        };
+        assert!(
+            said(&rig, "Enter saves a report"),
+            "the focused action says what Enter does, in the detail block"
+        );
+        let findings = position(&rig, |row| {
+            matches!(
+                row,
+                Row::Heading {
+                    section: Section::Findings,
+                    ..
+                }
+            )
+        });
+        move_to(&mut rig, findings);
+        settled(&mut rig);
+        assert!(
+            said(&rig, "Enter folds this section"),
+            "an open heading says it folds"
+        );
     });
 }
 

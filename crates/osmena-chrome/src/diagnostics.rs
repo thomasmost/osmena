@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{
-    Align2, Color32, FontFamily, FontId, Id, Margin, Painter, Pos2, Sense, Stroke, Ui, Vec2,
+    Align2, Color32, FontFamily, FontId, Id, Margin, Painter, Pos2, Rect, Response, Sense, Stroke,
+    Ui, Vec2,
 };
 use osmena_core::diagnostics::{
     DiagnosticsView, Fact, Finding, Incident, InputFacts, PointerTest, Severity, WindowFacts,
@@ -32,6 +33,13 @@ const LABEL_GUTTER: f32 = 12.0;
 /// The most lines the detail block under the list wraps the focused row
 /// to. The block's height is reserved for them whatever the focus is.
 const DETAIL_LINES: usize = 4;
+/// The text size of the rows and of the detail block.
+const ROW_TEXT: f32 = 13.0;
+/// The text size of the hint row, the owner line and the words of an
+/// action's Enter.
+const HINT_TEXT: f32 = 12.0;
+/// The height of the hairline between the list and the detail block.
+const HAIRLINE_HEIGHT: f32 = 1.0;
 /// The hint under the rows: what each key does, and what Enter does on
 /// each kind of row (an action runs, a heading folds, an incident with a
 /// report shows it, a line does nothing).
@@ -129,10 +137,16 @@ pub(crate) fn draw_panel(
     }
     panel.focus = panel.focus.min(shown.len().saturating_sub(1));
     let detail = shown.get(panel.focus).and_then(detail_of);
+    // A row with no detail says what Enter does on it, in the same block.
+    let band = match detail {
+        Some(_) => None,
+        None => shown.get(panel.focus).and_then(enter_does),
+    };
     // The block's height is the same for every focus, so the list does not
-    // move as the focus does.
-    let detail_height =
-        DETAIL_LINES as f32 * ctx.fonts_mut(|f| f.row_height(&FontId::proportional(13.0)));
+    // move as the focus does. Whole points, as the rest of the panel's heights.
+    let detail_height = (DETAIL_LINES as f32
+        * ctx.fonts_mut(|f| f.row_height(&FontId::proportional(ROW_TEXT))))
+    .ceil();
 
     // The backdrop dims the window and takes its presses: a press beside the
     // panel reaches nothing under it, and closes nothing (the pointer test
@@ -174,15 +188,23 @@ pub(crate) fn draw_panel(
                     // an area sizes its ui by its own last frame.
                     // Whole points: a fractional list lets the scroll stop a
                     // row short of its edge.
-                    let box_height =
-                        (max_height - 2.0 * PANEL_PADDING - 2.0 * ROW_HEIGHT - detail_height)
-                            .floor();
+                    let separators = 2.0 * SECTION_GAP + HAIRLINE_HEIGHT + HINT_GAP;
+                    let box_height = (max_height
+                        - 2.0 * PANEL_PADDING
+                        - 2.0 * ROW_HEIGHT
+                        - detail_height
+                        - separators)
+                        .floor();
                     // Always the box's height: a list that shrinks to its
                     // first frame's content (none yet) would show a few rows.
                     // The list clips its rows at its own edge. egui's default
                     // margin would show the row past it under the detail block,
                     // and scroll the focus to that margin rather than the edge.
                     ui.visuals_mut().clip_rect_margin = 0.0;
+                    // The fade egui paints at the list's edges where rows lie
+                    // beyond them: the focus is revealed clear of it.
+                    let fade = ui.spacing().scroll.fade.size;
+                    let shown_count = shown.len();
                     let scrolled = egui::ScrollArea::vertical()
                         .max_height(box_height)
                         .min_scrolled_height(box_height)
@@ -199,7 +221,9 @@ pub(crate) fn draw_panel(
                                     row_id(window.id, index),
                                 );
                                 if focused && panel.reveal {
-                                    ui.scroll_to_rect(response.rect, None);
+                                    let reveal =
+                                        reveal_rect(response.rect, index, shown_count, fade);
+                                    ui.scroll_to_rect(reveal, None);
                                 }
                                 if response.clicked() {
                                     clicked = Some(index);
@@ -209,8 +233,20 @@ pub(crate) fn draw_panel(
                     // The list's visible rect, by id, for the scenes that hold
                     // the focus in view.
                     ui.interact(scrolled.inner_rect, list_id(window.id), Sense::hover());
-                    detail_block(ui, &palette, inner, detail_height, detail.as_ref());
-                    hint_row(ui, &palette, inner);
+                    ui.add_space(SECTION_GAP);
+                    hairline(ui, &palette, inner, hairline_id(window.id));
+                    ui.add_space(SECTION_GAP);
+                    detail_block(
+                        ui,
+                        &palette,
+                        inner,
+                        detail_height,
+                        detail_id(window.id),
+                        detail.as_ref(),
+                        band,
+                    );
+                    ui.add_space(HINT_GAP);
+                    hint_row(ui, &palette, inner, hint_id(window.id));
                 });
         });
     // The keyboard is the panel's on every frame. A field of the chrome that
@@ -248,16 +284,48 @@ fn title_row(ui: &mut Ui, palette: &Palette, inner: f32) {
     );
 }
 
-/// The key hint under the rows.
-fn hint_row(ui: &mut Ui, palette: &Palette, inner: f32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(inner, ROW_HEIGHT), Sense::hover());
+/// The key hint under the detail block.
+fn hint_row(ui: &mut Ui, palette: &Palette, inner: f32, id: Id) {
+    let (rect, _) = allocate_as(ui, Vec2::new(inner, ROW_HEIGHT), id, Sense::hover());
     ui.painter().with_clip_rect(rect).text(
         Pos2::new(rect.left(), rect.center().y),
         Align2::LEFT_CENTER,
         HINT,
-        FontId::proportional(12.0),
+        FontId::proportional(HINT_TEXT),
         palette.hint,
     );
+}
+
+/// Allocates `size` in the flow of `ui` and gives the space a response under
+/// `id`, so a scene can read where it was drawn.
+fn allocate_as(ui: &mut Ui, size: Vec2, id: Id, sense: Sense) -> (Rect, Response) {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let response = ui.interact(rect, id, sense);
+    (rect, response)
+}
+
+/// The hairline between the list and the detail block: one point high, across
+/// the panel's inner width.
+fn hairline(ui: &mut Ui, palette: &Palette, inner: f32, id: Id) {
+    let (rect, _) = allocate_as(ui, Vec2::new(inner, HAIRLINE_HEIGHT), id, Sense::hover());
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        Stroke::new(1.0_f32, palette.hairline),
+    );
+}
+
+/// The rect to scroll the focused row into view by: the row, with the fade's
+/// size above it and below it where rows lie beyond it, so the fade never
+/// veils the focus. The first and the last row have nothing beyond them on
+/// one side, and the fade is not painted there.
+fn reveal_rect(row: Rect, index: usize, count: usize, fade: f32) -> Rect {
+    let above = if index > 0 { fade } else { 0.0 };
+    let below = if index + 1 < count { fade } else { 0.0 };
+    Rect::from_min_max(
+        Pos2::new(row.left(), row.top() - above),
+        Pos2::new(row.right(), row.bottom() + below),
+    )
 }
 
 /// The whole text of a row, for the detail block under the list: a line's
@@ -304,7 +372,7 @@ fn detail_job(detail: &Detail, palette: &Palette, width: f32, body: Color32) -> 
         &detail.head,
         0.0,
         TextFormat::simple(
-            FontId::new(13.0, FontFamily::Name(theme::MEDIUM.into())),
+            FontId::new(ROW_TEXT, FontFamily::Name(theme::MEDIUM.into())),
             palette.ink,
         ),
     );
@@ -312,12 +380,12 @@ fn detail_job(detail: &Detail, palette: &Palette, width: f32, body: Color32) -> 
         job.append(
             "\n",
             0.0,
-            TextFormat::simple(FontId::proportional(13.0), palette.ink),
+            TextFormat::simple(FontId::proportional(ROW_TEXT), palette.ink),
         );
         job.append(
             &detail.body,
             0.0,
-            TextFormat::simple(FontId::proportional(13.0), body),
+            TextFormat::simple(FontId::proportional(ROW_TEXT), body),
         );
     }
     job.wrap = TextWrapping {
@@ -330,15 +398,38 @@ fn detail_job(detail: &Detail, palette: &Palette, width: f32, body: Color32) -> 
 }
 
 /// The detail block under the list, `height` high whether or not `detail`
-/// has anything in it.
-fn detail_block(ui: &mut Ui, palette: &Palette, inner: f32, height: f32, detail: Option<&Detail>) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(inner, height), Sense::hover());
+/// has anything in it. With no detail, `band` (what Enter does on the row)
+/// is said in its first line, in the hint colour, so the block never reads
+/// as a hole.
+fn detail_block(
+    ui: &mut Ui,
+    palette: &Palette,
+    inner: f32,
+    height: f32,
+    id: Id,
+    detail: Option<&Detail>,
+    band: Option<&str>,
+) {
+    let (rect, _) = allocate_as(ui, Vec2::new(inner, height), id, Sense::hover());
+    let painter = ui.painter().with_clip_rect(rect);
     if let Some(detail) = detail {
-        let body = tone_colour(palette, detail.tone);
-        let galley = ui
-            .painter()
-            .layout_job(detail_job(detail, palette, inner, body));
-        ui.painter().galley(rect.min, galley, palette.ink);
+        let galley = ui.painter().layout_job(detail_job(
+            detail,
+            palette,
+            inner,
+            tone_colour(palette, detail.tone),
+        ));
+        painter.galley(rect.min, galley, palette.ink);
+    } else if let Some(band) = band {
+        cut_text(
+            &painter,
+            rect.min,
+            Align2::LEFT_TOP,
+            band,
+            FontId::proportional(HINT_TEXT),
+            palette.hint,
+            inner,
+        );
     }
 }
 
@@ -385,6 +476,45 @@ pub(crate) fn list_id(window: WindowId) -> Id {
     Id::new(("diagnostics-list", window))
 }
 
+/// The id of the hairline between the list and the detail block.
+pub(crate) fn hairline_id(window: WindowId) -> Id {
+    Id::new(("diagnostics-hairline", window))
+}
+
+/// The id of the detail block under the list.
+pub(crate) fn detail_id(window: WindowId) -> Id {
+    Id::new(("diagnostics-detail", window))
+}
+
+/// The id of the hint row under the detail block.
+pub(crate) fn hint_id(window: WindowId) -> Id {
+    Id::new(("diagnostics-hint", window))
+}
+
+/// The space between the list and the hairline, and between the hairline
+/// and the detail block.
+pub(crate) const SECTION_GAP: f32 = 8.0;
+/// The space between the detail block and the hint row.
+pub(crate) const HINT_GAP: f32 = 6.0;
+
+/// What Enter does on `row`, said in the detail block when the row has no
+/// detail of its own. Each action's words are what [`press`] sends for it;
+/// `None` for a row Enter does nothing on.
+pub(crate) fn enter_does(row: &Row) -> Option<&'static str> {
+    match row {
+        Row::Action(Action::Save) => Some("Enter saves a report"),
+        Row::Action(Action::Copy) => Some("Enter copies the report to the clipboard"),
+        Row::Action(Action::Reveal) => Some("Enter shows the reports folder"),
+        Row::Action(Action::Reset) => Some("Enter resets this window's input"),
+        Row::Heading { open: true, .. } => Some("Enter folds this section"),
+        Row::Heading { open: false, .. } => Some("Enter unfolds this section"),
+        Row::Incident {
+            report: Some(_), ..
+        } => Some("Enter shows the report"),
+        Row::Incident { report: None, .. } | Row::Notice { .. } | Row::Line { .. } => None,
+    }
+}
+
 /// One row of the panel, drawn across `inner` points under `id`; the focused
 /// row is filled with the selection colour, a hovered one with the hover
 /// colour.
@@ -396,8 +526,7 @@ fn draw_row(
     focused: bool,
     id: Id,
 ) -> egui::Response {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(inner, ROW_HEIGHT), Sense::hover());
-    let response = ui.interact(rect, id, Sense::click());
+    let (rect, response) = allocate_as(ui, Vec2::new(inner, ROW_HEIGHT), id, Sense::click());
     let painter = ui.painter().with_clip_rect(rect);
     if focused {
         painter.rect_filled(rect, theme::CORNER, palette.selection);
@@ -412,14 +541,14 @@ fn draw_row(
                 Pos2::new(rect.left() + 10.0, centre),
                 Align2::LEFT_CENTER,
                 action.label(),
-                FontId::proportional(13.0),
+                FontId::proportional(ROW_TEXT),
                 palette.ink,
             );
             painter.text(
                 Pos2::new(rect.right() - 10.0, centre),
                 Align2::RIGHT_CENTER,
                 action.letter().to_string(),
-                FontId::proportional(13.0),
+                FontId::proportional(ROW_TEXT),
                 palette.accent,
             );
         }
@@ -429,7 +558,7 @@ fn draw_row(
                 Pos2::new(rect.left() + 10.0, centre),
                 Align2::LEFT_CENTER,
                 text,
-                FontId::proportional(13.0),
+                FontId::proportional(ROW_TEXT),
                 tone_color(tone),
                 inner - 20.0,
             );
@@ -443,7 +572,7 @@ fn draw_row(
                 Pos2::new(rect.left() + 10.0, centre),
                 Align2::LEFT_CENTER,
                 format!("{} · {count}", section.title()),
-                FontId::new(13.0, egui::FontFamily::Name(theme::MEDIUM.into())),
+                FontId::new(ROW_TEXT, egui::FontFamily::Name(theme::MEDIUM.into())),
                 palette.ink,
             );
             let hint = if *open {
@@ -455,7 +584,7 @@ fn draw_row(
                 Pos2::new(rect.right() - 10.0, centre),
                 Align2::RIGHT_CENTER,
                 hint,
-                FontId::proportional(12.0),
+                FontId::proportional(HINT_TEXT),
                 palette.hint,
             );
             painter.hline(
@@ -473,7 +602,7 @@ fn draw_row(
                 Pos2::new(rect.left() + 22.0, centre),
                 Align2::LEFT_CENTER,
                 label,
-                FontId::proportional(13.0),
+                FontId::proportional(ROW_TEXT),
                 palette.ink.gamma_multiply(0.75),
                 VALUE_COLUMN - LABEL_GUTTER - 22.0,
             );
@@ -482,7 +611,7 @@ fn draw_row(
                 Pos2::new(rect.left() + VALUE_COLUMN, centre),
                 Align2::LEFT_CENTER,
                 value,
-                FontId::proportional(13.0),
+                FontId::proportional(ROW_TEXT),
                 tone_color(tone),
                 inner - VALUE_COLUMN - 10.0,
             );
@@ -490,7 +619,7 @@ fn draw_row(
         Row::Incident { text, report } => {
             // The text stops short of the report's label at the right.
             let hint = "Enter shows the report";
-            let hint_font = FontId::proportional(12.0);
+            let hint_font = FontId::proportional(HINT_TEXT);
             let hint_width = match report {
                 Some(_) => {
                     let job = LayoutJob::simple_singleline(
@@ -507,7 +636,7 @@ fn draw_row(
                 Pos2::new(rect.left() + 22.0, centre),
                 Align2::LEFT_CENTER,
                 text,
-                FontId::proportional(13.0),
+                FontId::proportional(ROW_TEXT),
                 palette.ink,
                 inner - 22.0 - 10.0 - hint_width,
             );
@@ -1716,5 +1845,57 @@ mod tests {
     #[test]
     fn the_hint_says_what_enter_does_on_each_kind_of_row() {
         assert!(HINT.contains("Enter runs, folds or shows."));
+    }
+
+    #[test]
+    fn enter_says_what_it_does_on_each_kind_of_row() {
+        // Each action's words are what `press` sends for it.
+        assert_eq!(
+            enter_does(&Row::Action(Action::Save)),
+            Some("Enter saves a report")
+        );
+        assert_eq!(
+            enter_does(&Row::Action(Action::Copy)),
+            Some("Enter copies the report to the clipboard")
+        );
+        assert_eq!(
+            enter_does(&Row::Action(Action::Reveal)),
+            Some("Enter shows the reports folder")
+        );
+        assert_eq!(
+            enter_does(&Row::Action(Action::Reset)),
+            Some("Enter resets this window's input")
+        );
+        let heading = |open| Row::Heading {
+            section: Section::Findings,
+            open,
+            count: 3,
+        };
+        assert_eq!(enter_does(&heading(true)), Some("Enter folds this section"));
+        assert_eq!(
+            enter_does(&heading(false)),
+            Some("Enter unfolds this section")
+        );
+        let with_report = Row::Incident {
+            text: "input-wedge at 1 min 11 s: Left held by the page (healed)".into(),
+            report: Some(PathBuf::from("/d/x.md")),
+        };
+        assert_eq!(enter_does(&with_report), Some("Enter shows the report"));
+        let without = Row::Incident {
+            text: "stall at 31 s: a pause (healed)".into(),
+            report: None,
+        };
+        assert_eq!(enter_does(&without), None);
+        let line = Row::Line {
+            label: "Moves received".into(),
+            value: "37".into(),
+            tone: Tone::Plain,
+        };
+        assert_eq!(enter_does(&line), None);
+        let notice = Row::Notice {
+            text: "Saved /d/x.md".into(),
+            tone: Tone::Plain,
+        };
+        assert_eq!(enter_does(&notice), None);
     }
 }
