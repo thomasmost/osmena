@@ -321,7 +321,7 @@ impl<E: Engine> ProfileApp<E> {
     }
 
     /// What this profile says of itself, for a snapshot. `name` is the
-    /// profile's directory name, which is how the panel of Phase 4 finds
+    /// profile's directory name, which is how the Diagnostics panel finds
     /// its own profile in a snapshot.
     pub(crate) fn facts(&self) -> osmena_core::diagnostics::ProfileFacts {
         let mut windows: Vec<_> = self
@@ -347,9 +347,7 @@ impl<E: Engine> ProfileApp<E> {
     }
 
     /// The last snapshot published, with this profile's part taken now:
-    /// what a report written on the main thread shows. The one way the
-    /// shell takes a snapshot for a report: Phase 5 adds the system's
-    /// windows to it here, and Phase 6 calls it for an unresponsive page.
+    /// the snapshot that a report written on the main thread carries.
     pub(crate) fn fresh_snapshot(&self) -> Snapshot {
         let mut snapshot = diagnostics::last_snapshot().unwrap_or(Snapshot {
             uptime: diagnostics::uptime(),
@@ -1774,8 +1772,8 @@ impl<E: Engine> ProfileApp<E> {
                     healed: false,
                     forced: true,
                 };
-                // Phase 2's `compose`: the text `report` would write, with
-                // the journal's and the log's tails; `None` only when no
+                // `compose` gives the text `report` would write, with the
+                // journal's and the log's tails. It is `None` only when no
                 // recorder was started, and then the bare report stands in.
                 let text = diagnostics::compose(
                     IncidentKind::Requested,
