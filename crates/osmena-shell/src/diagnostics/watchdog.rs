@@ -71,6 +71,13 @@ impl Default for Judge {
 }
 
 impl Judge {
+    /// The watchdog's own work after a look ended at `at`. The next look
+    /// measures its lateness from here, so the time a report took to write
+    /// is not taken for a suspension of the process.
+    pub(crate) fn worked_until(&mut self, at: Instant) {
+        self.last_tick = Some(at);
+    }
+
     /// One look. `sent` and `answered` are the numbers of the last beat
     /// posted and the last one the main thread answered; `modal` says
     /// the main thread is in a phase it is blocked in on purpose.
@@ -114,10 +121,15 @@ impl Judge {
 
 /// A stall that has begun and not yet been written up.
 struct Stall {
+    /// Tells this stall from every other begun in the process.
+    id: u64,
     began: Instant,
     phase: &'static str,
-    /// The sample taken when it began, once it has finished.
-    sample: Option<PathBuf>,
+    /// The file its sample is written to, from the moment the sample is
+    /// started; `None` when no sample was started for it.
+    sample_file: Option<PathBuf>,
+    /// The sample has finished, so its file is complete.
+    sample_done: bool,
     /// The hang report, once the stall became one.
     report: Option<PathBuf>,
 }
@@ -128,6 +140,10 @@ static SENT: AtomicU64 = AtomicU64::new(0);
 static ANSWERED: AtomicU64 = AtomicU64::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
 static STALL_NOW: Mutex<Option<Stall>> = Mutex::new(None);
+/// The number the next stall takes.
+static NEXT_STALL: AtomicU64 = AtomicU64::new(1);
+/// Whether a sample of this process is being taken now.
+static SAMPLING: AtomicBool = AtomicBool::new(false);
 
 fn stall_slot() -> MutexGuard<'static, Option<Stall>> {
     STALL_NOW.lock().unwrap_or_else(PoisonError::into_inner)
@@ -186,41 +202,120 @@ fn run(proxy: &EventLoopProxy<AppEvent>) {
                 return;
             }
         }
+        judge.worked_until(Instant::now());
     }
 }
 
+/// Whether a stall's sample is wanted now: none is running and the last
+/// one began a minute ago or more, or the last one is still running (a
+/// stall that began during it takes its own; two sampling processes at
+/// once were not seen to be a problem, and at most one stall is open).
+fn sample_wanted(last: Option<Instant>, now: Instant, running: bool) -> bool {
+    running || sample_due(last, now)
+}
+
+/// Begin a stall in `slot`, unless a stall is there and unanswered: that
+/// one is kept with its report and its sample. Returns whether `stall`
+/// was begun.
+fn begin_stall(slot: &mut Option<Stall>, stall: Stall) -> bool {
+    if slot.is_some() {
+        return false;
+    }
+    *slot = Some(stall);
+    true
+}
+
+/// The main thread's stall began at `now`. The stall is recorded in the
+/// slot first, then its sample, if one is due, is started; the file it
+/// will be written to is named in the slot from that moment.
 fn stall_began(now: Instant, sampled: &mut Option<Instant>) {
-    *stall_slot() = Some(Stall {
-        began: now.checked_sub(STALL).unwrap_or(now),
-        phase: super::phase(),
-        sample: None,
-        report: None,
-    });
-    let Some(dir) = super::dir() else { return };
-    if !cfg!(target_os = "macos") || !sample_due(*sampled, now) {
+    let began = now.checked_sub(STALL).unwrap_or(now);
+    let phase = super::phase();
+    let id = NEXT_STALL.fetch_add(1, Ordering::SeqCst);
+    // Before the slot's lock: the recorder's lock is never taken under it.
+    let dir = super::dir();
+    let mut slot = stall_slot();
+    if slot.is_some() {
         return;
     }
+    let into = plan_sample(dir, now, sampled);
+    let begun = begin_stall(
+        &mut slot,
+        Stall {
+            id,
+            began,
+            phase,
+            sample_file: into.clone(),
+            sample_done: false,
+            report: None,
+        },
+    );
+    drop(slot);
+    if begun && let Some(into) = into {
+        start_sample(id, into);
+    }
+}
+
+/// The file a stall's sample is written to, when one is due: on macOS
+/// with a recorder's directory, once the last one is more than a minute
+/// old or while one is running.
+fn plan_sample(
+    dir: Option<PathBuf>,
+    now: Instant,
+    sampled: &mut Option<Instant>,
+) -> Option<PathBuf> {
+    let dir = dir.filter(|_| cfg!(target_os = "macos"))?;
+    if !sample_wanted(*sampled, now, SAMPLING.load(Ordering::SeqCst)) {
+        return None;
+    }
     *sampled = Some(now);
-    let into = dir.join(format!(
+    Some(dir.join(format!(
         "stall-{}-sample.txt",
         osmena_core::diagnostics::stamp(unix_now())
-    ));
-    spawn_sample(into, |into, main| {
-        let report = {
-            let mut slot = stall_slot();
-            let Some(stall) = slot.as_mut() else { return };
-            stall.sample = Some(into.to_path_buf());
-            stall.report.clone()
-        };
-        // The stall became a hang while the sample was being made: the
-        // report is on disk already, so its first sample is added to it.
-        if let Some(report) = report {
+    )))
+}
+
+/// Start stall `id`'s sample into `into`. When the sample finishes it is
+/// attached to the stall if the stall is still the one in the slot.
+fn start_sample(id: u64, into: PathBuf) {
+    let started = spawn_sample(into, move |into, main| {
+        if let Some(report) = sample_finished(&mut stall_slot(), id) {
+            // The stall became a hang while the sample was being made: the
+            // report is on disk already, so its first sample is added to it.
             keep_first_sample(into, &report);
             if let Some(main) = main {
                 append_stack(&report, FIRST_SAMPLE, &main);
             }
         }
     });
+    if !started {
+        // Nothing will be written: the stall must not name a file for it.
+        if let Some(stall) = stall_slot().as_mut().filter(|stall| stall.id == id) {
+            stall.sample_file = None;
+        }
+    }
+}
+
+/// Stall `id`'s sample has finished. The slot is changed only when it
+/// still holds that stall; then the stall's report, when it became a
+/// hang, is returned so the sample can be added to it.
+fn sample_finished(slot: &mut Option<Stall>, id: u64) -> Option<PathBuf> {
+    match slot.as_mut() {
+        Some(stall) if stall.id == id => {
+            stall.sample_done = true;
+            stall.report.clone()
+        }
+        _ => None,
+    }
+}
+
+/// The finished sample of a stall, the only one a hang report quotes as
+/// its first: `None` for a stall whose sample is not finished or was never
+/// started.
+fn first_sample_of(stall: Option<&Stall>) -> Option<PathBuf> {
+    stall
+        .filter(|stall| stall.sample_done)
+        .and_then(|stall| stall.sample_file.clone())
 }
 
 /// The title of a hang report's first stack.
@@ -251,11 +346,11 @@ fn keep_first_sample(stall_sample: &Path, report: &Path) -> Option<PathBuf> {
 fn hang() {
     let now_in = super::phase();
     let (began_in, sample) = match stall_slot().as_ref() {
-        Some(stall) => (stall.phase, stall.sample.clone()),
+        Some(stall) => (stall.phase, first_sample_of(Some(stall))),
         None => (now_in, None),
     };
     // The stall's sample, when it has finished; when it has not, its
-    // thread adds it to the report (see `stall_began`).
+    // thread adds it to the report (see `start_sample`).
     let mut stacks = Vec::new();
     if let Some(main) = sample
         .as_deref()
@@ -291,7 +386,7 @@ fn hang() {
         match slot.as_mut() {
             Some(stall) => {
                 stall.report = Some(report.clone());
-                stall.sample.clone()
+                first_sample_of(Some(stall))
             }
             None => sample.clone(),
         }
@@ -326,18 +421,30 @@ fn record(stall: &Stall, stalled: Duration) {
             format!("the hang ended after {:.1} s", stalled.as_secs_f64()),
         );
     } else {
-        super::incident(
-            IncidentKind::Stall,
-            &stall_summary(stalled, stall.phase, stall.sample.as_deref()),
-            false,
-        );
+        super::incident(IncidentKind::Stall, &stall_text(stall, stalled), false);
     }
 }
 
-fn stall_summary(stalled: Duration, phase: &str, sample: Option<&Path>) -> String {
+/// The summary of a stall that ended after `stalled`: its sample, when one
+/// was started, is named whether or not it has finished.
+fn stall_text(stall: &Stall, stalled: Duration) -> String {
+    let sample = stall
+        .sample_file
+        .as_deref()
+        .map(|file| (file, stall.sample_done));
+    stall_summary(stalled, stall.phase, sample)
+}
+
+/// `sample`: the file a sample was started into, and whether it has finished.
+fn stall_summary(stalled: Duration, phase: &str, sample: Option<(&Path, bool)>) -> String {
     let mut text = format!("stall {:.1} s in {phase}", stalled.as_secs_f64());
-    if let Some(sample) = sample {
-        text.push_str(&format!(", sample {}", file_name(sample)));
+    match sample {
+        Some((file, true)) => text.push_str(&format!(", sample: {}", file_name(file))),
+        Some((file, false)) => text.push_str(&format!(
+            ", sample (being written when this was recorded): {}",
+            file_name(file)
+        )),
+        None => {}
     }
     text
 }
@@ -349,15 +456,23 @@ fn sample_due(last: Option<Instant>, now: Instant) -> bool {
 /// Sample this process for two seconds on a thread of its own (the
 /// watchdog must go on ticking) and hand `then` the file and the main
 /// thread's part.
-fn spawn_sample(into: PathBuf, then: impl FnOnce(&Path, Option<String>) + Send + 'static) {
+/// Returns whether the thread was started.
+fn spawn_sample(into: PathBuf, then: impl FnOnce(&Path, Option<String>) + Send + 'static) -> bool {
+    SAMPLING.store(true, Ordering::SeqCst);
     let spawned = std::thread::Builder::new()
         .name("DiagnosticsSample".to_string())
         .spawn(move || {
             let main = system::sample(std::process::id(), 2, &into);
+            SAMPLING.store(false, Ordering::SeqCst);
             then(&into, main);
         });
-    if let Err(e) = spawned {
-        log::warn!("cannot sample this process: {e}");
+    match spawned {
+        Ok(_) => true,
+        Err(e) => {
+            SAMPLING.store(false, Ordering::SeqCst);
+            log::warn!("cannot sample this process: {e}");
+            false
+        }
     }
 }
 
@@ -575,10 +690,165 @@ mod tests {
             stall_summary(
                 Duration::from_secs(9),
                 "frame",
-                Some(Path::new("/d/stall-20261202-153127-sample.txt"))
+                Some((Path::new("/d/stall-20261202-153127-sample.txt"), true))
             ),
-            "stall 9.0 s in frame, sample stall-20261202-153127-sample.txt"
+            "stall 9.0 s in frame, sample: stall-20261202-153127-sample.txt"
         );
+    }
+
+    /// A stall begun at `began` in `phase` whose sample is `sample_file`,
+    /// finished or not.
+    fn stall_with(sample_file: Option<&str>, sample_done: bool) -> Stall {
+        Stall {
+            id: 1,
+            began: Instant::now(),
+            phase: "frame",
+            sample_file: sample_file.map(|name| PathBuf::from(format!("/d/{name}"))),
+            sample_done,
+            report: None,
+        }
+    }
+
+    #[test]
+    fn a_look_whose_own_work_took_five_seconds_is_not_a_suspension() {
+        let mut judge = Judge::default();
+        let start = Instant::now();
+        judge.tick(start, 1, 1, false);
+        // The look posted beat 2 and then spent five seconds on its work.
+        judge.worked_until(start + Duration::from_secs(5));
+        assert_eq!(
+            judge.tick(start + Duration::from_secs(6), 2, 1, false),
+            Verdict::Fine
+        );
+        // The beat was out from the end of that work: two seconds make a stall.
+        assert_eq!(
+            judge.tick(start + Duration::from_secs(7), 2, 1, false),
+            Verdict::StallBegan
+        );
+    }
+
+    #[test]
+    fn a_gap_of_a_minute_after_the_work_is_still_a_suspension() {
+        let mut judge = Judge::default();
+        let start = Instant::now();
+        judge.tick(start, 1, 1, false);
+        judge.worked_until(start + Duration::from_secs(1));
+        assert_eq!(
+            judge.tick(start + Duration::from_secs(61), 2, 1, false),
+            Verdict::Fine
+        );
+        assert_eq!(
+            judge.tick(start + Duration::from_secs(62), 2, 1, false),
+            Verdict::Fine
+        );
+        assert_eq!(
+            judge.tick(start + Duration::from_secs(63), 2, 1, false),
+            Verdict::StallBegan
+        );
+    }
+
+    #[test]
+    fn a_stall_that_ends_before_its_sample_finishes_names_the_planned_file() {
+        let stall = stall_with(Some("stall-20261202-153127-sample.txt"), false);
+        assert_eq!(
+            stall_text(&stall, Duration::from_millis(2600)),
+            "stall 2.6 s in frame, sample (being written when this was recorded): stall-20261202-153127-sample.txt"
+        );
+    }
+
+    #[test]
+    fn a_stall_that_ends_after_its_sample_finishes_names_the_file_as_finished() {
+        let stall = stall_with(Some("stall-20261202-153127-sample.txt"), true);
+        assert_eq!(
+            stall_text(&stall, Duration::from_millis(2600)),
+            "stall 2.6 s in frame, sample: stall-20261202-153127-sample.txt"
+        );
+    }
+
+    #[test]
+    fn a_stall_for_which_no_sample_was_started_names_none() {
+        let stall = stall_with(None, false);
+        assert_eq!(
+            stall_text(&stall, Duration::from_millis(2600)),
+            "stall 2.6 s in frame"
+        );
+    }
+
+    #[test]
+    fn a_sample_that_finishes_after_its_stall_ended_and_another_began_is_not_attached() {
+        let mut slot = None;
+        let began = Instant::now();
+        assert!(begin_stall(&mut slot, stall_with(Some("first.txt"), false)));
+        // Stall 1 ends while its sample is still running.
+        slot.take();
+        assert!(begin_stall(
+            &mut slot,
+            Stall {
+                id: 2,
+                began,
+                ..stall_with(Some("second.txt"), false)
+            }
+        ));
+        // Stall 1's sample finishes now.
+        assert_eq!(sample_finished(&mut slot, 1), None);
+        let second = slot.as_ref().expect("stall 2 is still there");
+        assert_eq!(second.id, 2);
+        assert!(
+            !second.sample_done,
+            "stall 1's sample must not count as stall 2's"
+        );
+        assert_eq!(second.sample_file, Some(PathBuf::from("/d/second.txt")));
+        assert_eq!(second.report, None);
+        // A hang report for stall 2 would take no stack from stall 1's sample.
+        assert_eq!(first_sample_of(slot.as_ref()), None);
+    }
+
+    #[test]
+    fn a_finished_sample_of_the_stall_in_the_slot_is_its_first_stack() {
+        let mut slot = None;
+        begin_stall(&mut slot, stall_with(Some("first.txt"), false));
+        assert_eq!(sample_finished(&mut slot, 1), None, "no hang report yet");
+        assert_eq!(
+            first_sample_of(slot.as_ref()),
+            Some(PathBuf::from("/d/first.txt"))
+        );
+    }
+
+    #[test]
+    fn a_stall_begun_while_one_is_unanswered_keeps_that_stall_and_its_report() {
+        let mut slot = None;
+        let mut first = stall_with(Some("first.txt"), true);
+        first.report = Some(PathBuf::from("/d/hang.md"));
+        assert!(begin_stall(&mut slot, first));
+        assert!(!begin_stall(
+            &mut slot,
+            Stall {
+                id: 2,
+                ..stall_with(None, false)
+            }
+        ));
+        let kept = slot.as_ref().expect("stall 1 is kept");
+        assert_eq!(kept.id, 1);
+        assert_eq!(kept.report, Some(PathBuf::from("/d/hang.md")));
+    }
+
+    #[test]
+    fn a_sample_starts_for_a_stall_that_begins_while_an_earlier_sample_still_runs() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(5);
+        assert!(sample_wanted(Some(start), later, true));
+        assert!(!sample_wanted(Some(start), later, false));
+        assert!(sample_wanted(None, start, false));
+    }
+
+    #[test]
+    fn a_stall_begun_after_a_sample_is_written_up_is_judged_by_the_minute() {
+        let start = Instant::now();
+        assert!(!sample_wanted(
+            Some(start),
+            start + Duration::from_secs(59),
+            false
+        ));
     }
 
     #[test]
