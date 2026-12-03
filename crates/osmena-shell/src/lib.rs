@@ -24,6 +24,7 @@ mod alt_code;
 mod app;
 mod clipboard;
 mod default_browser;
+pub mod diagnostics;
 mod favicons;
 mod file_drop;
 mod instance;
