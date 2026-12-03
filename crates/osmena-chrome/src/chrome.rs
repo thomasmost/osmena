@@ -231,8 +231,10 @@ pub struct Palette {
     /// The text of a warning line of the Diagnostics panel: an amber, which
     /// reads on the surface and on the selection at AA.
     pub warning: Color32,
-    /// The key hint of the Diagnostics panel and its headings' hints: the
-    /// ink moved towards the surface, short of the ink's full strength.
+    /// The key hint of the Diagnostics panel, the owner's line and what Enter
+    /// does: the ink moved towards the surface, short of the ink's full
+    /// strength, and held at AA on the surface. On the focused row it gives
+    /// way to the ink (see [`Palette::secondary_ink`]).
     pub hint: Color32,
 }
 
@@ -332,6 +334,13 @@ impl Palette {
             tab_selected: blend(strip, Color32::WHITE, 0.7),
             tab_outline: veil_alpha(180),
         }
+    }
+
+    /// The colour of secondary text on a row of the Diagnostics panel, a
+    /// label or a heading's hint: the hint on the surface, and on the focused
+    /// row (the selection) the ink, since the hint falls short of AA there.
+    pub fn secondary_ink(&self, focused: bool) -> Color32 {
+        if focused { self.ink } else { self.hint }
     }
 
     /// The text colour that reads on `fill`: near-black on a light
@@ -6754,9 +6763,11 @@ mod tests {
 
     #[test]
     fn the_diagnostics_tones_and_hint_keep_aa_on_every_swatch() {
-        // The error and warning text of the Diagnostics panel on the
-        // surface and on the focused row's selection, and its hint on the
-        // surface: 4.5:1 in both modes, for every swatch.
+        // The text the Diagnostics panel draws, each against the fill it is
+        // drawn on, at 4.5:1 in both modes for every swatch: the error and
+        // warning text on the surface and on the selection; the hint on the
+        // surface; the secondary text as `secondary_ink` gives it for a row;
+        // and the key letter's accent on both.
         for dark_mode in [false, true] {
             for color in ChromeColor::ALL {
                 let p = Palette::new(color, dark_mode);
@@ -6769,11 +6780,37 @@ mod tests {
                         );
                     }
                 }
+                // The hint row, the owner and what Enter does are drawn on the
+                // surface.
                 let ratio = wcag_contrast(p.hint, p.surface);
                 assert!(
                     ratio >= 4.5,
                     "the hint on the surface of {color:?} (dark: {dark_mode}): {ratio:.2}"
                 );
+                // Secondary text (labels, a heading's hint) is drawn on the
+                // surface, or on a focused row in the selection: the colour
+                // `secondary_ink` gives, against the fill it is drawn on.
+                for focused in [false, true] {
+                    let (name, fill) = if focused {
+                        ("selection", p.selection)
+                    } else {
+                        ("surface", p.surface)
+                    };
+                    let ratio = wcag_contrast(p.secondary_ink(focused), fill);
+                    assert!(
+                        ratio >= 4.5,
+                        "secondary text on the {name} of {color:?} (dark: {dark_mode}, focused: {focused}): {ratio:.2}"
+                    );
+                }
+                // An action's key letter is drawn in the accent, on the surface
+                // and on the focused row.
+                for (name, fill) in [("surface", p.surface), ("selection", p.selection)] {
+                    let ratio = wcag_contrast(p.accent, fill);
+                    assert!(
+                        ratio >= 4.5,
+                        "the key letter's accent on the {name} of {color:?} (dark: {dark_mode}): {ratio:.2}"
+                    );
+                }
             }
         }
     }

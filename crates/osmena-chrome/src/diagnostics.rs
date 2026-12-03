@@ -641,7 +641,7 @@ fn draw_row(
                 Align2::RIGHT_CENTER,
                 hint,
                 FontId::proportional(HINT_TEXT),
-                palette.hint,
+                palette.secondary_ink(focused),
             );
             painter.hline(
                 rect.x_range(),
@@ -650,7 +650,7 @@ fn draw_row(
             );
         }
         Row::Line { label, value, tone } => {
-            draw_line(&painter, rect, palette, inner, label, value, *tone);
+            draw_line(&painter, rect, palette, label, value, *tone, focused);
         }
         Row::Finding {
             title,
@@ -661,7 +661,7 @@ fn draw_row(
             // The list shows the detail with its owner; the detail block shows
             // the owner whole on a line of its own.
             let value = format!("{detail} ({owner})");
-            draw_line(&painter, rect, palette, inner, title, &value, *tone);
+            draw_line(&painter, rect, palette, title, &value, *tone, focused);
         }
         Row::Incident { text, report } => {
             // The text stops short of the report's label at the right.
@@ -708,10 +708,10 @@ fn draw_line(
     painter: &Painter,
     rect: Rect,
     palette: &Palette,
-    inner: f32,
     label: &str,
     value: &str,
     tone: Tone,
+    focused: bool,
 ) {
     let centre = rect.center().y;
     cut_text(
@@ -720,7 +720,7 @@ fn draw_line(
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(ROW_TEXT),
-        palette.ink.gamma_multiply(0.75),
+        palette.secondary_ink(focused),
         VALUE_COLUMN - LABEL_GUTTER - 22.0,
     );
     cut_text(
@@ -730,7 +730,7 @@ fn draw_line(
         value,
         FontId::proportional(ROW_TEXT),
         tone_colour(palette, tone),
-        inner - VALUE_COLUMN - 10.0,
+        rect.width() - VALUE_COLUMN - 10.0,
     );
 }
 
