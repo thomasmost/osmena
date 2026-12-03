@@ -423,8 +423,9 @@ fn detail_job(detail: &Detail, palette: &Palette, width: f32, max_rows: usize) -
 }
 
 /// The layout of a finding's owner: its own line in the hint colour, wrapped
-/// to `width`. Never cut: a word longer than the width breaks, and a row past
-/// the block's lines is shown.
+/// to `width` at spaces, so that no path is split inside a word. A word
+/// longer than the width breaks inside itself, which no owner the core builds
+/// does at the panel's width.
 fn owner_job(owner: &str, palette: &Palette, width: f32) -> LayoutJob {
     let mut job = LayoutJob::simple(
         owner.to_string(),
@@ -432,7 +433,7 @@ fn owner_job(owner: &str, palette: &Palette, width: f32) -> LayoutJob {
         palette.hint,
         width,
     );
-    job.wrap.break_anywhere = true;
+    job.wrap.break_anywhere = false;
     job.wrap.overflow_character = None;
     job.wrap.max_rows = usize::MAX;
     job
@@ -1972,8 +1973,8 @@ mod tests {
         assert_eq!(job.text, owner);
         assert_eq!(job.wrap.max_width, 300.0);
         assert!(
-            job.wrap.break_anywhere,
-            "a word too long for the width breaks"
+            !job.wrap.break_anywhere,
+            "the owner wraps at spaces: break_anywhere would split a path inside a word"
         );
         assert_eq!(
             job.wrap.max_rows,

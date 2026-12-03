@@ -77,6 +77,8 @@ pub(super) struct Rig {
     pub(super) diagnostics: Option<osmena_core::diagnostics::DiagnosticsView>,
     /// What the last frame painted, as egui hands it back.
     pub(super) shapes: Vec<egui::epaint::ClippedShape>,
+    /// The window's size in points: the screen rect of every frame.
+    size: Vec2,
 }
 
 /// Longer than egui's own patience with a lock (a debug build of it panics
@@ -108,8 +110,14 @@ pub(super) fn within_limit(scene: impl FnOnce() + Send + 'static) {
 }
 
 impl Rig {
-    /// One window of `tabs` tabs (ids 1 to `tabs`), the first active.
+    /// One window of `tabs` tabs (ids 1 to `tabs`), the first active, at
+    /// the default size.
     pub(super) fn new(tabs: u64) -> Rig {
+        Rig::with_size(tabs, SIZE)
+    }
+
+    /// The same window, `size` points.
+    pub(super) fn with_size(tabs: u64, size: Vec2) -> Rig {
         let profile = Profile {
             name: "default".to_string(),
             dir: PathBuf::from("profile"),
@@ -145,6 +153,7 @@ impl Rig {
             focused: true,
             diagnostics: None,
             shapes: Vec::new(),
+            size,
         };
         // Until the widths and the offsets have settled.
         for _ in 0..30 {
@@ -176,7 +185,7 @@ impl Rig {
     pub(super) fn frame(&mut self, events: Vec<Event>) -> Vec<Command> {
         self.time += 1.0 / 60.0;
         let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
             time: Some(self.time),
             events,
             modifiers: self.modifiers,

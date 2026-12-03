@@ -861,3 +861,52 @@ fn a_finding_too_long_for_the_detail_block_keeps_its_owner_whole() {
         );
     });
 }
+
+/// The rows of the galley that holds `text`, white space aside, as the last
+/// frame painted it: each row's text, in order.
+fn galley_rows(rig: &Rig, text: &str) -> Option<Vec<String>> {
+    rig.shapes.iter().find_map(|clipped| match &clipped.shape {
+        egui::Shape::Text(shape) => {
+            let rows: Vec<String> = shape
+                .galley
+                .rows
+                .iter()
+                .map(|placed| placed.row.text().to_string())
+                .collect();
+            let joined: String = rows.concat().split_whitespace().collect();
+            (joined == squeezed(text)).then_some(rows)
+        }
+        _ => None,
+    })
+}
+
+/// Whether no word of a wrapped text is split between two of its rows: each
+/// row but the last ends at a space, or the row after it begins at one.
+fn no_word_split(rows: &[String]) -> bool {
+    rows.windows(2).all(|pair| {
+        pair[0].ends_with(char::is_whitespace) || pair[1].starts_with(char::is_whitespace)
+    })
+}
+
+#[test]
+fn the_engine_owner_wraps_at_spaces_and_no_row_ends_inside_a_word() {
+    within_limit(|| {
+        let owner = "the engine crate's Engine::diagnose and TabHost::diagnose (the traits: crates/osmena-engine/src/lib.rs)";
+        let mut rig = Rig::with_size(2, egui::Vec2::new(400.0, 760.0));
+        let mut view = sample_view();
+        view.findings[0].owner = owner;
+        rig.diagnostics = Some(view);
+        rig.run(Command::ShowDiagnostics(WINDOW));
+        settled(&mut rig);
+        let finding = longest_finding();
+        let line = position(
+            &rig,
+            |row| matches!(row, Row::Finding { title, .. } if *title == finding.title),
+        );
+        move_to(&mut rig, line);
+        settled(&mut rig);
+        let rows = galley_rows(&rig, owner).expect("the owner is painted whole");
+        assert!(rows.len() >= 2, "the owner wraps at this width: {rows:?}");
+        assert!(no_word_split(&rows), "no row ends inside a word: {rows:?}");
+    });
+}
