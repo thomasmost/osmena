@@ -56,7 +56,7 @@ const WARM_GRACE: Duration = Duration::from_secs(3);
 const WARM_LIMIT: Duration = Duration::from_secs(20);
 
 /// A restored tab loading out of sight for its title and favicon
-/// (`Command::WarmTab`); `App::tick_warms` says when it ends.
+/// (`Command::WarmTab`); `ProfileApp::tick_warms` says when it ends.
 struct Warm {
     started: Instant,
     /// When its page finished loading, if it has.
