@@ -5,41 +5,10 @@
 //! the group list), then a chip dragged along the bar, and the drags
 //! that end with no release.
 
-use std::sync::mpsc;
-use std::time::Duration;
-
 use egui::{Event, LayerId, Modifiers};
 
-use super::drag_tests::Rig;
+use super::drag_tests::{Rig, within_limit};
 use super::*;
-
-/// Longer than egui's own patience with a lock (a debug build of it
-/// panics after ten seconds), so its words are the ones a failure shows.
-const LIMIT: Duration = Duration::from_secs(20);
-
-/// Runs `scene` on a thread of its own and fails if it has not ended
-/// within [`LIMIT`]. A frame that takes egui's lock twice never ends: a
-/// release build waits for ever, so a scene that could do that is run
-/// here, where the test fails instead of hanging the run.
-fn within_limit(scene: impl FnOnce() + Send + 'static) {
-    let (done, ended) = mpsc::channel();
-    let thread = std::thread::spawn(move || {
-        scene();
-        let _ = done.send(());
-    });
-    match ended.recv_timeout(LIMIT) {
-        // Ended, or panicked (the sender dropped): either way the
-        // thread is over, and its panic is the test's.
-        Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-            if let Err(panic) = thread.join() {
-                std::panic::resume_unwind(panic);
-            }
-        }
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            panic!("the chrome did not finish a frame in {LIMIT:?}: a lock taken twice?")
-        }
-    }
-}
 
 fn page(n: u64) -> Url {
     Url::parse(&format!("https://site{n}.example/")).expect("a test address")

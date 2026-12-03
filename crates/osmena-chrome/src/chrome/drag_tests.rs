@@ -6,6 +6,8 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use egui::{Event, Modifiers, PointerButton, RawInput};
 use osmena_core::{
@@ -71,6 +73,36 @@ pub(super) struct Rig {
     pub(super) answered: Vec<Command>,
     /// Whether the window has the keyboard, as each frame's input says.
     focused: bool,
+    /// What the shell would hand the Diagnostics panel.
+    pub(super) diagnostics: Option<osmena_core::diagnostics::DiagnosticsView>,
+}
+
+/// Longer than egui's own patience with a lock (a debug build of it panics
+/// after ten seconds), so its words are the ones a failure shows.
+pub(super) const LIMIT: Duration = Duration::from_secs(20);
+
+/// Runs `scene` on a thread of its own and fails if it has not ended
+/// within [`LIMIT`]. A frame that takes egui's lock twice never ends: a
+/// release build waits for ever, so a scene that could do that is run
+/// here, where the test fails instead of hanging the run.
+pub(super) fn within_limit(scene: impl FnOnce() + Send + 'static) {
+    let (done, ended) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        scene();
+        let _ = done.send(());
+    });
+    match ended.recv_timeout(LIMIT) {
+        // Ended, or panicked (the sender dropped): either way the
+        // thread is over, and its panic is the test's.
+        Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+            if let Err(panic) = thread.join() {
+                std::panic::resume_unwind(panic);
+            }
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            panic!("the chrome did not finish a frame in {LIMIT:?}: a lock taken twice?")
+        }
+    }
 }
 
 impl Rig {
@@ -109,6 +141,7 @@ impl Rig {
             modifiers: Modifiers::NONE,
             answered: Vec::new(),
             focused: true,
+            diagnostics: None,
         };
         // Until the widths and the offsets have settled.
         for _ in 0..30 {
@@ -154,6 +187,7 @@ impl Rig {
         let keymap = &self.keymap;
         let frameless = self.frameless;
         let show_bookmarks_bar = self.bookmarks_bar;
+        let diagnostics = self.diagnostics.as_ref();
         let _ = self.ctx.run_ui(input, |ui| {
             let context = ChromeContext {
                 color: browser.settings.chrome_color,
@@ -178,20 +212,50 @@ impl Rig {
                 launch: &browser.launch,
                 launch_settings: &browser.settings.launch,
                 search: &browser.settings.search,
-                diagnostics: None,
+                diagnostics,
             };
             commands = draw(ui, &browser.windows[0], &context, state, keymap);
         });
-        for command in &commands {
+        self.carry_out(&commands);
+        self.answered.extend(commands.iter().cloned());
+        commands
+    }
+
+    /// Put `commands` through `dispatch` and do for the chrome what the
+    /// shell does with the answers: a question is opened, the Diagnostics
+    /// panel is toggled. Nothing else is acted on.
+    fn carry_out(&mut self, commands: &[Command]) {
+        for command in commands {
             for action in dispatch(&mut self.browser, command) {
-                // A question is the window's chrome to ask, as in the
-                // shell; nothing else the model answers is acted on here.
-                if let EngineAction::ShowPrompt { prompt, .. } = action {
-                    self.state.open_prompt(prompt);
+                match action {
+                    EngineAction::ShowPrompt { prompt, .. } => self.state.open_prompt(prompt),
+                    EngineAction::ShowDiagnostics(_) => self.state.toggle_diagnostics(),
+                    _ => {}
                 }
             }
         }
-        self.answered.extend(commands.iter().cloned());
+    }
+
+    /// A command from outside the chrome (a chord, a menu), then a frame.
+    pub(super) fn run(&mut self, command: Command) {
+        self.carry_out(std::slice::from_ref(&command));
+        self.answered.push(command);
+        self.frame(Vec::new());
+    }
+
+    /// `key` pressed and released with no modifier, a frame each; the
+    /// commands the chrome answered.
+    pub(super) fn key(&mut self, key: Key) -> Vec<Command> {
+        let mut commands = Vec::new();
+        for pressed in [true, false] {
+            commands.extend(self.frame(vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]));
+        }
         commands
     }
 

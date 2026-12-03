@@ -7320,4 +7320,6 @@ mod address_tests;
 #[cfg(test)]
 mod bookmark_tests;
 #[cfg(test)]
+mod diagnostics_tests;
+#[cfg(test)]
 mod drag_tests;
