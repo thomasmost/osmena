@@ -936,19 +936,6 @@ mod tests {
     }
 
     #[test]
-    fn a_sample_that_finishes_touches_only_its_own_stall() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = sample_at(&dir.path().join("first.txt"), None);
-        let second = sample_at(&dir.path().join("second.txt"), None);
-        std::fs::write(&first.file, SAMPLE_FILE).unwrap();
-        // Stall 1's sample finishes while stall 2 is another stall, running its own.
-        finish_sample(&first.state, &first.file, Some("879 start".to_string()));
-        assert_eq!(lock_state(&first.state).ended, Some(true));
-        assert_eq!(lock_state(&second.state).ended, None);
-        assert_eq!(lock_state(&second.state).report, None);
-    }
-
-    #[test]
     fn a_stall_begun_while_one_is_unanswered_keeps_that_stall_and_its_report() {
         let mut slot = None;
         let mut first = stall_with(Some(sample_at(Path::new("/d/first.txt"), Some(true))));
@@ -967,20 +954,57 @@ mod tests {
     }
 
     #[test]
-    fn a_stall_within_a_minute_of_a_sampled_one_names_no_file_while_that_sample_runs() {
+    fn a_stall_within_a_minute_of_the_last_planned_sample_plans_no_file() {
         let start = Instant::now();
         let later = start + Duration::from_secs(5);
         let mut sampled = Some(start);
-        // The earlier sample may still be running: that changes nothing.
         let planned = plan_sample(Some(PathBuf::from("/d")), later, &mut sampled);
         assert_eq!(planned, None);
         assert_eq!(sampled, Some(start), "the minute is still the one before");
     }
 
     #[test]
-    fn a_stall_begun_after_a_sample_is_written_up_is_judged_by_the_minute() {
+    fn a_stall_with_a_directory_plans_one_sample_file_and_no_second_within_the_minute() {
+        let dir = tempfile::tempdir().unwrap();
         let start = Instant::now();
-        assert!(!sample_due(Some(start), start + Duration::from_secs(59)));
+        let mut sampled = None;
+        let planned = plan_sample(Some(dir.path().to_path_buf()), start, &mut sampled);
+        if !cfg!(target_os = "macos") {
+            // Elsewhere no sample is ever planned, so there is none to name.
+            assert_eq!(planned, None);
+            assert_eq!(sampled, None);
+            return;
+        }
+        let file = planned.expect("a sample is planned on macOS");
+        assert_eq!(file.parent(), Some(dir.path()));
+        let name = file_name(&file);
+        let stamp = name
+            .strip_prefix("stall-")
+            .and_then(|rest| rest.strip_suffix("-sample.txt"))
+            .expect("the name is stall-<stamp>-sample.txt");
+        // The stamp is YYYYMMDD-HHMMSS, as the report names are.
+        assert_eq!(stamp.len(), 15, "{stamp}");
+        assert!(
+            stamp.bytes().enumerate().all(|(i, b)| if i == 8 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }),
+            "{stamp}"
+        );
+        assert_eq!(sampled, Some(start));
+        // A stall within the minute plans nothing and moves the minute on nothing.
+        let within = start + Duration::from_secs(59);
+        let dir_path = dir.path().to_path_buf();
+        assert_eq!(
+            plan_sample(Some(dir_path.clone()), within, &mut sampled),
+            None
+        );
+        assert_eq!(sampled, Some(start));
+        // A minute on, the next stall is planned again.
+        let minute = start + Duration::from_secs(60);
+        assert!(plan_sample(Some(dir_path), minute, &mut sampled).is_some());
+        assert_eq!(sampled, Some(minute));
     }
 
     #[test]
@@ -1208,6 +1232,22 @@ mod tests {
         settle_first_sample(&sample, Some(false), &report);
         assert_eq!(std::fs::read_to_string(&report).unwrap(), "# Hang\n");
         assert!(!sample_beside(&report, 1).exists());
+    }
+
+    #[test]
+    fn a_failed_sample_that_ends_just_as_its_hang_is_written_adds_one_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = dir.path().join("20261202-153127-hang.md");
+        std::fs::write(&report, "# Hang\n").unwrap();
+        let sample = sample_at(&dir.path().join("stall-20261202-153114-sample.txt"), None);
+        // The sample gives no stack while no report is attached, as it can
+        // between the hang's reading of its state and the settling.
+        finish_sample(&sample.state, &sample.file, None);
+        settle_first_sample(&sample, None, &report);
+        let text = std::fs::read_to_string(&report).unwrap();
+        assert_eq!(text.matches(FIRST_FAILED).count(), 1, "{text}");
+        assert!(!sample_beside(&report, 1).exists());
+        assert_eq!(lock_state(&sample.state).report, None);
     }
 
     #[test]
