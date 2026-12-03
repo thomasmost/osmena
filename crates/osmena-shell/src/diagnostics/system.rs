@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use osmena_core::WindowId;
-use osmena_core::diagnostics::{SystemWindow, WindowTitle};
+use osmena_core::diagnostics::SystemWindow;
 use winit::event::MouseButton;
 
 /// The longest part of a sample a report quotes.
@@ -191,7 +191,11 @@ pub(crate) fn button_name(button: MouseButton) -> String {
 /// may show a page's title or address, so only the title's length is kept:
 /// no text of it is held, whatever it says.
 #[cfg(any(target_os = "macos", test))]
-pub(crate) fn window_title(raw: &str, browser_window: bool) -> WindowTitle {
+pub(crate) fn window_title(
+    raw: &str,
+    browser_window: bool,
+) -> osmena_core::diagnostics::WindowTitle {
+    use osmena_core::diagnostics::WindowTitle;
     if browser_window {
         WindowTitle::Shown(raw.to_string())
     } else {
