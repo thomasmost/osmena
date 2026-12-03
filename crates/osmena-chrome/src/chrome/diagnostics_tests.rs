@@ -11,9 +11,9 @@ use osmena_core::diagnostics::{Finding, Severity};
 use super::drag_tests::{Rig, within_limit};
 use super::*;
 use crate::diagnostics::{
-    CORE_OWNERS, ENGINE_OWNER, HINT_GAP, PAGE, REFERENCE_DETAIL, REFERENCE_TITLE, Row, SECTION_GAP,
-    Section, detail_id, hairline_id, hint_id, list_id, longest_finding, measure, owner_job,
-    panel_width, row_id, rows, sample_view,
+    CORE_OWNERS, ENGINE_OWNER, HINT, HINT_GAP, PAGE, REFERENCE_DETAIL, REFERENCE_TITLE, Row,
+    SECTION_GAP, Section, detail_id, hairline_id, hint_id, list_id, longest_finding, measure,
+    owner_job, panel_width, row_id, rows, sample_view,
 };
 
 const WINDOW: WindowId = WindowId(1);
@@ -1073,6 +1073,54 @@ fn an_owner_longer_than_any_the_core_builds_is_cut_with_an_ellipsis() {
                     && block.contains(rect.max)
             }),
             "the owner is cut with an ellipsis inside the block"
+        );
+    });
+}
+
+#[test]
+fn the_hint_reads_whole_down_to_the_smallest_window() {
+    within_limit(|| {
+        for (width, height) in [(600.0_f32, 760.0), (400.0, 760.0), (400.0, 300.0)] {
+            let mut rig = Rig::with_size(2, egui::Vec2::new(width, height));
+            rig.diagnostics = Some(sample_view());
+            rig.run(Command::ShowDiagnostics(WINDOW));
+            settled(&mut rig);
+            let hint = drawn_at(&rig, hint_id(WINDOW), "the hint row");
+            assert!(
+                read_whole(&rig, hint, &[squeezed(HINT)]),
+                "in {width} by {height} every word of the hint is painted, uncut: {hint:?}"
+            );
+            let visible = rows_in_list(&rig, shown(&rig).len());
+            assert!(
+                visible >= 2,
+                "in {width} by {height} the list shows two rows: {visible}"
+            );
+        }
+    });
+}
+
+#[test]
+fn enter_on_save_says_it_tries_when_reports_cannot_be_saved() {
+    within_limit(|| {
+        let mut rig = Rig::new(2);
+        let mut view = sample_view();
+        view.cannot_save = Some("the folder could not be made".into());
+        rig.diagnostics = Some(view);
+        rig.run(Command::ShowDiagnostics(WINDOW));
+        settled(&mut rig);
+        let block = drawn_at(&rig, detail_id(WINDOW), "the detail block");
+        let said = squeezed("Enter tries to save a report; the folder could not be made");
+        assert!(
+            painted(&rig).iter().any(|(rect, text, _)| {
+                *text == said && block.contains(rect.min) && block.contains(rect.max)
+            }),
+            "the Save row says it tries, in the detail block, when nothing can be saved"
+        );
+        assert!(
+            !painted(&rig)
+                .iter()
+                .any(|(_, text, _)| *text == squeezed("Enter saves a report")),
+            "the plain promise is not said while the folder cannot be made"
         );
     });
 }

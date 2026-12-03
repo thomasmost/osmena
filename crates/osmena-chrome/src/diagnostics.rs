@@ -60,7 +60,7 @@ const HAIRLINE_HEIGHT: f32 = 1.0;
 /// The hint under the rows: what each key does, and what Enter does on
 /// each kind of row (an action runs, a heading folds, an incident with a
 /// report shows it, a line does nothing).
-const HINT: &str =
+pub(crate) const HINT: &str =
     "Up and Down move. Enter runs, folds or shows. S save, C copy, O folder, R reset. Esc closes.";
 
 /// The keys of this frame that are the open panel's, taken out of egui's
@@ -155,9 +155,14 @@ pub(crate) fn draw_panel(
     panel.focus = panel.focus.min(shown.len().saturating_sub(1));
     let detail = shown.get(panel.focus).and_then(detail_of);
     // A row with no detail says what Enter does on it, in the same block.
+    let cannot = context
+        .diagnostics
+        .and_then(|view| view.cannot_save.as_deref());
     let band = match detail {
         Some(_) => None,
-        None => shown.get(panel.focus).and_then(enter_does),
+        None => shown
+            .get(panel.focus)
+            .and_then(|row| enter_does(row, cannot)),
     };
 
     // The backdrop dims the window and takes its presses: a press beside the
@@ -183,7 +188,10 @@ pub(crate) fn draw_panel(
     // Whole points, as the rest of the panel's heights.
     let measures = measure(&ctx, &palette, inner);
     let separators = 2.0 * SECTION_GAP + HAIRLINE_HEIGHT + HINT_GAP;
-    let hint_height = ROW_HEIGHT;
+    // One row of the hint is the row height it always was; each further row
+    // adds a line of the hint's text.
+    let hint_height =
+        (ROW_HEIGHT + (measures.hint_rows.max(1) - 1) as f32 * measures.hint_line).ceil();
     let block_space =
         (max_height - 2.0 * PANEL_PADDING - ROW_HEIGHT - separators - hint_height).floor();
     let lines = detail_lines(
@@ -268,10 +276,10 @@ pub(crate) fn draw_panel(
                         fit,
                         detail_id(window.id),
                         detail.as_ref(),
-                        band,
+                        band.as_deref(),
                     );
                     ui.add_space(HINT_GAP);
-                    hint_row(ui, &palette, inner, hint_id(window.id));
+                    hint_row(ui, &palette, inner, hint_height, hint_id(window.id));
                 });
         });
     // The keyboard is the panel's on every frame. A field of the chrome that
@@ -309,16 +317,33 @@ fn title_row(ui: &mut Ui, palette: &Palette, inner: f32) {
     );
 }
 
-/// The key hint under the detail block.
-fn hint_row(ui: &mut Ui, palette: &Palette, inner: f32, id: Id) {
-    let (rect, _) = allocate_as(ui, Vec2::new(inner, ROW_HEIGHT), id, Sense::hover());
-    ui.painter().with_clip_rect(rect).text(
-        Pos2::new(rect.left(), rect.center().y),
-        Align2::LEFT_CENTER,
-        HINT,
+/// The most rows the key hint wraps to; past them it is cut with an ellipsis.
+const HINT_MAX_ROWS: usize = 3;
+
+/// The layout of the key hint at `width`: wrapped at spaces, so no word is
+/// split, to at most [`HINT_MAX_ROWS`] rows.
+fn hint_job(palette: &Palette, width: f32) -> LayoutJob {
+    let mut job = LayoutJob::simple(
+        HINT.to_string(),
         FontId::proportional(HINT_TEXT),
         palette.hint,
+        width,
     );
+    job.wrap.break_anywhere = false;
+    job.wrap.max_rows = HINT_MAX_ROWS;
+    job.wrap.overflow_character = Some('\u{2026}');
+    job
+}
+
+/// The key hint under the detail block, `height` high: its text is centred
+/// across the height, which for one row is where a single line sits.
+fn hint_row(ui: &mut Ui, palette: &Palette, inner: f32, height: f32, id: Id) {
+    let (rect, _) = allocate_as(ui, Vec2::new(inner, height), id, Sense::hover());
+    let galley = ui.painter().layout_job(hint_job(palette, inner));
+    let top = rect.center().y - galley.size().y / 2.0;
+    ui.painter()
+        .with_clip_rect(rect)
+        .galley(Pos2::new(rect.left(), top), galley, palette.hint);
 }
 
 /// Allocates `size` in the flow of `ui` and gives the space a response under
@@ -498,8 +523,12 @@ pub(crate) struct Measures {
     pub(crate) owner_rows: usize,
     /// The rows the reference finding's title and detail take.
     pub(crate) head_rows: usize,
+    /// The rows the key hint takes, at most [`HINT_MAX_ROWS`].
+    pub(crate) hint_rows: usize,
     /// The height of one line of the detail block's text, in points.
     pub(crate) line_height: f32,
+    /// The height of one line of the key hint, in points.
+    pub(crate) hint_line: f32,
 }
 
 /// Measures the panel's text at `inner` points wide. Each measurement is a
@@ -516,11 +545,15 @@ pub(crate) fn measure(ctx: &egui::Context, palette: &Palette, inner: f32) -> Mea
             .rows
             .len()
     });
+    let hint_rows = ctx.fonts_mut(|f| f.layout_job(hint_job(palette, inner)).rows.len());
     let line_height = ctx.fonts_mut(|f| f.row_height(&FontId::proportional(ROW_TEXT)));
+    let hint_line = ctx.fonts_mut(|f| f.row_height(&FontId::proportional(HINT_TEXT)));
     Measures {
         owner_rows,
         head_rows,
+        hint_rows,
         line_height,
+        hint_line,
     }
 }
 
@@ -757,23 +790,29 @@ pub(crate) const HINT_GAP: f32 = 6.0;
 
 /// What Enter does on `row`, said in the detail block when the row has no
 /// detail of its own. Each action's words are what [`press`] sends for it;
-/// `None` for a row Enter does nothing on.
-pub(crate) fn enter_does(row: &Row) -> Option<&'static str> {
-    match row {
-        Row::Action(Action::Save) => Some("Enter saves a report"),
-        Row::Action(Action::Copy) => Some("Enter copies the report to the clipboard"),
-        Row::Action(Action::Reveal) => Some("Enter shows the reports folder"),
-        Row::Action(Action::Reset) => Some("Enter resets this window's input"),
-        Row::Heading { open: true, .. } => Some("Enter folds this section"),
-        Row::Heading { open: false, .. } => Some("Enter unfolds this section"),
+/// `None` for a row Enter does nothing on. While reports cannot be saved
+/// (`cannot_save`, the reason the view gives), Save says that it tries, with
+/// that reason, since the notice above the list says it cannot.
+pub(crate) fn enter_does(row: &Row, cannot_save: Option<&str>) -> Option<String> {
+    let words = match row {
+        Row::Action(Action::Save) => match cannot_save {
+            Some(why) => format!("Enter tries to save a report; {why}"),
+            None => "Enter saves a report".to_string(),
+        },
+        Row::Action(Action::Copy) => "Enter copies the report to the clipboard".to_string(),
+        Row::Action(Action::Reveal) => "Enter shows the reports folder".to_string(),
+        Row::Action(Action::Reset) => "Enter resets this window's input".to_string(),
+        Row::Heading { open: true, .. } => "Enter folds this section".to_string(),
+        Row::Heading { open: false, .. } => "Enter unfolds this section".to_string(),
         Row::Incident {
             report: Some(_), ..
-        } => Some("Enter shows the report"),
+        } => "Enter shows the report".to_string(),
         Row::Incident { report: None, .. }
         | Row::Notice { .. }
         | Row::Line { .. }
-        | Row::Finding { .. } => None,
-    }
+        | Row::Finding { .. } => return None,
+    };
+    Some(words)
 }
 
 /// One row of the panel, drawn across `inner` points under `id`; the focused
@@ -2353,20 +2392,21 @@ mod tests {
     #[test]
     fn enter_says_what_it_does_on_each_kind_of_row() {
         // Each action's words are what `press` sends for it.
+        let said = |row: &Row| enter_does(row, None);
         assert_eq!(
-            enter_does(&Row::Action(Action::Save)),
+            said(&Row::Action(Action::Save)).as_deref(),
             Some("Enter saves a report")
         );
         assert_eq!(
-            enter_does(&Row::Action(Action::Copy)),
+            said(&Row::Action(Action::Copy)).as_deref(),
             Some("Enter copies the report to the clipboard")
         );
         assert_eq!(
-            enter_does(&Row::Action(Action::Reveal)),
+            said(&Row::Action(Action::Reveal)).as_deref(),
             Some("Enter shows the reports folder")
         );
         assert_eq!(
-            enter_does(&Row::Action(Action::Reset)),
+            said(&Row::Action(Action::Reset)).as_deref(),
             Some("Enter resets this window's input")
         );
         let heading = |open| Row::Heading {
@@ -2374,31 +2414,57 @@ mod tests {
             open,
             count: 3,
         };
-        assert_eq!(enter_does(&heading(true)), Some("Enter folds this section"));
         assert_eq!(
-            enter_does(&heading(false)),
+            said(&heading(true)).as_deref(),
+            Some("Enter folds this section")
+        );
+        assert_eq!(
+            said(&heading(false)).as_deref(),
             Some("Enter unfolds this section")
         );
         let with_report = Row::Incident {
             text: "input-wedge at 1 min 11 s: Left held by the page (healed)".into(),
             report: Some(PathBuf::from("/d/x.md")),
         };
-        assert_eq!(enter_does(&with_report), Some("Enter shows the report"));
+        assert_eq!(
+            said(&with_report).as_deref(),
+            Some("Enter shows the report")
+        );
         let without = Row::Incident {
             text: "stall at 31 s: a pause (healed)".into(),
             report: None,
         };
-        assert_eq!(enter_does(&without), None);
+        assert_eq!(said(&without), None);
         let line = Row::Line {
             label: "Moves received".into(),
             value: "37".into(),
             tone: Tone::Plain,
         };
-        assert_eq!(enter_does(&line), None);
+        assert_eq!(said(&line), None);
         let notice = Row::Notice {
             text: "Saved /d/x.md".into(),
             tone: Tone::Plain,
         };
-        assert_eq!(enter_does(&notice), None);
+        assert_eq!(said(&notice), None);
+    }
+
+    #[test]
+    fn save_says_it_tries_while_reports_cannot_be_saved() {
+        // The notice above the list says the folder could not be made, so the
+        // line under the list must not promise a save.
+        let save = Row::Action(Action::Save);
+        assert_eq!(
+            enter_does(&save, Some("the folder could not be made")).as_deref(),
+            Some("Enter tries to save a report; the folder could not be made")
+        );
+        assert_eq!(
+            enter_does(
+                &Row::Action(Action::Copy),
+                Some("the folder could not be made")
+            )
+            .as_deref(),
+            Some("Enter copies the report to the clipboard"),
+            "the other actions say what they do whatever the save"
+        );
     }
 }
