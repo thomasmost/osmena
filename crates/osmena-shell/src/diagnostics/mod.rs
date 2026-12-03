@@ -16,10 +16,13 @@ use osmena_core::diagnostics::{
     LOG_TAIL, PointerTest, Report, Snapshot, Stack, render, render_snapshot, report_file_name,
 };
 
+mod logger;
 #[allow(dead_code)]
 mod retention;
 #[allow(dead_code)]
 mod run_log;
+
+pub use logger::install_logger;
 
 /// What a run log's first two lines say.
 #[derive(Clone, Debug, PartialEq)]
@@ -409,7 +412,6 @@ fn steady(snapshot: &Snapshot) -> Snapshot {
 
 /// Run `f` unless this thread is already recording; `BUSY` is put back
 /// even if `f` panics.
-#[allow(dead_code)]
 fn busy<R>(f: impl FnOnce() -> R) -> Option<R> {
     struct Reset;
     impl Drop for Reset {
@@ -427,7 +429,6 @@ fn busy<R>(f: impl FnOnce() -> R) -> Option<R> {
 #[allow(dead_code)]
 static RECORDER: OnceLock<Arc<Recorder>> = OnceLock::new();
 
-#[allow(dead_code)]
 pub(crate) fn recorder() -> Option<&'static Arc<Recorder>> {
     RECORDER.get()
 }
@@ -463,7 +464,6 @@ pub(crate) fn count(source: &str, what: &str, last: impl AsRef<str>) {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) fn log_line(text: &str) {
     if let Some(r) = recorder() {
         r.log_line(text);
