@@ -1907,14 +1907,20 @@ mod tests {
     #[test]
     fn a_variant_is_named_without_what_it_carries() {
         #[derive(Debug)]
-        #[allow(dead_code)]
+        #[expect(
+            dead_code,
+            reason = "the fields are only read by the derived Debug, which the lint does not count"
+        )]
         enum Sample {
             Unit,
             Tuple(u32, String),
             Named { tab: u32, text: String },
         }
         #[derive(Debug)]
-        #[allow(dead_code)]
+        #[expect(
+            dead_code,
+            reason = "the field is only read by the derived Debug, which the lint does not count"
+        )]
         struct Plain {
             a: u32,
         }
@@ -1939,7 +1945,6 @@ mod tests {
             }
         }
         #[derive(Debug)]
-        #[allow(dead_code)]
         enum Holder {
             With(Loud),
         }
