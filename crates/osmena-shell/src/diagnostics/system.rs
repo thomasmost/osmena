@@ -205,9 +205,6 @@ pub(crate) fn pointer() -> Option<(f64, f64)> {
 /// application; `None` over the bare desktop or where it is not asked.
 /// Callable from any thread.
 #[cfg(target_os = "macos")]
-// Called by `listed` and, from the starvation check on, by the window
-// under the pointer.
-#[allow(dead_code)]
 pub(crate) fn window_under(point: (f64, f64)) -> Option<isize> {
     use objc2::{class, msg_send};
     use objc2_foundation::NSPoint;
@@ -226,9 +223,6 @@ pub(crate) fn window_under(point: (f64, f64)) -> Option<isize> {
 
 /// Elsewhere the system is not asked which window is under a point.
 #[cfg(not(target_os = "macos"))]
-// Called by `listed` and, from the starvation check on, by the window
-// under the pointer.
-#[allow(dead_code)]
 pub(crate) fn window_under(_point: (f64, f64)) -> Option<isize> {
     None
 }

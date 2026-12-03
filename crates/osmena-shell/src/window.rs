@@ -22,7 +22,7 @@ use osmena_chrome::routing::{
 use osmena_chrome::{icon, input, keyutils, menus, native_menu, theme};
 use osmena_core::diagnostics::{
     CaptureFacts, DiagnosticsView, Fact, IncidentKind, InputFacts, PointerHold, PointerTest,
-    TabFacts, WindowFacts, page_address, side_name, variant_name,
+    TabFacts, WindowFacts, hold_name, page_address, side_name, variant_name,
 };
 use osmena_core::{
     Brand, Browser, Command, Cursor, EngineInfo, EngineInput, Favicon, KeyInput, Keymap,
@@ -79,8 +79,6 @@ const FILE_DRAG_TICK: Duration = Duration::from_millis(16);
 /// Something a window saw or put right about its input, for its profile
 /// to record (`ProfileApp::file_noted`).
 #[derive(Clone, Debug, PartialEq)]
-// The journal-line variant is first made by the starvation check.
-#[allow(dead_code)]
 pub(crate) enum Noted {
     /// An incident with a report.
     Report {
@@ -127,6 +125,13 @@ pub struct BrowserWindow<E: Engine> {
     /// A beat asked for the capture to be checked against the system's
     /// buttons; done in `settle`, once the turn's events are delivered.
     check_capture: bool,
+    /// A native menu, a dialog or a system window drag ran since the
+    /// last beat (the starvation check does not count such a beat).
+    modal_since_beat: bool,
+    /// The pointer's history over the beats, for the starvation check.
+    starvation: crate::diagnostics::starvation::Starvation,
+    /// The count of pointer events at the last beat.
+    pointer_events_at_beat: u64,
     /// The side panel drawn in the last frame, if one was: `None` while
     /// the window shows no panel, is full screen, or is too narrow for
     /// one. The view in it is the one the engine was last told to show.
@@ -251,6 +256,9 @@ impl<E: Engine> BrowserWindow<E> {
             file_drag: crate::file_drop::FileDrag::default(),
             noted: Vec::new(),
             check_capture: false,
+            modal_since_beat: false,
+            starvation: crate::diagnostics::starvation::Starvation::default(),
+            pointer_events_at_beat: 0,
             panel: None,
             keyboard_in_panel: None,
             pointer_in_content: false,
@@ -361,6 +369,7 @@ impl<E: Engine> BrowserWindow<E> {
     /// with the pointer, the capture is put right now, since no release
     /// is on its way from the events of a modal loop.
     pub(crate) fn after_modal(&mut self, browser: &Browser, what: &str) {
+        self.modal_since_beat = true;
         self.reconcile_capture(browser, what);
     }
 
@@ -369,6 +378,71 @@ impl<E: Engine> BrowserWindow<E> {
     pub(crate) fn settle(&mut self, browser: &Browser) {
         if std::mem::take(&mut self.check_capture) {
             self.reconcile_capture(browser, "on a beat");
+        }
+    }
+
+    /// A pointer event reached the window: the end of a starvation, if
+    /// one was recorded.
+    fn pointer_arrived(&mut self) {
+        if let Some(after) = self.starvation.event(Instant::now()) {
+            self.noted.push(Noted::Line(format!(
+                "pointer events arrive again, after {:.1} s with none",
+                after.as_secs_f64()
+            )));
+        }
+    }
+
+    /// One beat of the starvation check: the pointer is inside this
+    /// focused window and moving, by the system's word, and no pointer
+    /// event has arrived. Recorded once, with the system's windows; not
+    /// healed, the cause being unknown.
+    fn judge_starvation(&mut self) {
+        use crate::diagnostics::starvation::{Beat, Verdict};
+        use crate::diagnostics::system;
+        let modal = std::mem::take(&mut self.modal_since_beat);
+        // Phase 2's tally of every pointer event this window received.
+        let total = self.pointer_tally.facts(Instant::now()).count;
+        let events = total.saturating_sub(self.pointer_events_at_beat);
+        self.pointer_events_at_beat = total;
+        let size = self.window.inner_size();
+        let inside = crate::file_drop::pointer_in(&self.window).and_then(|p| {
+            (p.x >= 0.0
+                && p.y >= 0.0
+                && p.x < f64::from(size.width)
+                && p.y < f64::from(size.height))
+            .then_some((p.x, p.y))
+        });
+        let screen = system::pointer();
+        let topmost = match (screen.and_then(system::window_under), self.system_number()) {
+            (Some(under), Some(own)) => under == own,
+            _ => false,
+        };
+        let verdict = self.starvation.beat(Beat {
+            now: Instant::now(),
+            focused: self.has_focus(),
+            inside,
+            button_down: system::buttons_down().is_some_and(|down| !down.is_empty()),
+            topmost,
+            file_drag: self.file_drag.active(),
+            modal,
+            events,
+        });
+        if let Verdict::Starved { quiet } = verdict {
+            self.noted.push(Noted::Report {
+                kind: IncidentKind::PointerStarved,
+                summary: format!(
+                    "the pointer moved over the focused window for {:.0} s and no pointer event arrived",
+                    quiet.as_secs_f64()
+                ),
+                detail: "The system reports the pointer inside this window, moving, no button down, \
+                         and this window topmost under it; winit delivered no pointer event meanwhile. \
+                         The cause is ahead of the application's code: read \"The system's windows\" in \
+                         the snapshot for a window of this process under the pointer that is not the \
+                         browser window, a sheet, or a modal window."
+                    .to_string(),
+                healed: false,
+                forced: false,
+            });
         }
     }
 
@@ -901,12 +975,21 @@ impl<E: Engine> BrowserWindow<E> {
         let Some(facts) = self.facts(browser) else {
             return;
         };
-        let snapshot = diagnostics::panel::with_window(
+        let mut snapshot = diagnostics::panel::with_window(
             diagnostics::last_snapshot(),
             diagnostics::uptime(),
             &browser.profile.name,
             facts,
         );
+        // The system's own list of the process's windows, with this
+        // one named; an open panel is one of the two occasions it is
+        // asked for (the other is a report).
+        let own: Vec<(isize, WindowId)> = self
+            .system_number()
+            .map(|number| (number, self.id))
+            .into_iter()
+            .collect();
+        snapshot.system_windows = diagnostics::system::listed(diagnostics::system::pointer(), &own);
         self.diagnostics_view = Some(diagnostics::panel::view(
             snapshot,
             diagnostics::incidents(),
@@ -925,6 +1008,7 @@ impl<E: Engine> BrowserWindow<E> {
         if self.capture.captured().is_some() {
             self.check_capture = true;
         }
+        self.judge_starvation();
         if self.chrome.diagnostics_open() {
             self.refresh_diagnostics(browser);
             self.window.request_redraw();
@@ -997,6 +1081,7 @@ impl<E: Engine> BrowserWindow<E> {
         }
         diagnostics::journal(&self.source(), "window drag returned");
         self.capture.clear();
+        self.modal_since_beat = true;
         let release = WindowEvent::MouseInput {
             device_id: DeviceId::dummy(),
             state: ElementState::Released,
@@ -1294,6 +1379,7 @@ impl<E: Engine> BrowserWindow<E> {
                 // and hover state when the pointer leaves the chrome.
                 self.cursor = Some(*position);
                 self.pointer_tally.note(Instant::now());
+                self.pointer_arrived();
                 // A frameless window's edges resize it; while the pointer
                 // is on one it belongs to neither the chrome nor the page.
                 let edge = if self.capture.captured().is_none() {
@@ -1348,6 +1434,7 @@ impl<E: Engine> BrowserWindow<E> {
                 let edge = self.resize_edge.expect("checked by the guard");
                 forward_to_egui = false;
                 self.pointer_tally.note(Instant::now());
+                self.pointer_arrived();
                 diagnostics::journal(&self.source(), "press Left on a resize edge");
                 self.start_system_drag(|w| w.drag_resize_window(edge));
             }
@@ -1364,6 +1451,7 @@ impl<E: Engine> BrowserWindow<E> {
                 }
                 forward_to_egui = false;
                 self.pointer_tally.note(Instant::now());
+                self.pointer_arrived();
                 if *state == ElementState::Pressed
                     && let Some(tab) = active
                 {
@@ -1387,6 +1475,7 @@ impl<E: Engine> BrowserWindow<E> {
                 let point = self.view_point(side);
                 let now = Instant::now();
                 self.pointer_tally.note(now);
+                self.pointer_arrived();
                 let name = format!("{button:?}");
                 let target = match state {
                     ElementState::Pressed => self.capture.press(*button, current, view, now),
@@ -1454,6 +1543,7 @@ impl<E: Engine> BrowserWindow<E> {
                 }
                 let target = self.pointer_target();
                 self.pointer_tally.note(Instant::now());
+                self.pointer_arrived();
                 diagnostics::count(
                     &self.source(),
                     "wheel",
@@ -1901,6 +1991,35 @@ impl<E: Engine> BrowserWindow<E> {
         );
         self.egui.paint(&self.window);
         self.surface.present();
+        // Holds the chrome dropped this frame because their cause was
+        // gone. A folder that left the window while its list was open
+        // is a wedge that was healed; in full screen the lists close as
+        // a matter of course.
+        let fullscreen = browser.window(self.id).is_some_and(|w| w.fullscreen);
+        for hold in self.chrome.take_dropped_holds() {
+            self.noted.push(match hold {
+                PointerHold::FolderList(folder) if !fullscreen => Noted::Report {
+                    kind: IncidentKind::InputWedge,
+                    summary: format!(
+                        "the list of folder {} was still open after the folder left the window: closed",
+                        folder.0
+                    ),
+                    detail: format!(
+                        "Hold: the folder list of folder {}\nDone: closed\n\n\
+                         `ChromeState::open_folder` (osmena-chrome/src/chrome.rs) named a folder that is no \
+                         longer in the window. While it stood, every pointer event went to the chrome and \
+                         none to the page.",
+                        folder.0
+                    ),
+                    healed: true,
+                    forced: false,
+                },
+                other => Noted::Line(format!(
+                    "{} closed on entering full screen",
+                    hold_name(&other)
+                )),
+            });
+        }
         // A texture registered this frame shows on the next one; what egui
         // itself asked for, the application reads from `redraw_deadline`.
         if registered {
