@@ -1,6 +1,6 @@
 # Diagnostics: test plan and results
 
-Written on 2026-12-03 against osmena `a98be7b` and nautilus `e10c884` (pushed as build 109). Since then osmena `15ed64a` made a release that a native menu or a dialog took a line of the run log and no incident; Nautilus pins it from build 111.
+Written on 2026-12-03 against osmena `a98be7b` and nautilus `e10c884` (pushed as build 109). Since then osmena `edf283b` made a release that a native menu or a dialog took a line of the run log and no incident (and `15ed64a` reworded the report that remains); Nautilus pins them from build 111.
 Design: `docs/design-plans/2026-12-02-diagnostics.md`. The implementation plan is not in the repository; the hand checklist it held is reproduced in "The hand checklist" below.
 
 Coverage: 49 criteria. 44 held by an automated test (10 of them also by a scripted launch); 4 by the scripted run only (AC7.1 to AC7.4); 0 seen by hand; 1 not checked at all (AC6.7). Nineteen criteria also name a hand step that is not yet performed, and their hand part is not checked. Five criteria have a part that no test holds (AC3.10's event-to-report wiring for its three kinds, AC4.4's copy to the clipboard and opening of the folder in the shell, AC5.1's one-second figure, AC5.2's reconciliation after a menu, AC6.2's exit code); see "Not checked, and why".
