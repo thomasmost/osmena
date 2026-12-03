@@ -998,6 +998,12 @@ impl ChromeState {
         self.tab_drag.is_some()
     }
 
+    /// Whether a bookmark chip is being dragged on the bar, for the same
+    /// report.
+    pub fn dragging_bookmark(&self) -> bool {
+        self.bar_drag.is_some()
+    }
+
     /// Ends every drag the chrome has with no drop: a drag of tabs, and a
     /// bookmark chip's drag on the bar. egui's hold of the drag ends with
     /// it (`cancel_drag`). Returns whether a drag was on. Used where no

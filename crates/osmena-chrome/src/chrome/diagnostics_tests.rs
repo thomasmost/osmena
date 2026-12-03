@@ -1407,9 +1407,11 @@ fn a_bookmark_chip_drag_ended_with_no_drop_moves_nothing_when_the_release_comes(
         rig.press(from);
         rig.drag(from, part_way);
         assert_eq!(rig.state.bar_drag, Some(0), "the chip is being dragged");
+        assert!(rig.state.dragging_bookmark());
         let ctx = rig.ctx.clone();
         assert!(rig.state.end_drags(&ctx), "a drag was on");
         assert_eq!(rig.state.bar_drag, None);
+        assert!(!rig.state.dragging_bookmark());
         rig.frame(vec![Event::PointerButton {
             pos: part_way,
             button: egui::PointerButton::Primary,

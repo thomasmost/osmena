@@ -354,7 +354,7 @@ All notable changes to the osmena crates. The crates version together.
   for a view's pointer and keys. The shell calls it for every view of a
   window on "Reset input" (`Command::ResetInput`).
   `ChromeState::pointer_holds`, `take_dropped_holds`, `dragging_tabs`,
-  `end_drags` and `reset_input`; `PointerCapture::reconcile`,
+  `dragging_bookmark`, `end_drags` and `reset_input`; `PointerCapture::reconcile`,
   `recheck_at`, `buttons`, `view` and `held_for`.
 
 ### Fixed

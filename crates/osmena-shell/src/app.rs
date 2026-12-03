@@ -381,8 +381,10 @@ impl<E: Engine> ProfileApp<E> {
     }
 
     /// A system dialog has just returned: every window of this profile
-    /// puts its capture right (the dialog may have taken a release from
-    /// any of them).
+    /// runs the first check of its capture now (the dialog may have taken
+    /// a release from any of them). A button a check leaves suspected is
+    /// released by the confirming check `about_to_wait` runs
+    /// `CONFIRM_AFTER` later.
     fn after_dialog(&mut self, what: &str) {
         for w in self.windows.values_mut() {
             w.after_modal(&self.browser, what);

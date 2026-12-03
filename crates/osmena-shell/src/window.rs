@@ -1095,7 +1095,8 @@ impl<E: Engine> BrowserWindow<E> {
 
     /// Let go of what this window holds of the pointer and the keys
     /// (`EngineAction::ResetInput`): the keys and buttons a page
-    /// holds are released in it, a drag of tabs is called off, and
+    /// holds are released in it, every drag in the chrome (of tabs, or of
+    /// a bookmark chip on the bar) is ended with no drop, and
     /// the Launch Panel, a folder's list, the address suggestions and
     /// the downloads popover are closed. The engine's extension popups
     /// close and the engine lets go of what it holds for each view; what
@@ -1127,13 +1128,14 @@ impl<E: Engine> BrowserWindow<E> {
         let keys = self.page_presses.len();
         // What the chrome holds, read before anything is let go of.
         let dragging = self.chrome.dragging_tabs();
+        let chip = self.chrome.dragging_bookmark();
         let files = self.file_drag.active();
 
         // Keys and buttons, each released in the view that got its press.
         self.release_held(browser);
         // egui's own idea of the buttons.
         self.release_in_chrome(MouseButton::Left);
-        // The chrome's holds: the drag of tabs called off and the
+        // The chrome's holds: every drag ended with no drop and the
         // overlays closed. What it let go of is in the report.
         let let_go = self.chrome.reset_input(&self.egui.egui_ctx);
         let let_go = if let_go.is_empty() {
@@ -1144,7 +1146,8 @@ impl<E: Engine> BrowserWindow<E> {
         let detail = format!(
             "Before \"Reset input\":\nCapture: {capture}\nHolds: {holds}\nLet go of: {let_go}\n\
              Keys down in a page: {keys}\n\
-             Buttons the system reports down: {}\nA drag of tabs: {dragging}\nFiles dragged in: {files}",
+             Buttons the system reports down: {}\nA drag of tabs: {dragging}\n\
+             A drag of a bookmark chip: {chip}\nFiles dragged in: {files}",
             facts
                 .system_buttons
                 .as_ref()

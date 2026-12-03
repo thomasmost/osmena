@@ -1125,6 +1125,34 @@ mod tests {
         );
     }
 
+    /// The button is pressed again while suspected (its release was lost,
+    /// and the user presses once more): the suspicion is forgotten, since
+    /// the system now has the button down, and a later "up" starts a new
+    /// one from its own time.
+    #[test]
+    fn a_press_again_forgets_the_buttons_suspicion() {
+        let mut capture = PointerCapture::default();
+        let base = Instant::now();
+        capture.press(LEFT, PointerTarget::Page, Some(TAB_A), base);
+        assert!(capture.reconcile(&[], base).is_empty());
+        let again = base + Duration::from_millis(50);
+        capture.press(LEFT, PointerTarget::Page, Some(TAB_A), again);
+        assert_eq!(capture.recheck_at(), None);
+        // The first suspicion's time has come, but it is gone: this check
+        // only starts a new one.
+        let up_again = base + CONFIRM_AFTER;
+        assert!(capture.reconcile(&[], up_again).is_empty());
+        assert_eq!(capture.recheck_at(), Some(up_again + CONFIRM_AFTER));
+        assert_eq!(
+            capture.reconcile(&[], up_again + CONFIRM_AFTER),
+            vec![Released {
+                button: LEFT,
+                side: PointerTarget::Page,
+                view: Some(TAB_A),
+            }]
+        );
+    }
+
     /// A drag in progress: the button is down for the system too, and
     /// nothing is touched. Of two held buttons only the stuck one goes,
     /// at its second check, and the capture lives on with the other.
