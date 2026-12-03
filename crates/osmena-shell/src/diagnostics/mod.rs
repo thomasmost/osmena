@@ -30,8 +30,7 @@ pub use logger::install_logger;
 
 mod panic;
 
-// Until `run` calls it (Task 8).
-#[allow(unused_imports)]
+pub(crate) use logger::{crate_of, record_targets};
 pub(crate) use panic::install_panic_hook;
 
 /// What a run log's first two lines say.
@@ -113,6 +112,7 @@ thread_local! {
     static BUSY: Cell<bool> = const { Cell::new(false) };
 }
 
+// `run_log_path` (Phase 3) and `tails` (Phase 4) have no caller yet.
 #[allow(dead_code)]
 impl Recorder {
     /// Open a recorder writing under `dir`. Never fails: when the
@@ -559,7 +559,6 @@ pub(crate) fn recorder() -> Option<&'static Arc<Recorder>> {
 /// this process is the browser. A directory that cannot be used costs
 /// one warning; the browser runs as before. Removes nothing: `prune`
 /// does, on the line after this call in `run`.
-#[allow(dead_code)]
 pub(crate) fn start(dir: PathBuf, header: RunHeader) {
     let (recorder, problem) = Recorder::open(&dir, header, run_log::PART_CAP);
     // Before the recorder is set: this line is not for the run log.
@@ -572,7 +571,6 @@ pub(crate) fn start(dir: PathBuf, header: RunHeader) {
     let _ = RECORDER.set(Arc::new(recorder));
 }
 
-#[allow(dead_code)]
 pub(crate) fn journal(source: &str, text: impl AsRef<str>) {
     if let Some(r) = recorder() {
         r.journal(source, text.as_ref());
@@ -626,14 +624,12 @@ pub(crate) fn compose(kind: IncidentKind, summary: &str, parts: &ReportParts) ->
 /// Keep the newest five runs and fifty reports and remove the rest.
 /// Called by `run` on the line after `start` (Phase 3 writes up the
 /// runs that died between the two).
-#[allow(dead_code)]
 pub(crate) fn prune() {
     if let Some(r) = recorder() {
         r.prune();
     }
 }
 
-#[allow(dead_code)]
 pub(crate) fn publish(snapshot: Snapshot) {
     if let Some(r) = recorder() {
         r.publish(snapshot);
@@ -658,16 +654,49 @@ pub(crate) fn dir() -> Option<PathBuf> {
 }
 
 /// The run's uptime; zero without a recorder.
-#[allow(dead_code)]
 pub(crate) fn uptime() -> Duration {
     recorder().map_or(Duration::ZERO, |r| r.uptime())
 }
 
 /// The run has ended on purpose: the end mark, once.
-#[allow(dead_code)]
 pub(crate) fn clean_exit() {
     if let Some(r) = recorder() {
         r.end();
+    }
+}
+
+/// The system this run is on, for the header: the family, on macOS its
+/// version (`sw_vers -productVersion`, asked once), and the architecture.
+pub(crate) fn system_name() -> String {
+    let version = if cfg!(target_os = "macos") {
+        std::process::Command::new("/usr/bin/sw_vers")
+            .arg("-productVersion")
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        None
+    };
+    match version {
+        Some(version) => format!(
+            "{} {version} {}",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ),
+        None => format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+    }
+}
+
+/// Writes the end mark when `run` returns, on whatever path. A `run`
+/// left by a panic is not a clean exit.
+pub(crate) struct EndMark;
+
+impl Drop for EndMark {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            clean_exit();
+        }
     }
 }
 
@@ -744,7 +773,6 @@ impl Drop for PhaseGuard {
 /// it spent the most time in.
 pub(crate) struct TurnGuard(Option<PhaseGuard>);
 
-#[allow(dead_code)]
 pub(crate) fn turn(phase: &'static str) -> TurnGuard {
     LONGEST.set((Duration::ZERO, phase));
     TurnGuard(Some(enter(phase)))

@@ -12,14 +12,12 @@ static TARGETS: RwLock<Vec<String>> = RwLock::new(Vec::new());
 
 /// The crates whose records are recorded at debug level, as target
 /// prefixes; the shell's own are always among them.
-#[allow(dead_code)]
 pub(crate) fn record_targets(prefixes: Vec<String>) {
     *TARGETS.write().unwrap_or_else(PoisonError::into_inner) = prefixes;
 }
 
 /// The crate a type is defined in, as a log target starts: the first
 /// segment of its path. `None` for a type with no path.
-#[allow(dead_code)]
 pub(crate) fn crate_of(type_name: &str) -> Option<String> {
     let first = type_name.trim_start_matches('<').split("::").next()?;
     (!first.is_empty() && first != type_name).then(|| first.to_string())

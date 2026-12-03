@@ -315,6 +315,21 @@ impl<E: Engine> ProfileApp<E> {
         &self.browser.profile.name
     }
 
+    /// What this profile says of itself, for a snapshot. `name` is the
+    /// profile's directory name, which is how the panel of Phase 4 finds
+    /// its own profile in a snapshot.
+    pub(crate) fn facts(&self) -> osmena_core::diagnostics::ProfileFacts {
+        osmena_core::diagnostics::ProfileFacts {
+            name: self.name().to_string(),
+            engine: self
+                .engine
+                .as_ref()
+                .map(|engine| engine.diagnose())
+                .unwrap_or_default(),
+            windows: Vec::new(),
+        }
+    }
+
     pub(crate) fn profile(&self) -> &Profile {
         &self.browser.profile
     }

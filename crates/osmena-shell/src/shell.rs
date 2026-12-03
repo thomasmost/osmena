@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use osmena_chrome::fatal::report_fatal;
 use osmena_chrome::{icon, native_menu};
@@ -29,6 +29,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use crate::StartEngine;
 use crate::app::{AppEvent, ProfileApp, Request, Shared, WinitWaker};
 use crate::default_browser;
+use crate::diagnostics;
 use crate::instance::{Primary, Relaunch};
 use crate::load::{self, Opened};
 use crate::profiles;
@@ -102,6 +103,8 @@ pub(crate) struct Shell<E: Engine> {
     deleted: Vec<Profile>,
     exiting: bool,
     failed: bool,
+    /// When the snapshot was last published to the recorder.
+    published: Option<Instant>,
 }
 
 impl<E: Engine> Shell<E> {
@@ -167,6 +170,7 @@ impl<E: Engine> Shell<E> {
             deleted: Vec::new(),
             exiting: false,
             failed: false,
+            published: None,
         }
     }
 
@@ -196,6 +200,30 @@ impl<E: Engine> Shell<E> {
             .or_else(|| self.profiles.iter().position(|p| !p.is_exiting()))
     }
 
+    /// The state of every open profile, for the recorder.
+    pub(crate) fn snapshot(&self) -> osmena_core::diagnostics::Snapshot {
+        let fact = |label: &str, value: String| osmena_core::diagnostics::Fact {
+            label: label.to_string(),
+            value,
+            concern: None,
+        };
+        osmena_core::diagnostics::Snapshot {
+            uptime: diagnostics::uptime(),
+            process: vec![
+                fact("pid", std::process::id().to_string()),
+                fact("version", self.brand.version.to_string()),
+                fact("open profiles", self.profiles.len().to_string()),
+                fact(
+                    "profile in front",
+                    self.active.clone().unwrap_or_else(|| "none".to_string()),
+                ),
+            ],
+            system: Vec::new(),
+            system_windows: Vec::new(),
+            profiles: self.profiles.iter().map(ProfileApp::facts).collect(),
+        }
+    }
+
     /// Start an engine for the profile `opened` holds and put its first
     /// windows on screen.
     fn start_profile(
@@ -207,7 +235,10 @@ impl<E: Engine> Shell<E> {
             return Err("the browser is closing".to_string());
         };
         let waker: Arc<dyn Waker> = self.waker.clone();
-        let engine = start_engine(&opened.browser.profile, waker).map_err(|e| e.to_string())?;
+        let engine = {
+            let _phase = diagnostics::enter("engine-start");
+            start_engine(&opened.browser.profile, waker).map_err(|e| e.to_string())?
+        };
         let mut app = ProfileApp::new(
             self.brand,
             self.engine_info,
@@ -219,9 +250,10 @@ impl<E: Engine> Shell<E> {
         let name = app.name().to_string();
         self.shared.open.borrow_mut().insert(name.clone());
         self.profiles.push(app);
-        self.active = Some(name);
+        self.active = Some(name.clone());
         let app = self.profiles.last_mut().expect("just pushed");
         app.start(event_loop);
+        diagnostics::journal("shell", format!("profile {name:?} opened"));
         Ok(())
     }
 
@@ -457,7 +489,12 @@ impl<E: Engine> Shell<E> {
                     self.failed = true;
                 }
                 log::info!("closing profile {:?}", app.name());
-                self.deleted.extend(app.shutdown());
+                diagnostics::journal("shell", format!("profile {:?} closed", app.name()));
+                {
+                    let _phase = diagnostics::enter("engine-drop");
+                    self.deleted.extend(app.shutdown());
+                    drop(app);
+                }
             } else {
                 index += 1;
             }
@@ -475,6 +512,7 @@ impl<E: Engine> Shell<E> {
     /// Every profile is closed: drop what their engines shared, and take
     /// away what a deleted profile's engine wrote after the deletion.
     fn end_engines(&mut self) {
+        let _phase = diagnostics::enter("engine-drop");
         self.start_engine = None;
         for profile in self.deleted.drain(..) {
             if let Err(e) = profiles::delete(&profile) {
@@ -533,6 +571,7 @@ impl<E: Engine> Shell<E> {
 
 impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        let _turn = diagnostics::turn("resumed");
         let Some(first) = self.first.take() else {
             return;
         };
@@ -556,6 +595,8 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
             event_loop.exit();
             return;
         }
+        // Again, over whatever hook the engine put there at its start.
+        diagnostics::install_panic_hook();
         crate::process::bind_children_to_this_process();
         icon::set_dock_icon(self.brand);
         if let Some(delay) = self.startup.exit_after {
@@ -625,6 +666,7 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
         window_id: winit::window::WindowId,
         event: WindowEvent,
     ) {
+        let _turn = diagnostics::turn("window-event");
         if self.exiting {
             return;
         }
@@ -638,6 +680,7 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
+        let _turn = diagnostics::turn("user-event");
         if self.exiting {
             return;
         }
@@ -711,6 +754,7 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
     /// repaint, a file to write) or the next event, whichever comes
     /// first.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let _turn = diagnostics::turn("about-to-wait");
         if self.exiting {
             return;
         }
@@ -730,6 +774,16 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
         if self.exiting {
             return;
         }
+        // A recent snapshot for whoever writes a report from another
+        // thread (a panic, a hang): at most one a second, and only
+        // here, after a turn ran.
+        if self
+            .published
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
+        {
+            self.published = Some(Instant::now());
+            diagnostics::publish(self.snapshot());
+        }
         event_loop.set_control_flow(match next {
             Some(at) => ControlFlow::WaitUntil(at),
             None => ControlFlow::Wait,
@@ -741,15 +795,22 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
     /// shell. Tear down in dependency order: each profile's windows
     /// before its engine, every engine before what they share.
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        let _turn = diagnostics::turn("exiting");
         if !self.profiles.is_empty() {
             // Still open: the system ended the application around them.
             self.remember_open(&self.open_names(None));
         }
         self.exiting = true;
-        let closing: Vec<ProfileApp<E>> = self.profiles.drain(..).collect();
-        for mut app in closing {
-            self.deleted.extend(app.shutdown());
+        {
+            let _phase = diagnostics::enter("engine-drop");
+            let closing: Vec<ProfileApp<E>> = self.profiles.drain(..).collect();
+            for mut app in closing {
+                self.deleted.extend(app.shutdown());
+            }
         }
         self.end_engines();
+        // After every engine is gone: a run that dies in its teardown
+        // is not a clean exit.
+        diagnostics::clean_exit();
     }
 }

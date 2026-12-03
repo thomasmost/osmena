@@ -64,7 +64,6 @@ pub(crate) fn hook_over(
 /// and again once the first engine has started: an engine may install a
 /// hook of its own at start, over ours (which it must chain to, and one
 /// engine's does) or in place of it.
-#[allow(dead_code)]
 pub(crate) fn install_panic_hook() {
     let beneath = std::panic::take_hook();
     std::panic::set_hook(hook_over(beneath, || super::recorder().cloned()));

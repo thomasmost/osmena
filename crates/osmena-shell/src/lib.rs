@@ -182,6 +182,35 @@ pub fn run<E: Engine>(launch: Launch<E>) -> ExitCode {
             Err(e) => log::warn!("cannot tell whether {} is already running: {e}", brand.name),
         }
     }
+    // From here on this process is the browser: what it does is
+    // recorded, and a panic leaves a report.
+    diagnostics::start(
+        default.diagnostics_dir(),
+        diagnostics::RunHeader {
+            brand: brand.name.to_string(),
+            build: brand
+                .build
+                .map_or_else(|| "local".to_string(), |build| build.to_string()),
+            engine: format!("{} {}", engine.name, engine.version),
+            system: diagnostics::system_name(),
+            pid: std::process::id(),
+            start_unix: osmena_core::history::unix_now(),
+        },
+    );
+    // After the new run's file exists, so that it is among the five
+    // kept. Phase 3 puts its look at the runs that died between `start`
+    // and this line: keep the two calls adjacent and in this order.
+    diagnostics::prune();
+    diagnostics::record_targets(
+        diagnostics::crate_of(std::any::type_name::<E>())
+            .into_iter()
+            .chain([brand.binary.replace('-', "_")])
+            .collect(),
+    );
+    diagnostics::install_panic_hook();
+    // Every return below is an exit on purpose: the fatal ones too.
+    let _end = diagnostics::EndMark;
+    diagnostics::journal("shell", format!("{} {} started", brand.name, brand.version));
     // The profile named, else (in one process) the ones open at the last
     // quit, else the default one.
     let mut names = match &args.profile {
