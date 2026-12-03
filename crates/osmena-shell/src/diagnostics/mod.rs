@@ -23,6 +23,8 @@ pub(crate) mod lines;
 mod logger;
 mod retention;
 mod run_log;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod watchdog;
 
 /// Installs the browser's logger behind the run log's tee (see `logger`).
 pub use logger::install_logger;
