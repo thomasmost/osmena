@@ -427,10 +427,19 @@ pub fn run_log_name(start_unix: u64, pid: u32) -> String {
 
 /// A page's address as it may be recorded: without query, fragment and
 /// credentials. An address that is its own content (`data:`,
-/// `javascript:`) keeps only its scheme.
+/// `javascript:`) keeps only its scheme. An address wrapped in another
+/// (`view-source:https://…`, `blob:https://…`) keeps its wrapper's scheme
+/// and the wrapped address cleaned by this same function, so the wrapped
+/// address's credentials, query and fragment go too. A path that is no
+/// URL (`mailto:`) is kept as it was, minus query and fragment.
 pub fn page_address(url: &Url) -> String {
     if matches!(url.scheme(), "data" | "javascript") {
         return format!("{}:", url.scheme());
+    }
+    if url.cannot_be_a_base()
+        && let Ok(inner) = Url::parse(url.path())
+    {
+        return format!("{}:{}", url.scheme(), page_address(&inner));
     }
     let mut bare = url.clone();
     bare.set_query(None);
@@ -645,6 +654,16 @@ pub fn side_name(side: PointerSide) -> &'static str {
     }
 }
 
+/// The side of a pointer capture as a finding or the snapshot names it.
+/// The chrome and the page are sides; the panel is named as itself.
+fn capture_side(side: PointerSide) -> &'static str {
+    match side {
+        PointerSide::Chrome => "chrome side",
+        PointerSide::Page => "page side",
+        PointerSide::Panel => "side panel",
+    }
+}
+
 /// A hold of the chrome's on the pointer as a reader sees it named.
 pub fn hold_name(hold: &PointerHold) -> String {
     match hold {
@@ -673,7 +692,7 @@ const TYPING_RECENT: Duration = Duration::from_secs(10);
 const POINTER_QUIET: Duration = Duration::from_secs(30);
 /// A window must have had this many key events before its keys count.
 const KEYS_ENOUGH: u64 = 5;
-/// A window at or under this opacity is see-through.
+/// A window under this opacity is see-through.
 const SEE_THROUGH: f64 = 0.05;
 
 /// What looks wrong in a snapshot, worst first. Within one severity the
@@ -737,9 +756,9 @@ fn stuck_buttons(
             up.join(", ")
         ),
         detail: format!(
-            "Held for {} by the {} side{}. Every pointer event goes there until the button is released; the system says it already was.",
+            "Held for {} by the {}{}. Every pointer event goes there until the button is released; the system says it already was.",
             span(capture.held_for),
-            side_name(capture.side),
+            capture_side(capture.side),
             view_part(capture.view)
         ),
         owner: OWNER_CAPTURE,
@@ -1146,11 +1165,7 @@ fn capture_text(capture: Option<&CaptureFacts>) -> String {
     let Some(capture) = capture else {
         return "none".to_string();
     };
-    let side = match capture.side {
-        PointerSide::Panel => side_name(capture.side).to_string(),
-        _ => format!("{} side", side_name(capture.side)),
-    };
-    let mut parts = vec![side];
+    let mut parts = vec![capture_side(capture.side).to_string()];
     if let Some(view) = capture.view {
         parts.push(format!("tab {}", view.0));
     }
@@ -1491,7 +1506,7 @@ These files are written by the browser about itself. Nothing here is sent anywhe
 
 ## Where to start
 
-Read the newest `*.md` file: names sort by time, in UTC. Its **Findings** section names the state that looks wrong and the source file that owns it, and **What happened** says why the report was written. If the browser died and there is no report, look for `run-*-post-mortem.md`. If there is no report at all, read the tail of the newest `run-*.log`.
+Read the newest report, the file named `<YYYYMMDD-HHMMSS>-<kind>.md` with the latest time: names sort by time, in UTC. `README.md` and `run-*-post-mortem.md` are not reports and are not what is meant here. The report's **Findings** section names the state that looks wrong and the source file that owns it, and **What happened** says why the report was written. If the browser died and there is no report, look for `run-*-post-mortem.md`. If there is no report at all, read the tail of the newest `run-*.log`.
 
 ## The files
 
@@ -1571,6 +1586,18 @@ mod tests {
             page_address(&url("view-source:https://a.example/p?q=1")),
             "view-source:https://a.example/p"
         );
+        assert_eq!(
+            page_address(&url("view-source:https://user:secret@a.example/p?q=1")),
+            "view-source:https://a.example/p"
+        );
+    }
+
+    #[test]
+    fn a_blob_address_is_cleaned_like_the_address_it_wraps() {
+        let cleaned = page_address(&url("blob:https://user:secret@a.example/0f3c?x#y"));
+        assert_eq!(cleaned, "blob:https://a.example/0f3c");
+        assert!(!cleaned.contains("secret"), "{cleaned}");
+        assert!(!cleaned.contains('?'), "{cleaned}");
     }
 
     #[test]
@@ -2021,6 +2048,21 @@ mod tests {
             found.detail
         );
         assert_eq!(found.owner, "crates/osmena-chrome/src/routing.rs");
+    }
+
+    #[test]
+    fn a_side_panel_capture_holding_a_released_button_names_the_panel() {
+        let mut w = window();
+        w.views = vec![(TabId(1), Vec::new()), (TabId(50), Vec::new())];
+        w.input.capture = Some(capture(PointerSide::Panel, Some(50), &["Left", "Right"]));
+        w.input.system_buttons = Some(vec!["Right".into()]);
+        let found = single(findings(&snapshot(w)));
+        assert!(
+            found.detail.contains("by the side panel, tab 50"),
+            "{}",
+            found.detail
+        );
+        assert!(!found.detail.contains("panel side"), "{}", found.detail);
     }
 
     #[test]
@@ -2550,7 +2592,11 @@ mod tests {
         assert!(at("### Pointer test") < at("## Journal"));
         let mut without = report(&wedge, None);
         without.pointer_test = Some(&pointer);
-        assert!(render(&without).contains("### Pointer test"));
+        let text = render(&without);
+        assert!(text.contains("### Pointer test"), "{text}");
+        let at = |heading: &str| text.find(heading).expect(heading);
+        assert!(at("## Snapshot") < at("### Pointer test"), "{text}");
+        assert!(at("### Pointer test") < at("## Journal"), "{text}");
     }
 
     #[test]
@@ -2564,12 +2610,14 @@ mod tests {
         r.stacks = &stacks[..];
         let text = render(&r);
         assert!(text.contains("### Main thread, sample at 2 s"), "{text}");
-        let stack_text = "one\n```\ntwo\n";
-        let end = text.find(stack_text).expect("the stack is printed whole") + stack_text.len();
+        let block = "````text\none\n```\ntwo\n````\n";
+        let start = text
+            .find(block)
+            .expect("the stack is fenced whole, in four backticks");
         let heading = text
             .find("## The system's reports")
             .expect("the heading follows");
-        assert!(heading > end, "{text}");
+        assert!(heading > start + block.len(), "{text}");
     }
 
     #[test]
@@ -2694,6 +2742,10 @@ mod tests {
 
     #[test]
     fn the_readme_says_what_the_files_are_and_where_to_start() {
+        assert!(
+            !README_TEXT.contains("newest `*.md`"),
+            "the README still sends the reader to the newest *.md"
+        );
         for needle in [
             "## Where to start",
             "## The files",
