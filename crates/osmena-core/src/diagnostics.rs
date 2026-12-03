@@ -477,11 +477,14 @@ pub fn page_address(url: &Url) -> String {
 }
 
 /// The log target of text a page wrote, such as a tab's title. It is for
-/// stderr only: the recorder takes nothing logged under it at info or
-/// debug, so page text is never recorded at those levels, and page text is
-/// never logged at warn or error. The recorder's rule is tested in
-/// `osmena-shell/src/diagnostics/logger.rs`. An engine uses the same
-/// string, so one `RUST_LOG` filter shows the browser's page text too.
+/// stderr only. The recorder refuses this target and its sub-targets
+/// (`web_page_text::…`) at info and debug, whatever target prefixes it
+/// records, so page text is not recorded at those levels. The recorder
+/// takes warn and error records from any target, so page text is never
+/// logged at warn or error. The rule is `records` in
+/// `osmena-shell/src/diagnostics/logger.rs`, which is tested there. An
+/// engine uses the same string, so one `RUST_LOG` filter shows the
+/// browser's page text too.
 pub const PAGE_TEXT_TARGET: &str = "web_page_text";
 
 /// A tab's title as the diagnostics write it: its length in characters and

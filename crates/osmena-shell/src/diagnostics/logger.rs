@@ -5,6 +5,7 @@
 use std::sync::{PoisonError, RwLock};
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
+use osmena_core::diagnostics::PAGE_TEXT_TARGET;
 
 /// The target prefixes recorded at debug level. `run` adds the engine's
 /// and the binary's crates (`record_targets`).
@@ -13,7 +14,13 @@ static TARGETS: RwLock<Vec<String>> = RwLock::new(Vec::new());
 /// The crates whose records are recorded at debug level, as target
 /// prefixes; the shell's own are always among them.
 pub(crate) fn record_targets(prefixes: Vec<String>) {
-    *TARGETS.write().unwrap_or_else(PoisonError::into_inner) = prefixes;
+    *TARGETS.write().unwrap_or_else(PoisonError::into_inner) = targets_to_record(prefixes);
+}
+
+/// The prefixes as they are stored. An empty one is dropped: it is a prefix
+/// of every target, so it would record every crate's debug lines.
+fn targets_to_record(prefixes: Vec<String>) -> Vec<String> {
+    prefixes.into_iter().filter(|p| !p.is_empty()).collect()
 }
 
 /// The crate a type is defined in, as a log target starts: the first
@@ -23,12 +30,31 @@ pub(crate) fn crate_of(type_name: &str) -> Option<String> {
     (!first.is_empty() && first != type_name).then(|| first.to_string())
 }
 
-/// Whether a record of `target` at `level` is recorded.
+/// Whether a record of `target` at `level` is recorded. Warn and error
+/// records are taken from any target, page text included. Below warn, a
+/// record is taken when its target starts with `osmena_` or with a non-empty
+/// prefix, except page text: `PAGE_TEXT_TARGET` and its sub-targets
+/// (`PAGE_TEXT_TARGET::…`) are refused at info and debug whatever the
+/// prefixes are. Trace is never taken.
 pub(crate) fn records(target: &str, level: Level, prefixes: &[String]) -> bool {
-    level <= Level::Warn
-        || (level <= Level::Debug
-            && (target.starts_with("osmena_")
-                || prefixes.iter().any(|p| target.starts_with(p.as_str()))))
+    if level <= Level::Warn {
+        return true;
+    }
+    if level > Level::Debug || is_page_text(target) {
+        return false;
+    }
+    target.starts_with("osmena_")
+        || prefixes
+            .iter()
+            .any(|p| !p.is_empty() && target.starts_with(p.as_str()))
+}
+
+/// Whether `target` is the page-text target or one of its sub-targets. A
+/// target that only begins with its name (`web_page_text_other`) is not.
+fn is_page_text(target: &str) -> bool {
+    target
+        .strip_prefix(PAGE_TEXT_TARGET)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
 }
 
 /// `text` with every address in it reduced to the page it names: its user
@@ -424,14 +450,71 @@ mod tests {
             !PAGE_TEXT_TARGET.starts_with("osmena_"),
             "{PAGE_TEXT_TARGET} is an osmena target"
         );
-        // A prefix that the page-text target starts with would take it, so
-        // a crate's prefix must not be one (the constant's doc says so).
+        // These sample prefixes are not a prefix of the page-text target;
+        // `records` refuses page text whatever the prefixes are, as the
+        // tests below show.
         for prefix in &prefixes {
             assert!(
                 !PAGE_TEXT_TARGET.starts_with(prefix.as_str()),
                 "{prefix} would take the page text"
             );
         }
+    }
+
+    #[test]
+    fn page_text_is_refused_below_warn_whatever_the_prefixes_are() {
+        use osmena_core::diagnostics::PAGE_TEXT_TARGET;
+        let sub_target = format!("{PAGE_TEXT_TARGET}::sub");
+        for prefixes in [
+            vec!["web"],
+            vec!["web_page_text"],
+            vec!["web_page"],
+            vec![""],
+            vec!["some_engine", "some_browser"],
+        ] {
+            let prefixes: Vec<String> = prefixes.into_iter().map(String::from).collect();
+            for target in [PAGE_TEXT_TARGET, sub_target.as_str()] {
+                for level in [Level::Info, Level::Debug] {
+                    assert!(
+                        !records(target, level, &prefixes),
+                        "{level} {target} recorded under {prefixes:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn page_text_is_taken_at_warn_and_error_whatever_the_prefixes_are() {
+        use osmena_core::diagnostics::PAGE_TEXT_TARGET;
+        for prefixes in [vec!["web"], vec![""], vec!["some_engine"]] {
+            let prefixes: Vec<String> = prefixes.into_iter().map(String::from).collect();
+            for level in [Level::Warn, Level::Error] {
+                assert!(
+                    records(PAGE_TEXT_TARGET, level, &prefixes),
+                    "{level} page text refused under {prefixes:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_target_that_only_begins_with_a_prefix_is_recorded_at_debug() {
+        assert!(records("web_other", Level::Debug, &["web".into()]));
+    }
+
+    #[test]
+    fn an_empty_prefix_records_no_crate_at_debug() {
+        assert!(!records("some_crate", Level::Debug, &["".into()]));
+        assert!(!records("some_crate::inner", Level::Debug, &["".into()]));
+    }
+
+    #[test]
+    fn an_empty_prefix_is_dropped_from_the_targets_stored_for_debug() {
+        assert_eq!(
+            targets_to_record(vec!["".into(), "engine_crate".into(), "".into()]),
+            vec!["engine_crate".to_string()]
+        );
     }
 
     #[test]
