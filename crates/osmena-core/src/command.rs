@@ -471,6 +471,19 @@ pub enum Command {
         extension: String,
         name: String,
     },
+    /// Open the Diagnostics panel over `window`, or close it when it is
+    /// open (the reserved chord, the View menu, the window menu).
+    ShowDiagnostics(WindowId),
+    /// Write a report of `window`'s state now, of kind `requested`, and
+    /// put its path on the clipboard (the panel's "Save report").
+    SaveDiagnosticReport(WindowId),
+    /// Put the text of such a report on the clipboard, writing no file.
+    CopyDiagnosticReport(WindowId),
+    /// Show the diagnostics folder in the system's file manager, or one
+    /// report in it.
+    RevealDiagnostics(Option<PathBuf>),
+    /// Let go of everything `window` holds of the pointer and the keys.
+    ResetInput(WindowId),
     Quit,
 }
 
@@ -832,6 +845,20 @@ pub enum EngineAction {
     InstallExtension(ExtensionSource),
     /// Put `text` on the clipboard.
     CopyText(String),
+    /// Toggle the Diagnostics panel of `window`.
+    ShowDiagnostics(WindowId),
+    /// Write a `requested` report for `window`; its path goes to the
+    /// clipboard and the panel.
+    SaveDiagnosticReport(WindowId),
+    /// Compose the same report for `window` and put its text on the
+    /// clipboard.
+    CopyDiagnosticReport(WindowId),
+    /// Open the diagnostics folder (`None`) or show one report in the
+    /// file manager.
+    RevealDiagnostics(Option<PathBuf>),
+    /// Release the keys and buttons `window` holds, end a drag of tabs and
+    /// close its overlays.
+    ResetInput(WindowId),
     /// Act on `tab`'s page (see `PageCommand`).
     Page {
         tab: TabId,
@@ -1763,6 +1790,25 @@ pub fn dispatch(browser: &mut Browser, cmd: &Command) -> Vec<EngineAction> {
         Command::NewBackgroundTab { opener, url } => new_background_tab(browser, *opener, url),
         Command::OpenInNewWindow(url) => open_window(browser, url.clone()),
         Command::CopyText(text) => vec![EngineAction::CopyText(text.clone())],
+        Command::ShowDiagnostics(window) => {
+            window_only(browser, *window, EngineAction::ShowDiagnostics(*window))
+        }
+        Command::SaveDiagnosticReport(window) => window_only(
+            browser,
+            *window,
+            EngineAction::SaveDiagnosticReport(*window),
+        ),
+        Command::CopyDiagnosticReport(window) => window_only(
+            browser,
+            *window,
+            EngineAction::CopyDiagnosticReport(*window),
+        ),
+        Command::RevealDiagnostics(report) => {
+            vec![EngineAction::RevealDiagnostics(report.clone())]
+        }
+        Command::ResetInput(window) => {
+            window_only(browser, *window, EngineAction::ResetInput(*window))
+        }
         // A side panel's view takes a page command as a tab does: the
         // menu bar's editing commands go to whichever has the keyboard.
         Command::Page { tab, command } => {
@@ -2294,6 +2340,16 @@ fn remember_closed(browser: &mut Browser, tabs: &[TabId]) {
         .collect();
     for url in urls {
         browser.remember_closed(url);
+    }
+}
+
+/// `action` when `window` is one of the browser's, else nothing: for a
+/// command the model has nothing to do for but hand to the shell.
+fn window_only(browser: &Browser, window: WindowId, action: EngineAction) -> Vec<EngineAction> {
+    if browser.window(window).is_some() {
+        vec![action]
+    } else {
+        Vec::new()
     }
 }
 
@@ -9018,5 +9074,52 @@ title = "B"
         assert!(run(&mut b, window, "off", "toggle").is_empty());
         assert!(run(&mut b, window, "missing", "toggle").is_empty());
         assert!(run(&mut b, WindowId(99), "a", "toggle").is_empty());
+    }
+
+    #[test]
+    fn the_diagnostics_commands_are_the_shells_to_carry_out() {
+        let (mut b, window, _tab) = one_window();
+        let before = b.windows.clone();
+        assert_eq!(
+            dispatch(&mut b, &Command::ShowDiagnostics(window)),
+            vec![EngineAction::ShowDiagnostics(window)]
+        );
+        assert_eq!(
+            dispatch(&mut b, &Command::SaveDiagnosticReport(window)),
+            vec![EngineAction::SaveDiagnosticReport(window)]
+        );
+        assert_eq!(
+            dispatch(&mut b, &Command::CopyDiagnosticReport(window)),
+            vec![EngineAction::CopyDiagnosticReport(window)]
+        );
+        assert_eq!(
+            dispatch(&mut b, &Command::ResetInput(window)),
+            vec![EngineAction::ResetInput(window)]
+        );
+        assert_eq!(b.windows, before);
+    }
+
+    #[test]
+    fn a_diagnostics_command_for_no_window_does_nothing() {
+        let (mut b, _window, _tab) = one_window();
+        let gone = WindowId(99);
+        assert!(dispatch(&mut b, &Command::ShowDiagnostics(gone)).is_empty());
+        assert!(dispatch(&mut b, &Command::SaveDiagnosticReport(gone)).is_empty());
+        assert!(dispatch(&mut b, &Command::CopyDiagnosticReport(gone)).is_empty());
+        assert!(dispatch(&mut b, &Command::ResetInput(gone)).is_empty());
+    }
+
+    #[test]
+    fn revealing_diagnostics_needs_no_window() {
+        let mut b = browser();
+        assert_eq!(
+            dispatch(&mut b, &Command::RevealDiagnostics(None)),
+            vec![EngineAction::RevealDiagnostics(None)]
+        );
+        let path = PathBuf::from("/d/20261202-153127-requested.md");
+        assert_eq!(
+            dispatch(&mut b, &Command::RevealDiagnostics(Some(path.clone()))),
+            vec![EngineAction::RevealDiagnostics(Some(path))]
+        );
     }
 }

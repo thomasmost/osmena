@@ -1356,6 +1356,12 @@ mod tests {
             None
         );
         assert_eq!(page_first(find, true, false, None, None), None);
+        // Diagnostics must open over a page that takes every key, or
+        // never answers.
+        assert_eq!(
+            page_first(CommandKind::Diagnostics, true, false, Some(TAB_A), None),
+            None
+        );
         // A reserved command is never the page's to take.
         for kind in CommandKind::ALL {
             assert_eq!(

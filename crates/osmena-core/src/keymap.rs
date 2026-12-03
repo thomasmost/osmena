@@ -147,13 +147,15 @@ pub enum CommandKind {
     CloseWindow,
     ToggleFullscreen,
     OpenSettings,
+    /// Open or close the Diagnostics panel over the window.
+    Diagnostics,
     Quit,
 }
 
 impl CommandKind {
     /// Every kind, in the order the settings window lists them. Used to
     /// check that the defaults bind each one and to write the keymap file.
-    pub const ALL: [CommandKind; 34] = [
+    pub const ALL: [CommandKind; 35] = [
         CommandKind::NewTab,
         CommandKind::CloseTab,
         CommandKind::ReopenClosedTab,
@@ -187,6 +189,7 @@ impl CommandKind {
         CommandKind::CloseWindow,
         CommandKind::ToggleFullscreen,
         CommandKind::OpenSettings,
+        CommandKind::Diagnostics,
         CommandKind::Quit,
     ];
 
@@ -219,6 +222,7 @@ impl CommandKind {
             CommandKind::CloseWindow => "close-window".to_string(),
             CommandKind::ToggleFullscreen => "toggle-fullscreen".to_string(),
             CommandKind::OpenSettings => "open-settings".to_string(),
+            CommandKind::Diagnostics => "diagnostics".to_string(),
             CommandKind::Quit => "quit".to_string(),
         }
     }
@@ -257,6 +261,7 @@ impl CommandKind {
             CommandKind::CloseWindow => "Close window".to_string(),
             CommandKind::ToggleFullscreen => "Full screen".to_string(),
             CommandKind::OpenSettings => "Settings".to_string(),
+            CommandKind::Diagnostics => "Diagnostics".to_string(),
             CommandKind::Quit => "Quit".to_string(),
         }
     }
@@ -267,8 +272,14 @@ impl CommandKind {
     /// application's own shortcut (a document editor's find, on the
     /// chord of Find in page) replaces the browser's while its page has
     /// the keyboard. These are the ones no page may take, the list
-    /// Chromium reserves: opening, closing and switching tabs and
-    /// windows, and quitting, without which a page could hold its user.
+    /// the browser reserves, and Diagnostics: opening, closing and switching
+    /// tabs and windows, and quitting, without which a page could hold
+    /// its user.
+    ///
+    /// Diagnostics is reserved for the other reason a command can be:
+    /// it must work when a page does not. Its key is never sent to a
+    /// page that might swallow it or never answer.
+    ///
     /// It is the command that is reserved, whichever chords are bound
     /// to it.
     pub fn reserved(self) -> bool {
@@ -281,6 +292,7 @@ impl CommandKind {
                 | CommandKind::PreviousTab
                 | CommandKind::NewWindow
                 | CommandKind::CloseWindow
+                | CommandKind::Diagnostics
                 | CommandKind::Quit
         )
     }
@@ -316,6 +328,7 @@ impl CommandKind {
             CommandKind::CloseWindow => Command::CloseWindow(window),
             CommandKind::ToggleFullscreen => Command::ToggleFullscreen(window),
             CommandKind::OpenSettings => Command::OpenSettings,
+            CommandKind::Diagnostics => Command::ShowDiagnostics(window),
             CommandKind::Quit => Command::Quit,
         }
     }
@@ -447,6 +460,11 @@ impl Keymap {
                     Code::KeyF,
                     CommandKind::ToggleFullscreen,
                 );
+                bind(
+                    Modifiers::SHIFT | Modifiers::ALT | Modifiers::META,
+                    Code::KeyD,
+                    CommandKind::Diagnostics,
+                );
             }
             Platform::Windows => {
                 bind(primary, Code::KeyJ, CommandKind::Downloads);
@@ -461,6 +479,11 @@ impl Keymap {
                 bind(Modifiers::empty(), Code::F3, CommandKind::FindNext);
                 bind(Modifiers::SHIFT, Code::F3, CommandKind::FindPrevious);
                 bind(Modifiers::empty(), Code::F11, CommandKind::ToggleFullscreen);
+                bind(
+                    Modifiers::CONTROL | Modifiers::SHIFT | Modifiers::ALT,
+                    Code::KeyD,
+                    CommandKind::Diagnostics,
+                );
             }
         }
         keymap
@@ -812,9 +835,10 @@ mod tests {
     }
 
     /// The page never gets the keys that open, close and switch tabs and
-    /// windows or quit; it gets every other command's first.
+    /// windows or quit, nor the one that opens Diagnostics, which must work
+    /// when a page does not; it gets every other command's first.
     #[test]
-    fn only_the_tab_window_and_quit_commands_are_kept_from_the_page() {
+    fn only_the_tab_window_quit_and_diagnostics_commands_are_kept_from_the_page() {
         let reserved: Vec<CommandKind> = CommandKind::ALL
             .into_iter()
             .filter(|kind| kind.reserved())
@@ -829,9 +853,64 @@ mod tests {
                 CommandKind::PreviousTab,
                 CommandKind::NewWindow,
                 CommandKind::CloseWindow,
+                CommandKind::Diagnostics,
                 CommandKind::Quit,
             ]
         );
+    }
+
+    #[test]
+    fn diagnostics_has_its_chord_on_each_platform() {
+        let mac = Keymap::defaults(Platform::MacOs);
+        assert_eq!(
+            mac.chords_for(CommandKind::Diagnostics),
+            vec![KeyChord::new(
+                Modifiers::SHIFT | Modifiers::ALT | Modifiers::META,
+                Code::KeyD
+            )]
+        );
+        assert_eq!(
+            mac.resolve(KeyChord::new(
+                Modifiers::SHIFT | Modifiers::ALT | Modifiers::META,
+                Code::KeyD
+            )),
+            Some(CommandKind::Diagnostics)
+        );
+        assert_eq!(
+            mac.resolve(KeyChord::new(Platform::MacOs.primary(), Code::KeyD)),
+            Some(CommandKind::BookmarkPage)
+        );
+
+        let windows = Keymap::defaults(Platform::Windows);
+        assert_eq!(
+            windows.chords_for(CommandKind::Diagnostics),
+            vec![KeyChord::new(
+                Modifiers::CONTROL | Modifiers::SHIFT | Modifiers::ALT,
+                Code::KeyD
+            )]
+        );
+        assert_eq!(
+            windows.resolve(KeyChord::new(
+                Modifiers::CONTROL | Modifiers::SHIFT | Modifiers::ALT,
+                Code::KeyD
+            )),
+            Some(CommandKind::Diagnostics)
+        );
+        assert_eq!(
+            windows.resolve(KeyChord::new(Platform::Windows.primary(), Code::KeyD)),
+            Some(CommandKind::BookmarkPage)
+        );
+    }
+
+    #[test]
+    fn the_diagnostics_chord_can_be_changed() {
+        let mut k = Keymap::defaults(Platform::Windows);
+        k.set_chords(
+            CommandKind::Diagnostics,
+            &[KeyChord::new(Modifiers::CONTROL, Code::F12)],
+        );
+        assert_eq!(Keymap::parse(&k.to_toml(), Platform::Windows).unwrap(), k);
+        assert!(k.to_toml().contains("diagnostics = [\"Ctrl+F12\"]\n"));
     }
 
     #[test]
@@ -926,6 +1005,10 @@ mod tests {
         );
         assert_eq!(CommandKind::NextTab.into_command(w, t), Command::NextTab(w));
         assert_eq!(CommandKind::Quit.into_command(w, t), Command::Quit);
+        assert_eq!(
+            CommandKind::Diagnostics.into_command(w, t),
+            Command::ShowDiagnostics(w)
+        );
         assert_eq!(
             CommandKind::TabAt(3).into_command(w, t),
             Command::ActivateTabAt {

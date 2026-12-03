@@ -1690,6 +1690,21 @@ impl<E: Engine> ProfileApp<E> {
             EngineAction::UninstallExtension(extension) => engine.uninstall_extension(&extension),
             EngineAction::InstallExtension(source) => engine.install_extension(source),
             EngineAction::CopyText(text) => clipboard::set_text(&text),
+            EngineAction::RevealDiagnostics(report) => {
+                let shown = match (&report, diagnostics::dir()) {
+                    (Some(path), _) => reveal_path(path).map_err(|e| (path.clone(), e)),
+                    (None, Some(dir)) => open_path(&dir).map_err(|e| (dir.clone(), e)),
+                    (None, None) => Ok(()),
+                };
+                if let Err((path, e)) = shown {
+                    self.report_error(format!("cannot show {}: {e}", path.display()), event_loop);
+                }
+            }
+            // The window's part of these is Task 9 of the plan's Phase 4.
+            EngineAction::ShowDiagnostics(_)
+            | EngineAction::SaveDiagnosticReport(_)
+            | EngineAction::CopyDiagnosticReport(_)
+            | EngineAction::ResetInput(_) => {}
             EngineAction::Page { tab, command } => {
                 if let Some(w) = self.window_for_tab(tab) {
                     w.host().page_command(tab, command);
