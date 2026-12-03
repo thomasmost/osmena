@@ -985,12 +985,32 @@ impl<E: Engine> Settles for Shell<E> {
         }
     }
 
-    fn stays_closed(&mut self, fault: &Fault) {
+    fn stays_closed(&mut self, fault: &Fault, event_loop: &ActiveEventLoop) {
         log::error!(
             "profile {:?} faulted again within a minute of being reopened: it stays closed",
             fault.name
         );
         crate::diagnostics::journal("shell", format!("profile {:?} stays closed", fault.name));
+        self.tell_not_reopened(&fault.name, event_loop);
+    }
+
+    fn ended_closing(&mut self, fault: &Fault) {
+        log::error!(
+            "profile {:?} faulted while it was closing: it is not reopened",
+            fault.name
+        );
+        crate::diagnostics::journal(
+            "shell",
+            format!(
+                "profile {:?} closed after a fault while it was closing",
+                fault.name
+            ),
+        );
+        // A fault is a fault: the process ends with a failure, whether
+        // the profile's fault came during a Quit or after its last window
+        // closed. `failed` is only ever set, so `reap`'s ordinary exit
+        // does not clear it.
+        self.failed = true;
     }
 
     fn open(&mut self, fault: &Fault, again: bool, event_loop: &ActiveEventLoop) -> Opening {
@@ -1006,7 +1026,8 @@ impl<E: Engine> Settles for Shell<E> {
                 }
                 Opening::Opened
             }
-            // Its opening panicked: the fault is pending, and settled next.
+            // Its opening panicked: the fault is pending, and settled next
+            // (a fault that stays closed is told so by `stays_closed`).
             Ok(Err(_)) if self.faults.pending_for(&name) => Opening::Refused,
             Ok(Err(e)) if again => {
                 log::warn!("cannot reopen profile {name:?} yet ({e}); trying once more");
@@ -1014,14 +1035,32 @@ impl<E: Engine> Settles for Shell<E> {
             }
             Ok(Err(e)) => {
                 log::error!("cannot reopen profile {name:?}: {e}");
+                self.tell_not_reopened(&name, event_loop);
                 Opening::Refused
             }
             Err(caught) => {
                 log::error!("reopening profile {name:?} panicked: {}", caught.message);
+                self.tell_not_reopened(&name, event_loop);
                 Opening::Failed
             }
         }
     }
+}
+
+impl<E: Engine> Shell<E> {
+    /// A profile that stays closed after a fault is said so, through the
+    /// front profile (the status area), and journaled.
+    fn tell_not_reopened(&mut self, name: &str, event_loop: &ActiveEventLoop) {
+        let message = reopen_refused_text(name);
+        crate::diagnostics::journal("shell", message.clone());
+        self.report(None, message, event_loop);
+    }
+}
+
+/// What the user is told when a profile could not be reopened after a
+/// fault: one sentence, naming the profile.
+fn reopen_refused_text(name: &str) -> String {
+    format!("Profile {name:?} could not be reopened after a fault.")
 }
 
 /// What the restart notice of a reopened profile says: the report of the
@@ -1063,6 +1102,14 @@ mod tests {
         assert_eq!(
             restart_notice(&PanicNote::Nothing),
             "This profile was restarted after a fault. No report could be saved."
+        );
+    }
+
+    #[test]
+    fn a_profile_that_stays_closed_is_told_by_name_in_one_sentence() {
+        assert_eq!(
+            reopen_refused_text("work"),
+            "Profile \"work\" could not be reopened after a fault."
         );
     }
 }
