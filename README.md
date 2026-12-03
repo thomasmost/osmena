@@ -810,15 +810,18 @@ answer from the page takes the bar away.
   white space, quote, apostrophe, `<` or `>`, so an address that holds one
   of those unencoded keeps whatever follows it. A `data:` or `javascript:`
   address in a log line is cut to its scheme, and the rest of its line goes.
-- Titles are recorded. A tab's title is the text its page wrote, and the
-  snapshot, the run log and every report carry it, in quotes, as written.
-  The one exception is a title that is its page's address (a page with no
-  `<title>` gets its own address as its title): it is recorded as
-  `(untitled)`. A title that looks like an address (it has `://`, begins
-  with `data:` or another scheme, or is one word holding a host and a path)
-  is recorded as `(an address)`. A title is one line and at most 200
-  characters (`recorded_title`). A title that paraphrases an address, or
-  that embeds one in prose, is recorded as written.
+- No title text is recorded. A tab's title is the page's own text, so the
+  snapshot, the run log and every report carry only its length in
+  characters: a tab reads `tab <id> <address> (title: <n> characters)`, or
+  `(no title)` when it is empty. A window of this process that is not a
+  browser window is listed with its class and its title's length alone. A
+  browser's own windows keep their titles, which are the brand and the
+  profile's name and not page text. The scripted quit line (`--exit-after`)
+  names each tab by its id, its address and its title's length. The titles
+  themselves are logged on a second line under the `web_page_text` target
+  (`osmena_core::diagnostics::PAGE_TEXT_TARGET`), which is never recorded:
+  it shows on stderr under the default `info` filter, and not under
+  `RUST_LOG=warn`.
 
 ## Updates
 

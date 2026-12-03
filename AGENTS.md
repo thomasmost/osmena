@@ -915,14 +915,20 @@ No engine is needed; the workspace builds in under a minute.
   counters, the watcher's flag). A run log line is one `write` with no
   buffer, so it is in the kernel before the call that recorded it returns.
   Nothing recorded holds typed text or an unmodified key's name (`lines.rs`,
-  `key_text`), a page address appears without its query or fragment
-  (`page_address`), and a tab's title goes through `recorded_title`: its
-  page's own address is `(untitled)`, an address-like title is
-  `(an address)`, and any other title is the text the page wrote, one line
-  and bounded (the title is recorded by the owner's decision; the rule only
-  closes the address hole). A log line goes through `scrub`, whose doc says
-  what it cuts, including a `data:` or `javascript:` address to the end of
-  its line. To add: a journal line is `diagnostics::journal` where the thing
+  `key_text`), and no title text is recorded (the owner's decision,
+  2026-12-03): a tab's title is held and written as its length in characters
+  (`TabFacts::title_length`, `title_length_text`), and a window of the
+  process that is not a browser's as `WindowTitle::Length`; a browser's own
+  window keeps its title, the brand and the profile's name, which are not
+  page text. A page address appears without its query or fragment
+  (`page_address`). A log line goes through `scrub`, whose doc says what it
+  cuts, including a `data:` or `javascript:` address to the end of its line.
+  Text a page wrote that must be logged goes under `PAGE_TEXT_TARGET`
+  (`web_page_text`): the recorder takes nothing under it at info or debug,
+  and page text is never logged at warn or error. The scripted quit line's
+  titles are the one place it is used. A new place that prints a tab names
+  it by its id, its `page_address` and its title's length, never its title.
+  To add: a journal line is `diagnostics::journal` where the thing
   happens; a fact comes from `Engine::diagnose`, `TabHost::diagnose` or
   `Shell::snapshot`; a finding is a rule in `osmena_core::diagnostics::findings`;
   an incident kind is `IncidentKind`. Tests: `osmena-core/src/diagnostics.rs`
@@ -1067,6 +1073,25 @@ no minimum height). A notice names the report's path in full
 (`restart_notice`). The hook's call that leaves the panic's note is tested
 through the installed hook (`diagnostics/panic.rs`).
 
+Titles, by the owner's decision of 2026-12-03: no title text is recorded.
+The rule added earlier in this session that tried to hide the addresses a
+title could carry (never pushed) is removed with its constants and tests,
+since it missed forms and hid ordinary titles. The
+snapshot, the run log, the reports and the panel hold a tab's title as its
+length (`tab <id> <address> (title: <n> characters)`); a window of the process
+that is not a browser's is listed with its title's length. The scripted quit
+line names each tab by id, address and title length; its titles are logged on
+a second line under `PAGE_TEXT_TARGET`, which stderr shows and the recorder
+never takes. The model, the tab strip and the windows show titles as before.
+
+**Verified** (titles, 2026-12-03, the gate on this tree): `cargo fmt --all
+--check` clean; both clippy runs with `-D warnings` clean; `cargo test
+--workspace --features osmena-engine/glutin`: osmena-core 379 passed,
+osmena-chrome 345 passed and 7 ignored, osmena-shell 322 passed and 3 ignored,
+osmena-engine 7, osmena-xtask 6; with `osmena-shell/test-hooks`, osmena-shell
+327 passed and 3 ignored; `cargo test -p osmena-chrome sheet -- --ignored`: 7
+passed. Not run: any browser, the scripted runs.
+
 **Verified**: at `0dca1fa` (the code commits before it are `6765133` for the
 chrome and `c965fab` for the shell; the commits after it change only these
 documents and one doc comment). The gate was run on that tree, and the counts are
@@ -1106,12 +1131,8 @@ engine is not built.
 
 **Left, and known**:
 
-- Titles are recorded: whether they should be is the owner's decision, not
-  settled here. `recorded_title` closes the address hole only: a title that
-  is, or looks like, an address is not recorded as written. It cannot catch
-  a title that paraphrases an address or embeds one in prose (a page titled
-  "Results for example.com/search?q=secret" is recorded as written), nor an
-  address in an engine's own text (a crash reason, an engine error).
+- An engine's own text (a crash reason, an engine error) reaches the journal
+  as the engine wrote it, and nothing checks it for an address.
 - A guest reopened after a fault loses its windows: a guest writes no
   session, so the reopening has none to restore.
 - Notices stack: a notice shown is kept with the next one after it, all

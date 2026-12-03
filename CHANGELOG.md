@@ -6,27 +6,14 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Added
 
-- `osmena_core::diagnostics::recorded_title(title, address)`: a tab's
-  title as the diagnostics may record it. A dependent that writes a
-  title to its own log or report calls it with the tab's address.
-  `UNTITLED_TITLE`, `ADDRESS_TITLE` and `TITLE_LIMIT` name what it
-  returns and its bound.
+- `osmena_core::diagnostics::PAGE_TEXT_TARGET` (`"web_page_text"`): the
+  log target of text a page wrote, such as a tab's title. It is for
+  stderr only. The recorder takes nothing logged under it at info or
+  debug, and page text is never logged at warn or error. An engine uses
+  the same string, so one `RUST_LOG` filter shows both.
 
 ### Fixed
 
-- A tab's title that is its page's address, or looks like one, is no
-  longer recorded as written. An engine reports a page with no `<title>`
-  under its own address, so the snapshot, the run log and every report
-  carried the address with its query, and a `data:` page carried its
-  whole content. Such a title is recorded as `(untitled)` when it is the
-  page's own address in any form, and as `(an address)` when it has
-  `://`, begins with a scheme such as `data:` or `javascript:`, or is one
-  word with a `/` or `?` after a host with a dot or a port. An ordinary
-  title is recorded as it is. A recorded title is one line (control
-  characters become spaces) and at most `TITLE_LIMIT` characters.
-- The scripted-quit line (`--exit-after`) and the warm-up and warming
-  log lines record a tab's title through `recorded_title` and its
-  address through `page_address`, as the snapshot does.
 - `scrub` reduces a `data:` or `javascript:` address to its scheme: the
   token at a word start, followed by a character that is not white
   space, is kept with its colon and the rest of its line is replaced by
@@ -34,6 +21,21 @@ All notable changes to the osmena crates. The crates version together.
   goes with it.
 
 ### Changed
+
+- No title text is recorded. `TabFacts` carries a tab's title's length
+  in characters (`title_length`), not its text: a dependent that builds
+  a `TabFacts` sets the length. The snapshot and the Diagnostics panel
+  show a tab as `tab <id> <address> (title: <n> characters)`, or
+  `(no title)` when the title is empty.
+- `SystemWindow::title` is a `WindowTitle`. A browser's own window keeps
+  its title (the brand and the profile's name); any other window of the
+  process is listed with its class and its title's length only.
+- The scripted-quit line (`--exit-after`) records each tab by its id, its
+  address and its title's length. The titles go on a second line under
+  `PAGE_TEXT_TARGET`: shown on stderr under the default filter, never
+  recorded.
+- The warm-up log line for a restored tab records its title's length, as
+  its address is recorded through `page_address`.
 
 - `PointerCapture::press` takes the time of the press.
   `PointerCapture::reconcile` and `reconcile_capture` take the time of
