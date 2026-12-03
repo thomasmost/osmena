@@ -14,6 +14,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use osmena_core::diagnostics::run_log_name;
 
@@ -48,10 +49,16 @@ impl RunHeader {
     }
 }
 
+/// One run's log file, written line by line; past its cap it continues in a
+/// second part, and past that part's cap it stops (with a last line saying so).
 pub(crate) struct RunLog {
     dir: PathBuf,
     header: RunHeader,
+    /// The part being written.
     file: File,
+    /// A handle on the same part, shared with the recorder for the panic
+    /// hook. Swapped to the new part on rollover.
+    spare: Arc<Mutex<File>>,
     written: u64,
     part: u8,
     cap: u64,
@@ -65,16 +72,19 @@ fn open_new(path: &Path) -> std::io::Result<File> {
 }
 
 impl RunLog {
-    /// Make the run's file in `dir` and write its header.
+    /// Make the run's file in `dir` and write its header. Fails when the
+    /// file cannot be made or written, or its second handle cannot be taken.
     pub(crate) fn create(dir: &Path, header: &RunHeader, cap: u64) -> std::io::Result<RunLog> {
         let path = dir.join(run_log_name(header.start_unix, header.pid));
         let mut file = open_new(&path)?;
         let head = header.lines();
         file.write_all(head.as_bytes())?;
+        let spare = Arc::new(Mutex::new(file.try_clone()?));
         Ok(RunLog {
             dir: dir.to_path_buf(),
             header: header.clone(),
             file,
+            spare,
             written: head.len() as u64,
             part: 1,
             cap,
@@ -93,10 +103,19 @@ impl RunLog {
         self.dir.join(format!("run-{}-2.log", self.header.run()))
     }
 
-    /// Another handle on the part being written, for the one writer that
-    /// cannot wait for the recorder's lock (the panic hook).
-    pub(crate) fn second_handle(&self) -> Option<File> {
-        self.file.try_clone().ok()
+    /// The shared handle on the part being written, for the one writer that
+    /// cannot wait for the recorder's lock (the panic hook). It follows the
+    /// log to its second part.
+    pub(crate) fn spare(&self) -> Arc<Mutex<File>> {
+        self.spare.clone()
+    }
+
+    /// Point the spare at `file`, the part now being written. The spare's
+    /// lock is held for the swap alone; the hook only ever `try_lock`s it.
+    fn replace_spare(&self, file: &File) {
+        if let Ok(copy) = file.try_clone() {
+            *self.spare.lock().unwrap_or_else(PoisonError::into_inner) = copy;
+        }
     }
 
     /// Write `text` as one line, in one `write`. A line break inside it
@@ -118,6 +137,7 @@ impl RunLog {
                 });
                 match opened {
                     Ok(file) => {
+                        self.replace_spare(&file);
                         self.file = file;
                         self.part = 2;
                         self.written = head.len() as u64;
@@ -248,12 +268,14 @@ mod tests {
     }
 
     #[test]
-    fn a_second_handle_appends_after_what_is_there() {
+    fn a_spare_handle_appends_after_what_is_there() {
         let dir = tempfile::tempdir().unwrap();
         let mut log = RunLog::create(dir.path(), &header(), PART_CAP).unwrap();
         log.line("one");
-        let mut other = log.second_handle().unwrap();
+        let spare = log.spare();
+        let mut other = spare.lock().unwrap();
         other.write_all(b"two\n").unwrap();
+        drop(other);
         log.line("three");
         let text = read(&log.path());
         let body: Vec<&str> = text.lines().skip(2).collect();

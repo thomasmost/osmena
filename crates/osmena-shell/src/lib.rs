@@ -131,7 +131,9 @@ pub struct Launch<E: Engine> {
 /// Run the browser to completion: make sure this is the one browser
 /// process (or hand the command line to it), resolve the profile, load
 /// its settings, build the initial model, run the event loop. Logging is
-/// the caller's: some engines install the process logger themselves.
+/// the caller's: a browser hands its logger to `diagnostics::install_logger`
+/// (in place of installing it) to have the log recorded in the run log;
+/// without one the journal is recorded, and the log is not.
 pub fn run<E: Engine>(launch: Launch<E>) -> ExitCode {
     let Launch {
         brand,

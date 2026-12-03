@@ -31,7 +31,10 @@ pub(crate) fn records(target: &str, level: Level, prefixes: &[String]) -> bool {
                 || prefixes.iter().any(|p| target.starts_with(p.as_str()))))
 }
 
-/// `text` with the query and the fragment cut from every address in it.
+/// `text` with every address in it reduced as `page_address` reduces one:
+/// its user and password go (an `@` before the address's first `/`, `?`
+/// or `#`), and so do its query and fragment. An `@` anywhere else in the
+/// line is left alone.
 pub(crate) fn scrub(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -42,8 +45,17 @@ pub(crate) fn scrub(text: &str) -> String {
             .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']'))
             .unwrap_or(from.len());
         let address = &from[..end];
-        let cut = address.find(['?', '#']).unwrap_or(address.len());
-        out.push_str(&address[..cut]);
+        // `address` starts with "://"; what follows is the authority, then
+        // the path, query and fragment.
+        let body = &address[3..];
+        let authority_end = body.find(['/', '?', '#']).unwrap_or(body.len());
+        let kept = match body[..authority_end].rfind('@') {
+            Some(at) => &body[at + 1..],
+            None => body,
+        };
+        let cut = kept.find(['?', '#']).unwrap_or(kept.len());
+        out.push_str("://");
+        out.push_str(&kept[..cut]);
         rest = &from[end..];
     }
     out.push_str(rest);
@@ -266,6 +278,29 @@ mod tests {
         assert_eq!(scrub("no address here"), "no address here");
         assert_eq!(
             scrub("https://a.example/?a=1 and https://b.example/#c"),
+            "https://a.example/ and https://b.example/"
+        );
+    }
+
+    #[test]
+    fn an_address_loses_its_user_and_password_with_its_query_and_fragment() {
+        assert_eq!(
+            scrub("load started at https://user:secret@host/x"),
+            "load started at https://host/x"
+        );
+        assert_eq!(scrub("https://user@host/x?y=1"), "https://host/x");
+        assert_eq!(
+            scrub("https://user:pass@host:8443/p#f"),
+            "https://host:8443/p"
+        );
+        assert_eq!(scrub("https://user:pw@host"), "https://host");
+        assert_eq!(scrub("https://host/@user/page"), "https://host/@user/page");
+        assert_eq!(
+            scrub("mail a@b.example about https://host/x"),
+            "mail a@b.example about https://host/x"
+        );
+        assert_eq!(
+            scrub("https://u:p@a.example/ and https://v@b.example/?q"),
             "https://a.example/ and https://b.example/"
         );
     }

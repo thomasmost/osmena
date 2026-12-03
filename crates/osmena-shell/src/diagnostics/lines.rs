@@ -53,6 +53,8 @@ pub(crate) fn sent_to(target: PointerTarget, view: Option<TabId>) -> String {
     }
 }
 
+/// The side of the window a pointer target is on, for the run log and the
+/// snapshot: the chrome, the page, or the side panel.
 pub(crate) fn side_of(target: PointerTarget) -> PointerSide {
     match target {
         PointerTarget::Egui => PointerSide::Chrome,

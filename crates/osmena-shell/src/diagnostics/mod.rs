@@ -7,6 +7,7 @@
 use std::cell::Cell;
 use std::fs::File;
 use std::io::Write;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, TryLockError};
@@ -23,23 +24,30 @@ mod logger;
 mod retention;
 mod run_log;
 
+/// Installs the browser's logger behind the run log's tee (see `logger`).
 pub use logger::install_logger;
 
 mod panic;
 
+/// The logger helpers the shell uses to pick what the run log records.
 pub(crate) use logger::{crate_of, record_targets, scrub};
+/// Installs the recorder's panic hook over whatever hook is there.
 pub(crate) use panic::install_panic_hook;
 
 /// What a run log's first two lines say.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RunHeader {
+    /// The browser's name, from its `Brand`.
     pub brand: String,
     /// The CI build number, or "local".
     pub build: String,
     /// The engine's name and version, "<name> <version>".
     pub engine: String,
+    /// The operating system's family, its version on macOS, and the architecture.
     pub system: String,
+    /// The process id, as the run log's name carries it.
     pub pid: u32,
+    /// When the run started, in seconds since the Unix epoch.
     pub start_unix: u64,
 }
 
@@ -57,7 +65,9 @@ pub(crate) struct ReportParts {
     pub detail: String,
     /// The state to show: a fresh one, or the last one published.
     pub snapshot: Option<Snapshot>,
+    /// The result of a pointer test, when the report is about one.
     pub pointer_test: Option<PointerTest>,
+    /// Thread backtraces to include, each with its title.
     pub stacks: Vec<Stack>,
     /// The browser put it right itself.
     pub healed: bool,
@@ -67,10 +77,13 @@ pub(crate) struct ReportParts {
 
 /// What the hook read off a panic.
 pub(crate) struct Panicked {
+    /// The panic's message, or a note that its payload is not text.
     pub message: String,
     /// "file:line:column", the site.
     pub place: String,
+    /// The panicking thread's name, or "unnamed".
     pub thread: String,
+    /// The backtrace, captured on the panicking thread.
     pub backtrace: String,
     /// What the main thread was doing.
     pub phase: &'static str,
@@ -91,6 +104,9 @@ struct Inner {
     panic_sites: Vec<(String, u32)>,
 }
 
+/// One run's recorder: the journal, the log, the incidents and the last
+/// snapshot, behind one lock. `start` makes the process's one; tests make
+/// their own on a temporary directory.
 pub(crate) struct Recorder {
     /// Where reports go; `None` when the directory could not be made or
     /// written, and then nothing is written at all.
@@ -98,8 +114,10 @@ pub(crate) struct Recorder {
     header: RunHeader,
     started: Instant,
     inner: Mutex<Inner>,
-    /// A second handle on the run log, for the panic hook without the lock.
-    spare: Option<Mutex<File>>,
+    /// A second handle on the part of the run log being written, for the
+    /// panic hook without the lock. The run log replaces its contents when
+    /// it rolls over to a second part.
+    spare: Option<Arc<Mutex<File>>>,
     ended: AtomicBool,
 }
 
@@ -109,9 +127,30 @@ thread_local! {
     static BUSY: Cell<bool> = const { Cell::new(false) };
 }
 
-// `run_log_path` (Phase 3's exit watcher reads it through the free function
-// of the same name) and `tails` (only the tests call it: no later phase does).
-#[allow(dead_code)]
+/// The recorder's lock, held with `BUSY` set on this thread until the guard
+/// is dropped. Every method that takes the lock does so through
+/// `Recorder::lock`, so a log record that the thread makes while holding it
+/// passes on unrecorded instead of asking for the lock again.
+struct Locked<'a> {
+    inner: MutexGuard<'a, Inner>,
+    /// Declared after `inner`, so that the lock is let go first.
+    _busy: Mark,
+}
+
+impl Deref for Locked<'_> {
+    type Target = Inner;
+
+    fn deref(&self) -> &Inner {
+        &self.inner
+    }
+}
+
+impl DerefMut for Locked<'_> {
+    fn deref_mut(&mut self) -> &mut Inner {
+        &mut self.inner
+    }
+}
+
 impl Recorder {
     /// Open a recorder writing under `dir`. Never fails: when the
     /// directory or the run log cannot be made, the recorder keeps
@@ -122,7 +161,7 @@ impl Recorder {
             retention::prepare(dir).and_then(|()| run_log::RunLog::create(dir, &header, cap));
         let (dir, log, spare, problem) = match made {
             Ok(log) => {
-                let spare = log.second_handle().map(Mutex::new);
+                let spare = Some(log.spare());
                 (Some(dir.to_path_buf()), Some(log), spare, None)
             }
             Err(error) => (None, None, None, Some(error.to_string())),
@@ -207,10 +246,15 @@ impl Recorder {
             first_line(&panic.message),
             panic.place
         );
-        if let Some(spare) = &self.spare
-            && let Ok(mut file) = spare.try_lock()
-        {
-            let _ = file.write_all(line.as_bytes());
+        if let Some(spare) = &self.spare {
+            let taken = match spare.try_lock() {
+                Ok(file) => Some(file),
+                Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+                Err(TryLockError::WouldBlock) => None,
+            };
+            if let Some(mut file) = taken {
+                let _ = file.write_all(line.as_bytes());
+            }
         }
         let dir = self.dir.as_ref()?;
         let path = free_name(dir, &report_file_name(IncidentKind::Panic, unix_now()));
@@ -229,21 +273,31 @@ impl Recorder {
         std::fs::write(&path, text).ok().map(|()| path)
     }
 
+    /// Time since the recorder was opened: the run's uptime.
     pub(crate) fn uptime(&self) -> Duration {
         self.started.elapsed()
     }
 
+    /// The directory reports go to, or `None` when it could not be used.
     pub(crate) fn dir(&self) -> Option<&Path> {
         self.dir.as_deref()
     }
 
-    /// The run log's first part, for the exit watcher (Phase 3).
+    /// The run log's first part's path, or `None` when there is no run log.
+    // Phase 3's exit watcher calls this; nothing before that phase does.
+    #[allow(dead_code)]
     pub(crate) fn run_log_path(&self) -> Option<PathBuf> {
         self.lock().log.as_ref().map(run_log::RunLog::path)
     }
 
-    fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    /// The recorder's lock, with `BUSY` set for as long as it is held (see
+    /// `Locked`). Every method that takes the lock goes through here.
+    fn lock(&self) -> Locked<'_> {
+        let busy = Mark::set();
+        Locked {
+            inner: self.inner.lock().unwrap_or_else(PoisonError::into_inner),
+            _busy: busy,
+        }
     }
 
     /// The only place a journal line reaches the file.
@@ -255,6 +309,8 @@ impl Recorder {
         }
     }
 
+    /// A journal line from `source`, written to the run log before this
+    /// returns. Nothing once the run has ended.
     pub(crate) fn journal(&self, source: &str, text: &str) {
         if self.ended.load(Ordering::Relaxed) {
             return;
@@ -266,6 +322,8 @@ impl Recorder {
         });
     }
 
+    /// A counted event: a line only when something else is recorded next
+    /// (see `Journal::count`). Nothing once the run has ended.
     pub(crate) fn count(&self, source: &str, what: &str, last: &str) {
         if self.ended.load(Ordering::Relaxed) {
             return;
@@ -277,6 +335,8 @@ impl Recorder {
         });
     }
 
+    /// A line of the browser's log, kept apart from the journal and written
+    /// to the run log. Nothing once the run has ended.
     pub(crate) fn log_line(&self, text: &str) {
         if self.ended.load(Ordering::Relaxed) {
             return;
@@ -288,6 +348,7 @@ impl Recorder {
         });
     }
 
+    /// An incident with no report: a journal line and a place in the list.
     pub(crate) fn incident(&self, kind: IncidentKind, summary: &str, healed: bool) -> Incident {
         let incident = Incident {
             kind,
@@ -308,6 +369,8 @@ impl Recorder {
         incident
     }
 
+    /// An incident with a report, unless the per-kind limit holds it back
+    /// (then an incident only). `Some(path)` when a file was written.
     pub(crate) fn report(
         &self,
         kind: IncidentKind,
@@ -385,6 +448,8 @@ impl Recorder {
         }
     }
 
+    /// Keeps `snapshot` as the last one, and copies it into the run log
+    /// when a copy is due (the first, then one a minute while it changes).
     pub(crate) fn publish(&self, snapshot: Snapshot) {
         busy(|| {
             let mut inner = self.lock();
@@ -407,15 +472,19 @@ impl Recorder {
         });
     }
 
+    /// The last snapshot published, or `None` before the first.
     pub(crate) fn last_snapshot(&self) -> Option<Snapshot> {
         self.lock().snapshot.clone()
     }
 
+    /// The incidents of this run, in the order they happened.
     pub(crate) fn incidents(&self) -> Vec<Incident> {
         self.lock().incidents.clone()
     }
 
     /// The journal's last `JOURNAL_TAIL` lines and the log's last `LOG_TAIL`.
+    /// Only the tests read them: no report is composed from this method.
+    #[cfg(test)]
     pub(crate) fn tails(&self) -> (Vec<JournalLine>, Vec<JournalLine>) {
         let inner = self.lock();
         (
@@ -526,11 +595,13 @@ fn busy<R>(f: impl FnOnce() -> R) -> Option<R> {
     Some(f())
 }
 
-/// Sets this thread's `BUSY` until dropped, and puts back what it was.
-struct Mark(bool);
+/// Sets this thread's `BUSY` until dropped, and puts back what it was (so
+/// a nested mark leaves the outer one's setting in place).
+pub(super) struct Mark(bool);
 
 impl Mark {
-    fn set() -> Mark {
+    /// Sets `BUSY` now; the returned mark puts back what it was when dropped.
+    pub(super) fn set() -> Mark {
         Mark(BUSY.try_with(|b| b.replace(true)).unwrap_or(true))
     }
 }
@@ -549,6 +620,7 @@ fn first_line(text: &str) -> &str {
 
 static RECORDER: OnceLock<Arc<Recorder>> = OnceLock::new();
 
+/// The process's recorder, or `None` before `start`.
 pub(crate) fn recorder() -> Option<&'static Arc<Recorder>> {
     RECORDER.get()
 }
@@ -569,18 +641,21 @@ pub(crate) fn start(dir: PathBuf, header: RunHeader) {
     let _ = RECORDER.set(Arc::new(recorder));
 }
 
+/// Records a journal line from `source`; does nothing before `start`.
 pub(crate) fn journal(source: &str, text: impl AsRef<str>) {
     if let Some(r) = recorder() {
         r.journal(source, text.as_ref());
     }
 }
 
+/// Records a counted event (see `Recorder::count`); does nothing before `start`.
 pub(crate) fn count(source: &str, what: &str, last: impl AsRef<str>) {
     if let Some(r) = recorder() {
         r.count(source, what, last.as_ref());
     }
 }
 
+/// Records a line of the browser's log; does nothing before `start`.
 pub(crate) fn log_line(text: &str) {
     if let Some(r) = recorder() {
         r.log_line(text);
@@ -628,12 +703,14 @@ pub(crate) fn prune() {
     }
 }
 
+/// Publishes the browser's snapshot; does nothing before `start`.
 pub(crate) fn publish(snapshot: Snapshot) {
     if let Some(r) = recorder() {
         r.publish(snapshot);
     }
 }
 
+/// The last snapshot published; `None` before `start` and before the first.
 pub(crate) fn last_snapshot() -> Option<Snapshot> {
     recorder().and_then(|r| r.last_snapshot())
 }
@@ -712,6 +789,8 @@ thread_local! {
 /// A turn longer than this is journaled.
 pub(crate) const SLOW_TURN: Duration = Duration::from_millis(250);
 
+/// The phase the main thread is in, as a panic's report names it; "unknown"
+/// when the phase cannot be read at that moment.
 pub(crate) fn phase() -> &'static str {
     match PHASE.try_read() {
         Ok(phase) => *phase,
@@ -772,12 +851,13 @@ impl Drop for PhaseGuard {
 /// it spent the most time in.
 pub(crate) struct TurnGuard(Option<PhaseGuard>);
 
+/// Opens a turn of the event loop in `phase`, and the phase with it.
 pub(crate) fn turn(phase: &'static str) -> TurnGuard {
     LONGEST.set((Duration::ZERO, phase));
     TurnGuard(Some(enter(phase)))
 }
 
-/// The journal's line for a turn, or nothing for one that was quick.
+/// The journal's line for a turn that took `took`, or `None` for a quick one.
 pub(crate) fn slow_turn_text(took: Duration, longest: (Duration, &'static str)) -> Option<String> {
     (took > SLOW_TURN).then(|| {
         format!(
@@ -1376,5 +1456,59 @@ mod tests {
         assert!(!text.contains("The recorder was busy"));
         r.journal("shell", "a journal line after the poison");
         assert!(run_log_text(&r).contains("a journal line after the poison"));
+    }
+
+    /// Runs `body` on a thread of its own and waits five seconds for it. A
+    /// body that waits for a lock its own thread holds never returns, so
+    /// the test fails here instead of hanging the binary; the blocked
+    /// thread is left behind and ends with the process.
+    fn finishes_within_five_seconds(body: impl FnOnce() + Send + 'static) {
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("lock-test".into())
+            .spawn(move || {
+                body();
+                let _ = done.send(());
+            })
+            .unwrap();
+        finished
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the call waited for a lock its own thread holds");
+    }
+
+    #[test]
+    fn a_log_record_on_the_thread_that_holds_the_lock_returns_and_is_not_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Arc::new(recorder(dir.path()));
+        let shared = r.clone();
+        finishes_within_five_seconds(move || {
+            let held = shared.lock();
+            shared.log_line("DEBUG osmena_shell written-while-the-lock-is-held");
+            drop(held);
+        });
+        assert!(!run_log_text(&r).contains("written-while-the-lock-is-held"));
+    }
+
+    #[test]
+    fn a_bare_report_after_the_roll_over_writes_its_line_into_the_second_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let (r, problem) = Recorder::open(dir.path(), header(), 400);
+        assert_eq!(problem, None);
+        for n in 0..12 {
+            r.journal("shell", &format!("filler line {n}"));
+        }
+        let first = r.run_log_path().unwrap();
+        let second = dir.path().join(format!("run-{}-2.log", header().run()));
+        assert!(second.exists(), "the log should have rolled over");
+        let guard = r.lock();
+        let path = r
+            .panicked(&panic_of("bare after the roll over", "src/e.rs:5:5"))
+            .unwrap();
+        drop(guard);
+        assert!(path.exists());
+        let second_text = std::fs::read_to_string(&second).unwrap();
+        assert!(second_text.contains("bare after the roll over"));
+        let first_text = std::fs::read_to_string(&first).unwrap();
+        assert!(!first_text.contains("bare after the roll over"));
     }
 }

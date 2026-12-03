@@ -43,13 +43,18 @@ fn read(info: &PanicHookInfo<'_>) -> Panicked {
 
 /// A hook that reports a panic to the recorder `recorder` gives, once
 /// per panic however many of these are stacked, and then calls
-/// `beneath`.
+/// `beneath`. While the panic is handled on this thread, `BUSY` is set
+/// (see `Mark`), so no record made from the panic's handling is recorded.
 pub(crate) fn hook_over(
     beneath: Hook,
     recorder: impl Fn() -> Option<Arc<Recorder>> + Sync + Send + 'static,
 ) -> Hook {
     Box::new(move |info| {
         let first = !HANDLING.try_with(|h| h.replace(true)).unwrap_or(true);
+        // Held across the beneath hook as well: the record that hook makes
+        // (the engine's chaining hook may log the panic) is not recorded,
+        // since this thread may hold the recorder's lock while it panics.
+        let _busy = first.then(super::Mark::set);
         if first && let Some(recorder) = recorder() {
             recorder.panicked(&read(info));
         }
@@ -74,9 +79,15 @@ mod tests {
     use super::*;
     use crate::diagnostics::run_log::PART_CAP;
     use crate::diagnostics::{IncidentKind, header};
+    use std::sync::{Mutex, PoisonError};
+
+    /// The tests that install a panic hook for the whole process take this
+    /// in turn, so that none of them restores or stacks over another's.
+    static HOOK_TESTS: Mutex<()> = Mutex::new(());
 
     #[test]
     fn a_panic_on_a_spawned_thread_is_reported_once_however_many_hooks_are_stacked() {
+        let _serial = HOOK_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let (recorder, _) = Recorder::open(dir.path(), header(), PART_CAP);
         let recorder = Arc::new(recorder);
@@ -130,5 +141,48 @@ mod tests {
                 .summary
                 .contains("the diagnostics hook test's own panic")
         );
+    }
+
+    #[test]
+    fn a_log_record_made_by_the_hook_beneath_is_not_recorded_and_the_hook_returns() {
+        let _serial = HOOK_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        let (recorder, _) = Recorder::open(dir.path(), header(), PART_CAP);
+        let recorder = Arc::new(recorder);
+        // The hook beneath logs on its own thread only; the process's
+        // previous hook is chained to and put back when the test ends.
+        let previous = Arc::new(std::panic::take_hook());
+        let beneath_previous = previous.clone();
+        let beneath_recorder = recorder.clone();
+        let for_hook = recorder.clone();
+        std::panic::set_hook(hook_over(
+            Box::new(move |info| {
+                if std::thread::current().name() == Some("hook-beneath-test") {
+                    beneath_recorder.log_line("ERROR osmena_shell the hook beneath logs");
+                }
+                (beneath_previous.as_ref())(info);
+            }),
+            move || {
+                (std::thread::current().name() == Some("hook-beneath-test"))
+                    .then(|| for_hook.clone())
+            },
+        ));
+        let boom = || panic!("the hook beneath test's own panic");
+        let _ = std::thread::Builder::new()
+            .name("hook-beneath-test".into())
+            .spawn(boom)
+            .unwrap()
+            .join();
+        let restored = previous.clone();
+        std::panic::set_hook(Box::new(move |info| (restored.as_ref())(info)));
+
+        let log = std::fs::read_to_string(recorder.run_log_path().unwrap()).unwrap();
+        assert!(!log.contains("the hook beneath logs"));
+        let panics: Vec<_> = recorder
+            .incidents()
+            .into_iter()
+            .filter(|i| matches!(i.kind, IncidentKind::Panic))
+            .collect();
+        assert_eq!(panics.len(), 1);
     }
 }
