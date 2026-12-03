@@ -109,6 +109,7 @@ an engine crate.
 
 - `cargo test --workspace --features osmena-engine/glutin`
 - `cargo clippy --workspace --all-targets --features osmena-engine/glutin -- -D warnings`
+- `cargo test --workspace --features osmena-engine/glutin,osmena-shell/test-hooks` and the clippy with `--features osmena-engine/glutin,osmena-shell/test-hooks -- -D warnings`: the same, with `,osmena-shell/test-hooks` added to the features, before a commit that touches a hook.
 - `cargo fmt --all` (CI runs `--check`).
 - `python tools/glyphs/build.py` after a drawing under
   `crates/osmena-chrome/assets/{icons,avatars}` changed (needs

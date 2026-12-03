@@ -176,6 +176,30 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Added
 
+- A watchdog thread posts a beat to the event loop once a second
+  (`AppEvent::Beat`) and judges the answer: a beat unanswered for 2 s
+  is a stall, recorded as an incident with its length and the phase the
+  main thread was in when it comes back; 15 s is a hang, whose report
+  the watchdog writes itself from the last published snapshot. On macOS
+  both come with `/usr/bin/sample`'s stacks of every thread. Native
+  menus, system dialogs and system window drags are marked as modal
+  phases and not judged, and a process that was suspended is not
+  judged for the time it stood still.
+- `osmena_shell::diagnostics::watch_if_asked`, for the first line of a
+  browser's `main`: `if let Some(code) = watch_if_asked() { exit(code) }`.
+  A browser that calls it gets an exit watcher: `run` starts the
+  browser's own executable with `--diagnostics-watcher <run log>` and a
+  pipe, and a pipe that closes without the word `clean` has
+  `run-<…>-post-mortem.md` written at once, with the run log's tail,
+  the run's incidents and, on macOS, the crashed thread from the
+  system's `.ips` file. A browser that does not call it gets the same
+  file at its next start. The call must come before anything that
+  parses the command line or starts an engine's helper processes.
+- A `test-hooks` feature of `osmena-shell`, for scripted runs and never
+  for a packaged build: `OSMENA_TEST_FAULT` is a comma list of
+  `<name>[:<argument>]@<seconds>`, with `panic@4` and `block:20@4`.
+  Every line a hook logs begins `TEST HOOK`.
+
 - `osmena_core::diagnostics`, the vocabulary a browser describes
   itself in when something goes wrong: `Fact`, `Snapshot`, `Incident`,
   `Finding`, the bounded `Journal`, `findings` (the rules that read a
