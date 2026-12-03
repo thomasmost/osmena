@@ -21,8 +21,6 @@ use osmena_core::diagnostics::{
 
 pub(crate) mod lines;
 mod logger;
-// Task 7 uses this module; nothing before then does.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod post_mortem;
 mod retention;
 mod run_log;

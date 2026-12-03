@@ -274,6 +274,249 @@ pub(crate) fn find_ips(dirs: &[PathBuf], pid: u32) -> Option<PathBuf> {
     found.pop().map(|(_, path)| path)
 }
 
+/// The most of a dead run's journal and of its log a post-mortem quotes.
+const TAIL: usize = 200;
+
+/// How long the watcher waits for the system's crash file, which the
+/// system writes some seconds after the process is gone. A process that
+/// was killed gets none, so this is also how long a kill's post-mortem
+/// takes: well inside the half minute it is promised in.
+const CRASH_FILE_PATIENCE_SECS: u32 = 10;
+
+/// What became of a post-mortem.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Written {
+    /// This call wrote it.
+    Now(PathBuf),
+    /// It was there: the watcher, or an earlier start, came first.
+    Already(PathBuf),
+    /// The run ended cleanly.
+    NotNeeded,
+}
+
+/// `run-<…>-post-mortem.md`, beside the run log: named after the run, so
+/// that the watcher and the next start cannot both write one.
+pub(crate) fn post_mortem_path(first: &Path) -> PathBuf {
+    let stem = first.file_stem().unwrap_or_default().to_string_lossy();
+    first.with_file_name(format!("{stem}-post-mortem.md"))
+}
+
+/// The post-mortem's text: what the run was, the crashed thread when the
+/// system wrote a crash file, the run's incidents, its journal and log
+/// tails, and the last snapshot copied in.
+pub(crate) fn compose(
+    run: &RunLog,
+    crash: Option<&Crash>,
+    system_reports: &[PathBuf],
+    crash_file: Option<&Path>,
+) -> String {
+    use osmena_core::diagnostics::{Incident, IncidentKind, Report, Stack, render};
+
+    let pid = run
+        .pid
+        .map_or_else(|| "unknown".to_string(), |pid| pid.to_string());
+    let mut detail = format!(
+        "The run `{}` (pid {pid}) ended without a clean exit: its run log has no end mark.\n\n{}\n",
+        run.run, run.header
+    );
+    match crash {
+        Some(crash) => detail.push_str(&format!(
+            "\nThe system wrote a crash file: {} in {}, {}.\n",
+            crash.exception, crash.process, crash.thread
+        )),
+        None => detail.push_str(
+            "\nNo crash file of the system's names this process: it was killed (a force quit, the system short of memory) or the file had not appeared when this was written.\n",
+        ),
+    }
+    if run.incidents.is_empty() {
+        detail.push_str("\nThe run recorded no incident.\n");
+    } else {
+        detail.push_str(
+            "\nThe run's incidents, the last of them being what it was in when it ended:\n\n",
+        );
+        for line in &run.incidents {
+            detail.push_str(&format!("- `{line}`\n"));
+        }
+    }
+    if run.cut_off
+        && let Some(last) = run.lines.last()
+    {
+        detail.push_str(&format!(
+            "\nThe last line was cut off in the middle of its write: `{last}`\n"
+        ));
+    }
+    let mut stacks = Vec::new();
+    if let Some(crash) = crash {
+        let file = crash_file.map_or_else(String::new, |path| format!(" ({})", path.display()));
+        stacks.push(Stack {
+            title: format!("The crashed thread, {}{file}", crash.thread),
+            text: crash.frames.join("\n"),
+        });
+    }
+    if let Some((at, text)) = &run.snapshot {
+        stacks.push(Stack {
+            title: format!("The last snapshot copied to the run log, at {at} ms"),
+            text: text.clone(),
+        });
+    }
+    let (journal, log) = run.tail(TAIL);
+    let at = journal
+        .last()
+        .map_or(std::time::Duration::ZERO, |line| line.at);
+    let incident = Incident {
+        kind: IncidentKind::PostMortem,
+        at_unix: super::unix_now(),
+        uptime: at,
+        summary: format!("the run {} ended without a clean exit", run.run),
+        healed: false,
+        report: None,
+    };
+    render(&Report {
+        incident: &incident,
+        detail: &detail,
+        earlier: &[],
+        snapshot: None,
+        pointer_test: None,
+        journal: &journal,
+        log: &log,
+        stacks: &stacks,
+        system_reports,
+    })
+}
+
+/// Write the post-mortem of the run whose first part is `first`, unless
+/// the run ended cleanly or the file is there. `wait_for_crash_file`:
+/// give the system time to write its crash file (the watcher does; a
+/// later start need not).
+pub(crate) fn write_post_mortem(
+    first: &Path,
+    report_dirs: &[PathBuf],
+    wait_for_crash_file: bool,
+) -> std::io::Result<Written> {
+    use std::io::Write;
+
+    let run = read_run_log(first)?;
+    if run.clean {
+        return Ok(Written::NotNeeded);
+    }
+    let path = post_mortem_path(first);
+    if path.exists() {
+        return Ok(Written::Already(path));
+    }
+    let crash_file = run.pid.and_then(|pid| {
+        let mut found = find_ips(report_dirs, pid);
+        let mut waited = 0;
+        while found.is_none()
+            && wait_for_crash_file
+            && !report_dirs.is_empty()
+            && waited < CRASH_FILE_PATIENCE_SECS
+        {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            waited += 1;
+            found = find_ips(report_dirs, pid);
+        }
+        found
+    });
+    let crash = crash_file
+        .as_deref()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| read_ips(&text));
+    let since = std::fs::metadata(first)
+        .and_then(|m| m.created().or_else(|_| m.modified()))
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    let system_reports =
+        super::system::reports_in(report_dirs, &super::system::executable_name(), since);
+    let text = compose(&run, crash.as_ref(), &system_reports, crash_file.as_deref());
+    // Only one of the watcher and the next start gets to create it.
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(mut file) => {
+            file.write_all(text.as_bytes())?;
+            Ok(Written::Now(path))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(Written::Already(path)),
+        Err(e) => Err(e),
+    }
+}
+
+/// The dead runs under `dir` that no start has written up: each gets
+/// its post-mortem (unless the watcher wrote it) and a mark in its run
+/// log. Returns the post-mortems, written or found.
+pub(crate) fn previous_runs_in(
+    dir: &Path,
+    report_dirs: &[PathBuf],
+    alive: &dyn Fn(u32) -> bool,
+) -> Vec<PathBuf> {
+    use std::io::Write;
+
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| is_first_part(name))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    let mut found = Vec::new();
+    for name in names {
+        let first = dir.join(name);
+        let Ok(run) = read_run_log(&first) else {
+            continue;
+        };
+        // A run still going (this one among them) is not a dead one.
+        if run.clean || run.noted || run.pid.is_none_or(alive) {
+            continue;
+        }
+        match write_post_mortem(&first, report_dirs, false) {
+            Ok(Written::Now(path) | Written::Already(path)) => found.push(path),
+            Ok(Written::NotNeeded) => continue,
+            Err(e) => {
+                log::warn!("cannot write the post-mortem of {}: {e}", first.display());
+                continue;
+            }
+        }
+        // So that the next start does not list it again.
+        let last = if second_part(&first).exists() {
+            second_part(&first)
+        } else {
+            first
+        };
+        let noted = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&last)
+            .and_then(|mut file| file.write_all(b"\n# post-mortem noted\n"));
+        if let Err(e) = noted {
+            log::warn!("cannot mark {} as written up: {e}", last.display());
+        }
+    }
+    found
+}
+
+/// At start, once the recorder runs: write up the runs that died and
+/// list each as an incident of this run.
+pub(crate) fn previous_runs(dir: &Path) {
+    use osmena_core::diagnostics::IncidentKind;
+
+    let report_dirs = super::system::report_dirs();
+    for path in previous_runs_in(dir, &report_dirs, &crate::profiles::process_is_alive) {
+        super::incident(
+            IncidentKind::PostMortem,
+            &format!(
+                "an earlier run ended without a clean exit: {}",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ),
+            false,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -497,5 +740,170 @@ mod tests {
             Some(dir.path().join("Browser-2026-12-02-154011.ips"))
         );
         assert_eq!(find_ips(&dirs, 99), None);
+    }
+
+    /// A process id no system gives a process: `process_is_alive` says no.
+    const GONE: u32 = 99_999_999;
+
+    /// `CLEAN` without its end mark, for process `pid`, in `dir`.
+    fn dead_log(dir: &Path, pid: u32) -> PathBuf {
+        let text = CLEAN
+            .strip_suffix("# clean exit\n")
+            .unwrap()
+            .replace("64021", &pid.to_string());
+        let path = dir.join(format!("run-20261202-153127-{pid}.log"));
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// `CLEAN` for process `pid`, in `dir`.
+    fn clean_log(dir: &Path, pid: u32) -> PathBuf {
+        let path = dir.join(format!("run-20261202-153127-{pid}.log"));
+        std::fs::write(&path, CLEAN.replace("64021", &pid.to_string())).unwrap();
+        path
+    }
+
+    /// Each of `parts` is found in `text` after the one before it.
+    fn in_order(text: &str, parts: &[&str]) {
+        let mut from = 0;
+        for part in parts {
+            match text[from..].find(part) {
+                Some(at) => from += at + part.len(),
+                None => panic!("`{part}` is missing, or out of order, in:\n{text}"),
+            }
+        }
+    }
+
+    fn md_files(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".md"))
+            .collect()
+    }
+
+    #[test]
+    fn a_post_mortem_has_the_runs_header_incidents_and_tail() {
+        let run = parse_run_log(CLEAN.strip_suffix("# clean exit\n").unwrap());
+        let text = compose(&run, None, &[], None);
+        assert!(text.lines().next().unwrap().starts_with("# "));
+        in_order(
+            &text,
+            &[
+                "ended without a clean exit",
+                "brand Browser | build 97 | engine Engine 1 | system macOS 15.5 | pid 64021",
+                "No crash file",
+                "stall 2.4 s in pump/engine.spin",
+                "press Left (412, 388) -> page tab 7",
+                "DEBUG engine::host tab 7: focus = true",
+            ],
+        );
+        let log_at = text.find("DEBUG engine::host tab 7").unwrap();
+        assert!(text[log_at..].contains("window 1: focused"));
+    }
+
+    #[test]
+    fn a_post_mortem_quotes_the_crashed_thread_and_names_the_file() {
+        let run = parse_run_log(CLEAN.strip_suffix("# clean exit\n").unwrap());
+        let crash = read_ips(IPS).unwrap();
+        let file = Path::new("/r/Browser-2026-12-02-154011.ips");
+        let text = compose(&run, Some(&crash), &[], Some(file));
+        for part in [
+            "EXC_BAD_ACCESS (SIGSEGV)",
+            "thread 1 (Worker)",
+            "engine::host::paint + 32 (Browser)",
+            "/r/Browser-2026-12-02-154011.ips",
+        ] {
+            assert!(text.contains(part), "missing `{part}` in:\n{text}");
+        }
+        assert!(!text.contains("No crash file"));
+    }
+
+    #[test]
+    fn a_cut_off_last_line_is_quoted_as_cut() {
+        let cut = format!(
+            "{}0061000 she",
+            CLEAN
+                .strip_suffix("0061000 shell     quit\n# clean exit\n")
+                .unwrap()
+        );
+        let run = parse_run_log(&cut);
+        assert!(run.cut_off);
+        let text = compose(&run, None, &[], None);
+        assert!(text.contains("0061000 she"));
+        assert!(text.contains("cut off"));
+    }
+
+    #[test]
+    fn a_post_mortem_is_written_once_by_whoever_comes_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dead_log(dir.path(), GONE);
+        let path = dir
+            .path()
+            .join(format!("run-20261202-153127-{GONE}-post-mortem.md"));
+        assert_eq!(
+            write_post_mortem(&log, &[], false).unwrap(),
+            Written::Now(path.clone())
+        );
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(
+            write_post_mortem(&log, &[], false).unwrap(),
+            Written::Already(path.clone())
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn a_clean_run_gets_no_post_mortem() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = clean_log(dir.path(), GONE);
+        assert_eq!(
+            write_post_mortem(&log, &[], false).unwrap(),
+            Written::NotNeeded
+        );
+        assert!(md_files(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn the_next_start_writes_up_a_dead_run_once_and_leaves_live_and_clean_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let dead = dead_log(dir.path(), GONE);
+        clean_log(dir.path(), GONE - 1);
+        dead_log(dir.path(), std::process::id());
+        std::fs::write(dir.path().join("README.md"), "readme").unwrap();
+        let alive = &crate::profiles::process_is_alive;
+        assert_eq!(
+            previous_runs_in(dir.path(), &[], alive),
+            vec![
+                dir.path()
+                    .join(format!("run-20261202-153127-{GONE}-post-mortem.md"))
+            ]
+        );
+        assert!(
+            std::fs::read_to_string(&dead)
+                .unwrap()
+                .ends_with("# post-mortem noted\n")
+        );
+        assert!(previous_runs_in(dir.path(), &[], alive).is_empty());
+        let mut md = md_files(dir.path());
+        md.retain(|name| name != "README.md");
+        md.sort();
+        assert_eq!(md, [format!("run-20261202-153127-{GONE}-post-mortem.md")]);
+    }
+
+    #[test]
+    fn the_next_start_notes_a_post_mortem_the_watcher_wrote_and_writes_no_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dead_log(dir.path(), GONE);
+        let path = match write_post_mortem(&log, &[], false).unwrap() {
+            Written::Now(path) => path,
+            other => panic!("the watcher should have written it: {other:?}"),
+        };
+        let before = std::fs::read(&path).unwrap();
+        let alive = &crate::profiles::process_is_alive;
+        assert_eq!(previous_runs_in(dir.path(), &[], alive), vec![path.clone()]);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(previous_runs_in(dir.path(), &[], alive).is_empty());
     }
 }

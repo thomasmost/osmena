@@ -202,6 +202,11 @@ pub fn run<E: Engine>(launch: Launch<E>) -> ExitCode {
     // After the new run's file exists, so that it is among the five
     // kept. Phase 3 puts its look at the runs that died between `start`
     // and this line: keep the two calls adjacent and in this order.
+    // The runs before this one that died without saying so: written up
+    // before the old run logs are pruned.
+    if let Some(dir) = diagnostics::dir() {
+        diagnostics::post_mortem::previous_runs(&dir);
+    }
     diagnostics::prune();
     diagnostics::record_targets(
         diagnostics::crate_of(std::any::type_name::<E>())
