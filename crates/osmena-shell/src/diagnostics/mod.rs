@@ -21,6 +21,9 @@ use osmena_core::diagnostics::{
 
 pub(crate) mod lines;
 mod logger;
+// Task 7 uses this module; nothing before then does.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod post_mortem;
 mod retention;
 mod run_log;
 pub(crate) mod system;
@@ -296,8 +299,6 @@ impl Recorder {
     }
 
     /// The run log's first part's path, or `None` when there is no run log.
-    // Phase 3's exit watcher calls this; nothing before that phase does.
-    #[allow(dead_code)]
     pub(crate) fn run_log_path(&self) -> Option<PathBuf> {
         self.lock().log.as_ref().map(run_log::RunLog::path)
     }
@@ -744,6 +745,15 @@ pub(crate) fn last_snapshot() -> Option<Snapshot> {
 #[allow(dead_code)]
 pub(crate) fn incidents() -> Vec<Incident> {
     recorder().map(|r| r.incidents()).unwrap_or_default()
+}
+
+/// The run log's first part's path; `None` before `start` and without a
+/// run log.
+// Task 7 (the post-mortem) and Task 8 (the exit watcher) call this; nothing
+// before them does. The attribute goes in the task that adds the first caller.
+#[allow(dead_code)]
+pub(crate) fn run_log_path() -> Option<PathBuf> {
+    recorder().and_then(|r| r.run_log_path())
 }
 
 /// Where reports are saved; `None` when they cannot be.
