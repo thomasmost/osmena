@@ -395,7 +395,9 @@ impl<E: Engine> BrowserWindow<E> {
                 "Button: {button:?}\nSide: {side_said}\nView: {}\nHeld for: {:.1} s\nFound: {cause}\nDone: {place}\n\n\
                  The pointer capture (`PointerCapture`, osmena-chrome/src/routing.rs) still held this button \
                  while the system reported it up. While it stood, every pointer event went to that side. \
-                 The usual cause is a native menu or a system dialog that took the release.",
+                 No native menu or dialog returned while it stood (a release that one of those takes \
+                 is a line of the run log, not a report), so something else took the release: a window \
+                 that came up under the pointer, a system gesture, or a release lost on its way.",
                 view.map_or("none".to_string(), |v| v.0.to_string()),
                 held_for.as_secs_f64(),
             );
