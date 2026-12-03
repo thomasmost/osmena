@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use osmena_core::diagnostics::{IncidentKind, Stack};
@@ -121,17 +121,35 @@ impl Judge {
     }
 }
 
+/// How a stall's first sample stands. Shared by the stall, the thread that
+/// takes the sample and the hang report that may wait for its stack; taken
+/// under its own lock for an assignment or two, never across I/O.
+#[derive(Debug, Default)]
+struct FirstSample {
+    /// How the sample ended: `None` while it runs, `Some(true)` when its file
+    /// is complete, `Some(false)` when it failed or had no main thread.
+    ended: Option<bool>,
+    /// The hang report that waits for the sample's stack. Set only while the
+    /// sample runs, and taken by the thread that ends it.
+    report: Option<PathBuf>,
+}
+
+/// A stall's sample: the file it is written to, and how it stands.
+#[derive(Clone)]
+struct Sample {
+    file: PathBuf,
+    state: Arc<Mutex<FirstSample>>,
+}
+
 /// A stall that has begun and not yet been written up.
+#[derive(Clone)]
 struct Stall {
     /// Tells this stall from every other begun in the process.
     id: u64,
     began: Instant,
     phase: &'static str,
-    /// The file its sample is written to, from the moment the sample is
-    /// started; `None` when no sample was started for it.
-    sample_file: Option<PathBuf>,
-    /// The sample has finished, so its file is complete.
-    sample_done: bool,
+    /// The sample started for it; `None` when none was due.
+    sample: Option<Sample>,
     /// The hang report, once the stall became one.
     report: Option<PathBuf>,
 }
@@ -147,6 +165,16 @@ static NEXT_STALL: AtomicU64 = AtomicU64::new(1);
 
 fn stall_slot() -> MutexGuard<'static, Option<Stall>> {
     STALL_NOW.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn lock_state(state: &Mutex<FirstSample>) -> MutexGuard<'_, FirstSample> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether a sample has ended, as far as it has got: `None` while it runs
+/// or when there is none.
+fn ended_of(sample: Option<&Sample>) -> Option<bool> {
+    sample.and_then(|sample| lock_state(&sample.state).ended)
 }
 
 /// Start the watchdog. Once per process; a second call does nothing.
@@ -175,6 +203,9 @@ pub(crate) fn answered(n: u64) {
 fn run(proxy: &EventLoopProxy<AppEvent>) {
     let mut judge = Judge::default();
     let mut sampled: Option<Instant> = None;
+    // The stall this thread is judging, kept here as well as in the slot:
+    // the main thread may take the slot's stall away before a hang is written.
+    let mut judged: Option<Stall> = None;
     loop {
         std::thread::sleep(TICK);
         let now = Instant::now();
@@ -182,9 +213,10 @@ fn run(proxy: &EventLoopProxy<AppEvent>) {
         let answered = ANSWERED.load(Ordering::SeqCst);
         match judge.tick(now, sent, answered, super::is_modal()) {
             Verdict::Fine => {}
-            Verdict::StallBegan => stall_began(now, &mut sampled),
-            Verdict::Hang => hang(),
+            Verdict::StallBegan => judged = stall_began(now, &mut sampled),
+            Verdict::Hang => hang(judged.as_ref()),
             Verdict::Recovered { stalled } => {
+                judged = None;
                 // The main thread writes it up when it answers; this is
                 // for a stall that ran into a menu or a dialog.
                 let ended = stall_slot().take();
@@ -218,34 +250,40 @@ fn begin_stall(slot: &mut Option<Stall>, stall: Stall) -> bool {
 }
 
 /// The main thread's stall began at `now`. The stall is recorded in the
-/// slot first, then its sample, if one is due, is started; the file it
-/// will be written to is named in the slot from that moment.
-fn stall_began(now: Instant, sampled: &mut Option<Instant>) {
+/// slot first, then its sample, if one is due, is started. Returns the
+/// stall the slot holds after this: the new one, or the unanswered one that
+/// kept its place.
+fn stall_began(now: Instant, sampled: &mut Option<Instant>) -> Option<Stall> {
     let began = now.checked_sub(STALL).unwrap_or(now);
     let phase = super::phase();
     let id = NEXT_STALL.fetch_add(1, Ordering::SeqCst);
     // Before the slot's lock: the recorder's lock is never taken under it.
     let dir = super::dir();
     let mut slot = stall_slot();
-    if slot.is_some() {
-        return;
-    }
-    let into = plan_sample(dir, now, sampled);
+    let sample = if slot.is_none() {
+        plan_sample(dir, now, sampled).map(|file| Sample {
+            file,
+            state: Arc::default(),
+        })
+    } else {
+        None
+    };
     let begun = begin_stall(
         &mut slot,
         Stall {
             id,
             began,
             phase,
-            sample_file: into.clone(),
-            sample_done: false,
+            sample,
             report: None,
         },
     );
+    let current = slot.clone();
     drop(slot);
-    if begun && let Some(into) = into {
-        start_sample(id, into);
+    if begun && let Some(sample) = current.as_ref().and_then(|stall| stall.sample.clone()) {
+        start_sample(sample);
     }
+    current
 }
 
 /// The file a stall's sample is written to, when one is due: on macOS
@@ -267,67 +305,66 @@ fn plan_sample(
     )))
 }
 
-/// Start stall `id`'s sample into `into`. When the sample finishes it is
-/// attached to the stall if the stall is still the one in the slot.
-fn start_sample(id: u64, into: PathBuf) {
-    let started = spawn_sample(into, move |into, main| {
-        // The answer is taken in a statement of its own: the slot's lock
-        // is released before any file is touched.
-        let report = sample_finished(&mut stall_slot(), id);
-        if let Some(report) = report {
-            // The stall became a hang while the sample was being made: the
-            // report is on disk already, so its first sample is added to it.
-            keep_first_sample(into, &report);
-            if let Some(main) = main {
-                append_stack(&report, FIRST_SAMPLE, &main);
-            }
-        }
-    });
+/// Start a stall's sample into its file. A sample that cannot be started
+/// has ended at once, without a file.
+fn start_sample(sample: Sample) {
+    let Sample { file, state } = sample;
+    let failed = Arc::clone(&state);
+    let started = spawn_sample(file, move |into, main| finish_sample(&state, into, main));
     if !started {
-        // Nothing will be written: the stall must not name a file for it.
-        if let Some(stall) = stall_slot().as_mut().filter(|stall| stall.id == id) {
-            stall.sample_file = None;
-        }
+        lock_state(&failed).ended = Some(false);
     }
 }
 
-/// Stall `id`'s sample has finished. The slot is changed only when it
-/// still holds that stall; then the stall's report, when it became a
-/// hang, is returned so the sample can be added to it.
-fn sample_finished(slot: &mut Option<Stall>, id: u64) -> Option<PathBuf> {
-    match slot.as_mut() {
-        Some(stall) if stall.id == id => {
-            stall.sample_done = true;
-            stall.report.clone()
+/// A stall's sample has ended. `main` is the main thread's stack when the
+/// file is complete, `None` when the sample failed or had no main thread in
+/// it. A hang report that waits for the stack is taken out of the state
+/// here, by this one place, and the stack goes into it.
+fn finish_sample(state: &Mutex<FirstSample>, into: &Path, main: Option<String>) {
+    let waiting = {
+        let mut first = lock_state(state);
+        first.ended = Some(main.is_some());
+        first.report.take()
+    };
+    let Some(report) = waiting else { return };
+    match main {
+        Some(main) => {
+            keep_first_sample(into, &report);
+            append_stack(&report, FIRST_SAMPLE, &main);
         }
-        _ => None,
+        None => append_stack(&report, FIRST_SAMPLE, FIRST_FAILED),
     }
-}
-
-/// The finished sample of a stall, the only one a hang report quotes as
-/// its first: `None` for a stall whose sample is not finished or was never
-/// started.
-fn first_sample_of(stall: Option<&Stall>) -> Option<PathBuf> {
-    stall
-        .filter(|stall| stall.sample_done)
-        .and_then(|stall| stall.sample_file.clone())
 }
 
 /// The title of a hang report's first stack.
 const FIRST_SAMPLE: &str = "The main thread two seconds into the stall (sample 1)";
 
-/// What a hang report says beyond its summary. `samples`: this system
-/// can give the threads' stacks.
-fn hang_detail(began_in: &str, now_in: &str, samples: bool) -> String {
+/// The text of a hang report's first stack when its sample failed.
+const FIRST_FAILED: &str = "The first sample could not be taken, so there is no stack from it.";
+
+/// What a hang report says beyond its summary. `first`: the file of the
+/// stall's sample, when one was started for it. `samples`: this system can
+/// give the threads' stacks.
+fn hang_detail(began_in: &str, now_in: &str, first: Option<&str>, samples: bool) -> String {
     let mut detail = format!(
         "The main thread has answered no beat for {} s. It was in the phase `{began_in}` when the stall began and is in `{now_in}` now. The snapshot below is the last one it published before it stopped.",
         HANG.as_secs()
     );
-    detail.push_str(if samples {
-        " Every thread's stack is in two files beside this report, named after it: `-sample-1.txt`, taken two seconds into the stall (missing when a sample had been taken within the minute before), and `-sample-2.txt`, taken at the hang. The main thread's part of each is under Stacks; one that had not finished when this was written is added at the end."
-    } else {
-        " This system has no tool for the threads' stacks: the phase is all there is."
-    });
+    if !samples {
+        detail.push_str(
+            " This system has no tool for the threads' stacks: the phase is all there is.",
+        );
+        return detail;
+    }
+    match first {
+        Some(file) => detail.push_str(&format!(
+            " The first sample was taken two seconds into the stall, as `{file}`, and is copied to `-sample-1.txt` beside this report. Its main thread's stack is under Stacks when it had finished before this was written; a sample that had not finished is added at the end of this report when it finishes, and a line there says so if it could not be taken."
+        )),
+        None => detail.push_str(
+            " No first sample was taken for this stall, as one had been taken within the minute before, so there is no `-sample-1.txt`.",
+        ),
+    }
+    detail.push_str(" The second sample, `-sample-2.txt`, was taken at the hang and is added at the end of this report when it finishes.");
     detail
 }
 
@@ -338,26 +375,84 @@ fn keep_first_sample(stall_sample: &Path, report: &Path) -> Option<PathBuf> {
     std::fs::copy(stall_sample, &first).ok().map(|_| first)
 }
 
-fn hang() {
-    let now_in = super::phase();
-    let (began_in, sample) = match stall_slot().as_ref() {
-        Some(stall) => (stall.phase, first_sample_of(Some(stall))),
-        None => (now_in, None),
-    };
-    // The stall's sample, when it has finished; when it has not, its
-    // thread adds it to the report (see `start_sample`).
-    let mut stacks = Vec::new();
-    if let Some(main) = sample
-        .as_deref()
-        .and_then(|path| std::fs::read_to_string(path).ok())
+/// The first sample's stacks as a hang report is written, for a sample that
+/// has ended (`ended`) or not. A failed one is quoted as failed; a running
+/// one has none yet.
+fn first_stacks(ended: Option<bool>, file: &Path) -> Vec<Stack> {
+    match ended {
+        Some(true) => main_of(file)
+            .map(|text| Stack {
+                title: FIRST_SAMPLE.to_string(),
+                text,
+            })
+            .into_iter()
+            .collect(),
+        Some(false) => vec![Stack {
+            title: FIRST_SAMPLE.to_string(),
+            text: FIRST_FAILED.to_string(),
+        }],
+        None => Vec::new(),
+    }
+}
+
+/// The main thread's stack out of a sample's file, when it can be read.
+fn main_of(file: &Path) -> Option<String> {
+    std::fs::read_to_string(file)
+        .ok()
         .as_deref()
         .and_then(system::main_thread_part)
-    {
-        stacks.push(Stack {
-            title: FIRST_SAMPLE.to_string(),
-            text: main,
-        });
+}
+
+/// A hang report has been written. A sample that was running then gets the
+/// report: its thread adds the stack when it ends. A sample that ended after
+/// the first look (`ended` was `None`) and ended before this, has no thread
+/// left to add it, so it is added here. The lock decides which: the report
+/// is set only while the sample runs, and the thread takes it only then.
+fn settle_first_sample(sample: &Sample, ended: Option<bool>, report: &Path) {
+    let late = {
+        let mut first = lock_state(&sample.state);
+        if first.ended.is_none() {
+            first.report = Some(report.to_path_buf());
+        }
+        first.ended
+    };
+    match (ended, late) {
+        // Ended before the report was written: its stack is already among
+        // the report's stacks, and only the copy is left to make.
+        (Some(ok), _) => keep_if_complete(sample, Some(ok), report),
+        // Ended after the first look but before the report was attached: no
+        // thread is left to add it, so the hang adds it here.
+        (None, Some(ok)) => {
+            keep_if_complete(sample, Some(ok), report);
+            if ok {
+                if let Some(main) = main_of(&sample.file) {
+                    append_stack(report, FIRST_SAMPLE, &main);
+                }
+            } else {
+                append_stack(report, FIRST_SAMPLE, FIRST_FAILED);
+            }
+        }
+        // Still running: the thread that ends it adds the stack.
+        (None, None) => {}
     }
+}
+
+/// Copies a stall's sample to the report when it ended well.
+fn keep_if_complete(sample: &Sample, ended: Option<bool>, report: &Path) {
+    if ended == Some(true) {
+        keep_first_sample(&sample.file, report);
+    }
+}
+
+fn hang(stall: Option<&Stall>) {
+    let now_in = super::phase();
+    let began_in = stall.map_or(now_in, |stall| stall.phase);
+    let sample = stall.and_then(|stall| stall.sample.as_ref());
+    // The sample's state as the report is written; what it quotes is the
+    // same state, or a stack added later by `settle_first_sample`.
+    let ended = ended_of(sample);
+    let stacks = sample.map_or_else(Vec::new, |sample| first_stacks(ended, &sample.file));
+    let first = sample.map(|sample| file_name(&sample.file));
     let report = super::report(
         IncidentKind::Hang,
         &format!(
@@ -365,7 +460,12 @@ fn hang() {
             HANG.as_secs()
         ),
         ReportParts {
-            detail: hang_detail(began_in, now_in, cfg!(target_os = "macos")),
+            detail: hang_detail(
+                began_in,
+                now_in,
+                first.as_deref(),
+                cfg!(target_os = "macos"),
+            ),
             snapshot: super::last_snapshot(),
             pointer_test: None,
             stacks,
@@ -374,29 +474,11 @@ fn hang() {
         },
     );
     let Some(report) = report else { return };
-    // Set before the copy, under the lock the sample's thread takes: a
-    // sample that finishes from here on finds the report and copies itself.
-    let finished = {
-        let mut slot = stall_slot();
-        match slot.as_mut() {
-            Some(stall) => {
-                stall.report = Some(report.clone());
-                first_sample_of(Some(stall))
-            }
-            None => sample.clone(),
-        }
-    };
-    if let Some(stall_sample) = &finished {
-        keep_first_sample(stall_sample, &report);
-        // It finished while the report was being written: quoted now.
-        if sample.is_none()
-            && let Some(main) = std::fs::read_to_string(stall_sample)
-                .ok()
-                .as_deref()
-                .and_then(system::main_thread_part)
-        {
-            append_stack(&report, FIRST_SAMPLE, &main);
-        }
+    if let Some(stall) = stall {
+        attach_report(stall.id, &report);
+    }
+    if let Some(sample) = sample {
+        settle_first_sample(sample, ended, &report);
     }
     if cfg!(target_os = "macos") {
         let into = sample_beside(&report, 2);
@@ -408,40 +490,67 @@ fn hang() {
     }
 }
 
+/// Records the hang report in the slot, when the stall is still the one
+/// there. Taken as a statement of its own, so no lock is held across I/O.
+fn attach_report(id: u64, report: &Path) {
+    let mut slot = stall_slot();
+    if let Some(stall) = slot.as_mut().filter(|stall| stall.id == id) {
+        stall.report = Some(report.to_path_buf());
+    }
+}
+
 /// A stall that ended: an incident, or the end of a hang already reported.
 fn record(stall: &Stall, stalled: Duration) {
     if stall.report.is_some() {
         super::journal(
             "shell",
-            format!("the hang ended after {:.1} s", stalled.as_secs_f64()),
+            format!(
+                "the hang ended after {:.1} s{}",
+                stalled.as_secs_f64(),
+                sample_clause(sample_named(stall))
+            ),
         );
     } else {
         super::incident(IncidentKind::Stall, &stall_text(stall, stalled), false);
     }
 }
 
+/// The stall's sample as a summary names it: its file, and whether it has
+/// finished. `None` when none was started or it failed (it names no file).
+fn sample_named(stall: &Stall) -> Option<(&Path, bool)> {
+    let sample = stall.sample.as_ref()?;
+    match ended_of(Some(sample)) {
+        None => Some((sample.file.as_path(), false)),
+        Some(true) => Some((sample.file.as_path(), true)),
+        Some(false) => None,
+    }
+}
+
 /// The summary of a stall that ended after `stalled`: its sample, when one
-/// was started, is named whether or not it has finished.
+/// was started and did not fail, is named whether or not it has finished.
 fn stall_text(stall: &Stall, stalled: Duration) -> String {
-    let sample = stall
-        .sample_file
-        .as_deref()
-        .map(|file| (file, stall.sample_done));
-    stall_summary(stalled, stall.phase, sample)
+    stall_summary(stalled, stall.phase, sample_named(stall))
 }
 
 /// `sample`: the file a sample was started into, and whether it has finished.
 fn stall_summary(stalled: Duration, phase: &str, sample: Option<(&Path, bool)>) -> String {
-    let mut text = format!("stall {:.1} s in {phase}", stalled.as_secs_f64());
+    format!(
+        "stall {:.1} s in {phase}{}",
+        stalled.as_secs_f64(),
+        sample_clause(sample)
+    )
+}
+
+/// The clause that names a stall's sample, empty when there is none.
+fn sample_clause(sample: Option<(&Path, bool)>) -> String {
     match sample {
-        Some((file, true)) => text.push_str(&format!(", sample: {}", file_name(file))),
-        Some((file, false)) => text.push_str(&format!(
+        Some((file, true)) => format!(", sample: {}", file_name(file)),
+        Some((file, false)) => format!(
             ", sample (being written when this was recorded): {}",
             file_name(file)
-        )),
-        None => {}
+        ),
+        None => String::new(),
     }
-    text
 }
 
 fn sample_due(last: Option<Instant>, now: Instant) -> bool {
@@ -688,18 +797,31 @@ mod tests {
         );
     }
 
-    /// A stall begun at `began` in `phase` whose sample is `sample_file`,
-    /// finished or not.
-    fn stall_with(sample_file: Option<&str>, sample_done: bool) -> Stall {
+    /// A sample planned into `file` whose state has `ended`.
+    fn sample_at(file: &Path, ended: Option<bool>) -> Sample {
+        Sample {
+            file: file.to_path_buf(),
+            state: Arc::new(Mutex::new(FirstSample {
+                ended,
+                report: None,
+            })),
+        }
+    }
+
+    /// A stall begun in `frame` with `sample` as its sample, or none.
+    fn stall_with(sample: Option<Sample>) -> Stall {
         Stall {
             id: 1,
             began: Instant::now(),
             phase: "frame",
-            sample_file: sample_file.map(|name| PathBuf::from(format!("/d/{name}"))),
-            sample_done,
+            sample,
             report: None,
         }
     }
+
+    /// A sample of a stall that is a real main thread's stack in a complete
+    /// file, as `sample` writes one (the main thread's part is `879 start`).
+    const SAMPLE_FILE: &str = "Call graph:\n    879 Thread_237812803   DispatchQueue_1: com.apple.main-thread  (serial)\n      879 start\n\nTotal number in stack (recursive counted multiple, when >=5):\n";
 
     #[test]
     fn a_look_whose_own_work_took_five_seconds_is_not_a_suspension() {
@@ -741,7 +863,10 @@ mod tests {
 
     #[test]
     fn a_stall_that_ends_before_its_sample_finishes_names_the_planned_file() {
-        let stall = stall_with(Some("stall-20261202-153127-sample.txt"), false);
+        let stall = stall_with(Some(sample_at(
+            Path::new("/d/stall-20261202-153127-sample.txt"),
+            None,
+        )));
         assert_eq!(
             stall_text(&stall, Duration::from_millis(2600)),
             "stall 2.6 s in frame, sample (being written when this was recorded): stall-20261202-153127-sample.txt"
@@ -750,7 +875,10 @@ mod tests {
 
     #[test]
     fn a_stall_that_ends_after_its_sample_finishes_names_the_file_as_finished() {
-        let stall = stall_with(Some("stall-20261202-153127-sample.txt"), true);
+        let stall = stall_with(Some(sample_at(
+            Path::new("/d/stall-20261202-153127-sample.txt"),
+            Some(true),
+        )));
         assert_eq!(
             stall_text(&stall, Duration::from_millis(2600)),
             "stall 2.6 s in frame, sample: stall-20261202-153127-sample.txt"
@@ -759,7 +887,7 @@ mod tests {
 
     #[test]
     fn a_stall_for_which_no_sample_was_started_names_none() {
-        let stall = stall_with(None, false);
+        let stall = stall_with(None);
         assert_eq!(
             stall_text(&stall, Duration::from_millis(2600)),
             "stall 2.6 s in frame"
@@ -767,56 +895,41 @@ mod tests {
     }
 
     #[test]
-    fn a_sample_that_finishes_after_its_stall_ended_and_another_began_is_not_attached() {
-        let mut slot = None;
-        let began = Instant::now();
-        assert!(begin_stall(&mut slot, stall_with(Some("first.txt"), false)));
-        // Stall 1 ends while its sample is still running.
-        slot.take();
-        assert!(begin_stall(
-            &mut slot,
-            Stall {
-                id: 2,
-                began,
-                ..stall_with(Some("second.txt"), false)
-            }
-        ));
-        // Stall 1's sample finishes now.
-        assert_eq!(sample_finished(&mut slot, 1), None);
-        let second = slot.as_ref().expect("stall 2 is still there");
-        assert_eq!(second.id, 2);
-        assert!(
-            !second.sample_done,
-            "stall 1's sample must not count as stall 2's"
+    fn a_failed_sample_names_no_file() {
+        let stall = stall_with(Some(sample_at(
+            Path::new("/d/stall-20261202-153127-sample.txt"),
+            Some(false),
+        )));
+        assert_eq!(
+            stall_text(&stall, Duration::from_millis(2600)),
+            "stall 2.6 s in frame"
         );
-        assert_eq!(second.sample_file, Some(PathBuf::from("/d/second.txt")));
-        assert_eq!(second.report, None);
-        // A hang report for stall 2 would take no stack from stall 1's sample.
-        assert_eq!(first_sample_of(slot.as_ref()), None);
     }
 
     #[test]
-    fn a_finished_sample_of_the_stall_in_the_slot_is_its_first_stack() {
-        let mut slot = None;
-        begin_stall(&mut slot, stall_with(Some("first.txt"), false));
-        assert_eq!(sample_finished(&mut slot, 1), None, "no hang report yet");
-        assert_eq!(
-            first_sample_of(slot.as_ref()),
-            Some(PathBuf::from("/d/first.txt"))
-        );
+    fn a_sample_that_finishes_touches_only_its_own_stall() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = sample_at(&dir.path().join("first.txt"), None);
+        let second = sample_at(&dir.path().join("second.txt"), None);
+        std::fs::write(&first.file, SAMPLE_FILE).unwrap();
+        // Stall 1's sample finishes while stall 2 is another stall, running its own.
+        finish_sample(&first.state, &first.file, Some("879 start".to_string()));
+        assert_eq!(lock_state(&first.state).ended, Some(true));
+        assert_eq!(lock_state(&second.state).ended, None);
+        assert_eq!(lock_state(&second.state).report, None);
     }
 
     #[test]
     fn a_stall_begun_while_one_is_unanswered_keeps_that_stall_and_its_report() {
         let mut slot = None;
-        let mut first = stall_with(Some("first.txt"), true);
+        let mut first = stall_with(Some(sample_at(Path::new("/d/first.txt"), Some(true))));
         first.report = Some(PathBuf::from("/d/hang.md"));
         assert!(begin_stall(&mut slot, first));
         assert!(!begin_stall(
             &mut slot,
             Stall {
                 id: 2,
-                ..stall_with(None, false)
+                ..stall_with(None)
             }
         ));
         let kept = slot.as_ref().expect("stall 1 is kept");
@@ -901,12 +1014,141 @@ mod tests {
 
     #[test]
     fn a_hang_says_where_its_samples_are() {
-        let mac = hang_detail("pump/engine.spin", "pump/engine.spin", true);
+        let mac = hang_detail(
+            "pump/engine.spin",
+            "pump/engine.spin",
+            Some("stall-20261202-153114-sample.txt"),
+            true,
+        );
         assert!(mac.contains("no beat for 15 s"));
         assert!(mac.contains("`pump/engine.spin`"));
         assert!(mac.contains("-sample-1.txt") && mac.contains("-sample-2.txt"));
-        let other = hang_detail("frame", "idle", false);
+        let other = hang_detail("frame", "idle", None, false);
         assert!(other.contains("`frame`") && other.contains("`idle`"));
         assert!(!other.contains("-sample-"));
+    }
+
+    #[test]
+    fn the_hang_detail_says_what_the_first_sample_is_in_each_case() {
+        // Started: the stall's own file is named, and a sample that had not
+        // finished when the report was written is said to be added later.
+        let started = hang_detail(
+            "frame",
+            "frame",
+            Some("stall-20261202-153114-sample.txt"),
+            true,
+        );
+        assert!(started.contains("`stall-20261202-153114-sample.txt`"));
+        assert!(started.contains("copied to `-sample-1.txt`"));
+        assert!(started.contains("had not finished"));
+        // Not started, one having been taken within the minute: said so.
+        let unstarted = hang_detail("frame", "frame", None, true);
+        assert!(unstarted.contains("No first sample was taken"));
+        assert!(unstarted.contains("taken within the minute before"));
+        assert!(!unstarted.contains("copied to `-sample-1.txt`"));
+    }
+
+    #[test]
+    fn a_sample_that_ends_after_its_hang_is_written_adds_its_stack_to_the_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = dir.path().join("20261202-153127-hang.md");
+        std::fs::write(&report, "# Hang\n").unwrap();
+        let sample = sample_at(&dir.path().join("stall-20261202-153114-sample.txt"), None);
+        // The report is written while the sample runs: it waits for the stack.
+        let before = first_stacks(None, &sample.file);
+        assert!(before.is_empty());
+        settle_first_sample(&sample, None, &report);
+        // The sample ends: its thread finds the report and adds the stack.
+        std::fs::write(&sample.file, SAMPLE_FILE).unwrap();
+        finish_sample(&sample.state, &sample.file, main_of(&sample.file));
+        let text = std::fs::read_to_string(&report).unwrap();
+        assert_eq!(text.matches(FIRST_SAMPLE).count(), 1);
+        assert!(text.contains("879 start"));
+        assert!(sample_beside(&report, 1).exists());
+        assert_eq!(lock_state(&sample.state).report, None, "taken once");
+    }
+
+    #[test]
+    fn a_sample_that_ends_before_its_hang_is_written_is_quoted_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = dir.path().join("20261202-153127-hang.md");
+        std::fs::write(&report, "# Hang\n").unwrap();
+        let sample = sample_at(&dir.path().join("stall-20261202-153114-sample.txt"), None);
+        std::fs::write(&sample.file, SAMPLE_FILE).unwrap();
+        finish_sample(&sample.state, &sample.file, main_of(&sample.file));
+        // Written after the end: the stack is in the report's own stacks.
+        let quoted = first_stacks(Some(true), &sample.file);
+        assert_eq!(quoted.len(), 1);
+        assert!(quoted[0].text.contains("879 start"));
+        let before = std::fs::read_to_string(&report).unwrap();
+        settle_first_sample(&sample, Some(true), &report);
+        assert_eq!(std::fs::read_to_string(&report).unwrap(), before);
+        assert!(sample_beside(&report, 1).exists());
+    }
+
+    #[test]
+    fn a_sample_that_ends_just_as_its_hang_is_written_is_added_by_the_hang_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = dir.path().join("20261202-153127-hang.md");
+        std::fs::write(&report, "# Hang\n").unwrap();
+        let sample = sample_at(&dir.path().join("stall-20261202-153114-sample.txt"), None);
+        std::fs::write(&sample.file, SAMPLE_FILE).unwrap();
+        // The sample ends first, while no report is attached: its thread
+        // has nothing to add to. The hang was written reading it as running,
+        // so when it attaches the report, the hang adds the stack itself.
+        finish_sample(&sample.state, &sample.file, main_of(&sample.file));
+        settle_first_sample(&sample, None, &report);
+        let text = std::fs::read_to_string(&report).unwrap();
+        assert_eq!(text.matches(FIRST_SAMPLE).count(), 1);
+        assert!(text.contains("879 start"));
+        assert!(sample_beside(&report, 1).exists());
+        assert_eq!(lock_state(&sample.state).report, None);
+    }
+
+    #[test]
+    fn a_stall_that_never_became_a_hang_touches_no_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let sample = sample_at(&dir.path().join("stall-20261202-153114-sample.txt"), None);
+        std::fs::write(&sample.file, SAMPLE_FILE).unwrap();
+        finish_sample(&sample.state, &sample.file, main_of(&sample.file));
+        // No hang report was ever attached: nothing was added and no
+        // first-sample file was made beside any report.
+        assert_eq!(lock_state(&sample.state).ended, Some(true));
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 1, "{names:?}");
+    }
+
+    #[test]
+    fn a_failed_sample_touches_a_waiting_report_by_one_line_and_copies_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = dir.path().join("20261202-153127-hang.md");
+        std::fs::write(&report, "# Hang\n").unwrap();
+        let sample = sample_at(&dir.path().join("stall-20261202-153114-sample.txt"), None);
+        settle_first_sample(&sample, None, &report);
+        finish_sample(&sample.state, &sample.file, None);
+        let text = std::fs::read_to_string(&report).unwrap();
+        assert_eq!(text.matches(FIRST_FAILED).count(), 1);
+        assert!(!sample_beside(&report, 1).exists());
+        assert_eq!(lock_state(&sample.state).ended, Some(false));
+    }
+
+    #[test]
+    fn a_failed_sample_quoted_by_a_hang_copies_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = dir.path().join("20261202-153127-hang.md");
+        std::fs::write(&report, "# Hang\n").unwrap();
+        let sample = sample_at(
+            &dir.path().join("stall-20261202-153114-sample.txt"),
+            Some(false),
+        );
+        let quoted = first_stacks(Some(false), &sample.file);
+        assert_eq!(quoted.len(), 1);
+        assert_eq!(quoted[0].text, FIRST_FAILED);
+        settle_first_sample(&sample, Some(false), &report);
+        assert_eq!(std::fs::read_to_string(&report).unwrap(), "# Hang\n");
+        assert!(!sample_beside(&report, 1).exists());
     }
 }
