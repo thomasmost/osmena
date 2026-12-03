@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use egui::{Event, Key, Modifiers};
 use osmena_core::diagnostics::{Finding, Severity};
+use osmena_core::dispatch;
 
 use super::drag_tests::{Rig, within_limit};
 use super::*;
@@ -1158,5 +1159,115 @@ fn at_1100_by_500_the_head_and_the_owner_read_whole_and_the_list_keeps_three_row
             visible >= 3,
             "the list shows at least three rows: {visible}"
         );
+    });
+}
+
+/// A rig whose address bar has the keyboard and whose history knows one
+/// site, with "si" typed: the suggestions are showing.
+fn suggesting() -> Rig {
+    let mut rig = Rig::new(2);
+    rig.browser.history.record(
+        &Url::parse("https://site9.example/").unwrap(),
+        "Site nine",
+        100,
+    );
+    rig.state.focus_address = true;
+    rig.frame(Vec::new());
+    rig.frame(Vec::new());
+    for c in "si".chars() {
+        rig.frame(vec![Event::Text(c.to_string())]);
+    }
+    assert!(rig.state.suggest.open, "the suggestions are showing");
+    rig
+}
+
+#[test]
+fn the_holds_list_everything_that_keeps_the_pointer_from_the_page() {
+    within_limit(|| {
+        let mut rig = Rig::new(3);
+        assert!(rig.state.pointer_holds(false).is_empty());
+        assert!(!rig.state.popup_open());
+        assert_eq!(
+            rig.state.pointer_holds(true),
+            vec![PointerHold::ChromePopup]
+        );
+        assert!(
+            !rig.state.popup_open(),
+            "egui's own popups are the window's to ask about"
+        );
+        rig.state.open_launcher();
+        assert_eq!(rig.state.pointer_holds(false), vec![PointerHold::Launcher]);
+        assert!(rig.state.popup_open());
+        rig.state.close_launcher();
+        rig.state.open_diagnostics();
+        assert_eq!(
+            rig.state.pointer_holds(false),
+            vec![PointerHold::Diagnostics]
+        );
+    });
+}
+
+/// The folder's last tabs are closed by a key (a command, no pointer)
+/// while its list is open: the list is closed in the next frame, and the
+/// drop is reported.
+#[test]
+fn a_folder_list_closes_when_its_folder_leaves_the_window() {
+    within_limit(|| {
+        let mut rig = Rig::new(4);
+        rig.folder(1, &[2, 3], false);
+        let chip = rig.chip_rect(1).center();
+        rig.press(chip);
+        rig.release(chip);
+        assert_eq!(
+            rig.state.pointer_holds(false),
+            vec![PointerHold::FolderList(FolderId(1))]
+        );
+        assert!(rig.state.take_dropped_holds().is_empty());
+        dispatch(&mut rig.browser, &Command::CloseTab(TabId(2)));
+        dispatch(&mut rig.browser, &Command::CloseTab(TabId(3)));
+        assert!(
+            rig.browser.windows[0].folders.is_empty(),
+            "the folder went with its tabs"
+        );
+        rig.frame(Vec::new());
+        assert!(rig.state.pointer_holds(false).is_empty());
+        assert_eq!(
+            rig.state.take_dropped_holds(),
+            vec![PointerHold::FolderList(FolderId(1))]
+        );
+        assert!(rig.state.take_dropped_holds().is_empty(), "reported once");
+    });
+}
+
+#[test]
+fn the_suggestions_close_when_the_window_enters_full_screen() {
+    within_limit(|| {
+        let mut rig = suggesting();
+        rig.browser.windows[0].fullscreen = true;
+        rig.frame(Vec::new());
+        assert!(!rig.state.suggest.open);
+        assert!(rig.state.pointer_holds(false).is_empty());
+        assert_eq!(
+            rig.state.take_dropped_holds(),
+            vec![PointerHold::Suggestions]
+        );
+    });
+}
+
+#[test]
+fn a_folder_list_closes_when_the_window_enters_full_screen() {
+    within_limit(|| {
+        let mut rig = Rig::new(4);
+        rig.folder(1, &[2, 3], false);
+        let chip = rig.chip_rect(1).center();
+        rig.press(chip);
+        rig.release(chip);
+        rig.browser.windows[0].fullscreen = true;
+        rig.frame(Vec::new());
+        assert_eq!(
+            rig.state.take_dropped_holds(),
+            vec![PointerHold::FolderList(FolderId(1))]
+        );
+        assert!(!rig.state.popup_open());
     });
 }

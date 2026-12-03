@@ -23,6 +23,7 @@ use osmena_core::{
 };
 use url::{ParseError, Url};
 
+use osmena_core::diagnostics::PointerHold;
 use osmena_core::download::{DownloadState, Downloads, describe_download};
 use osmena_core::extension::SidePanel;
 
@@ -725,6 +726,9 @@ pub struct ChromeState {
     pub downloads_open: bool,
     /// Where the downloads button was in the last frame.
     downloads_rect: Option<Rect>,
+    /// Holds on the pointer that a frame dropped because their cause
+    /// was gone, until the window asks (`take_dropped_holds`).
+    dropped_holds: Vec<PointerHold>,
 }
 
 /// The address bar's suggestions: what the user typed (the field shows
@@ -910,18 +914,65 @@ impl ChromeState {
         self.downloads_open = false;
     }
 
-    /// Something the chrome drew over the page wants every click: a
-    /// folder's drop-down list (a click anywhere else closes it, which
-    /// it can only see if egui gets the click), a prompt (modal: the
-    /// page waits for the answer), the Launch Panel or the Diagnostics
-    /// panel. egui's own popups report themselves through
-    /// `egui::Popup::is_any_open`; this covers the rest.
+    /// Every state by which the chrome keeps the pointer from the page,
+    /// in one list: the snapshot shows it, `popup_open` asks it, and
+    /// "Reset input" empties it. A click anywhere must reach egui while
+    /// one stands (to close a list, or because a prompt is modal).
+    /// `egui_popup_open` is `egui::Popup::is_any_open`, which only the
+    /// window can ask without holding egui's lock.
+    pub fn pointer_holds(&self, egui_popup_open: bool) -> Vec<PointerHold> {
+        let mut holds = Vec::new();
+        if self.prompt.is_some() {
+            holds.push(PointerHold::Prompt);
+        }
+        if self.launcher.is_some() {
+            holds.push(PointerHold::Launcher);
+        }
+        if self.diagnostics.is_some() {
+            holds.push(PointerHold::Diagnostics);
+        }
+        if let Some(folder) = self.open_folder {
+            holds.push(PointerHold::FolderList(folder));
+        }
+        if self.suggest.open {
+            holds.push(PointerHold::Suggestions);
+        }
+        if egui_popup_open {
+            holds.push(PointerHold::ChromePopup);
+        }
+        holds
+    }
+
+    /// Something of the chrome's own keeps the pointer (see
+    /// [`ChromeState::pointer_holds`]); egui's popups report themselves
+    /// through `egui::Popup::is_any_open`.
     pub fn popup_open(&self) -> bool {
-        self.open_folder.is_some()
-            || self.prompt.is_some()
-            || self.launcher.is_some()
-            || self.diagnostics.is_some()
-            || self.suggest.open
+        !self.pointer_holds(false).is_empty()
+    }
+
+    /// The holds dropped since the last call because nothing justified
+    /// them any more; the window records them.
+    pub fn take_dropped_holds(&mut self) -> Vec<PointerHold> {
+        std::mem::take(&mut self.dropped_holds)
+    }
+
+    /// Drop the holds whose cause is gone: a folder's list when the
+    /// folder has left the window (its last tab closed, or moved away)
+    /// or the window is in full screen, where no chip is drawn to close
+    /// it; the address suggestions in full screen, where no address bar
+    /// is drawn. Run at the top of every frame, before anything is
+    /// drawn, so a hold never outlives its cause by more than a frame.
+    fn drop_stale_holds(&mut self, window: &Window) {
+        if let Some(folder) = self.open_folder
+            && (window.fullscreen || !window.folders.iter().any(|f| f.id == folder))
+        {
+            self.open_folder = None;
+            self.dropped_holds.push(PointerHold::FolderList(folder));
+        }
+        if self.suggest.open && window.fullscreen {
+            self.suggest.open = false;
+            self.dropped_holds.push(PointerHold::Suggestions);
+        }
     }
 
     /// Whether something the chrome has open takes every key while it is
@@ -1214,6 +1265,7 @@ pub fn draw(
     let panel_keys = crate::diagnostics::take_keys(ui.ctx(), state);
     let mut commands = Vec::new();
     let active = window.active_tab();
+    state.drop_stale_holds(window);
     sync_address_text(state, active.id, &active.url);
     state.star_rect = None;
     state

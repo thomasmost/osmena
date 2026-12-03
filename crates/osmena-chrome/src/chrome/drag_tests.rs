@@ -163,7 +163,7 @@ impl Rig {
     }
 
     /// Tabs `tabs` (by id) in a folder, expanded or not.
-    fn folder(&mut self, id: u64, tabs: &[u64], expanded: bool) {
+    pub(super) fn folder(&mut self, id: u64, tabs: &[u64], expanded: bool) {
         let window = &mut self.browser.windows[0];
         window.folders.push(Folder {
             id: FolderId(id),
@@ -273,7 +273,7 @@ impl Rig {
     }
 
     /// Where tab `id` was drawn in the last frame.
-    fn tab_rect(&self, id: u64) -> Rect {
+    pub(super) fn tab_rect(&self, id: u64) -> Rect {
         self.ctx
             .read_response(Id::new(("tab", TabId(id))))
             .unwrap_or_else(|| panic!("tab {id} is drawn"))
@@ -281,7 +281,7 @@ impl Rig {
     }
 
     /// Where folder `id`'s chip was drawn in the last frame.
-    fn chip_rect(&self, id: u64) -> Rect {
+    pub(super) fn chip_rect(&self, id: u64) -> Rect {
         self.ctx
             .read_response(Id::new(("chip", FolderId(id))))
             .unwrap_or_else(|| panic!("the chip of folder {id} is drawn"))
@@ -348,7 +348,7 @@ impl Rig {
         self.frame(vec![Event::WindowFocused(true)]);
     }
 
-    fn moves(&self) -> Vec<Command> {
+    pub(super) fn moves(&self) -> Vec<Command> {
         self.answered
             .iter()
             .filter(|c| matches!(c, Command::MoveTabs { .. }))
