@@ -75,9 +75,12 @@ pub(crate) fn records(target: &str, level: Level, prefixes: &[String]) -> bool {
 /// it. An `@` outside an authority (in a path, or in text that is not an
 /// address) is left alone. Where in doubt the rule cuts more, never less.
 ///
-/// The function does not panic on any input, and its time grows no faster
-/// than the text's length times its logarithm: the run ends and the `?`/`#`
-/// marks are listed once and looked up by binary search.
+/// The function does not panic on any input. Its time grows no faster than
+/// the text's length times its logarithm. The script pre-pass
+/// (`cut_script_addresses`) is linear: it looks at each colon once, and its
+/// search never goes back over text it has passed. The address steps are
+/// n·log n: the run ends and the `?`/`#` marks are listed once, and each
+/// `://` looks them up by binary search.
 pub(crate) fn scrub(text: &str) -> String {
     scrub_addresses(&cut_script_addresses(text))
 }
@@ -140,18 +143,25 @@ fn scrub_addresses(text: &str) -> String {
 
 /// `text` with each `data:` and `javascript:` address cut to its scheme
 /// (see [`scrub`]). The cut runs to the end of the line, which is kept.
+///
+/// One pass over the colons: each colon is looked at once, and the search
+/// for the next one starts where the last search ended, so the time is
+/// linear in the text's length.
 fn cut_script_addresses(text: &str) -> String {
-    let lower = text.to_ascii_lowercase();
     let mut out = String::with_capacity(text.len());
-    // `copied` is where the text not yet written to `out` starts.
+    // `copied` is where the text not yet written to `out` starts, and `from`
+    // is where the search for the next colon starts.
     let mut copied = 0;
     let mut from = 0;
-    while let Some((at, token)) = next_script_token(&lower, from) {
-        let after = at + token.len();
-        let starts_token = text[..at]
-            .chars()
-            .next_back()
-            .is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.')));
+    while let Some(found) = text[from..].find(':') {
+        let colon = from + found;
+        let after = colon + 1;
+        let starts_token = script_token_start(text, colon, from).is_some_and(|start| {
+            text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.')))
+        });
         let followed = text[after..]
             .chars()
             .next()
@@ -170,14 +180,15 @@ fn cut_script_addresses(text: &str) -> String {
     out
 }
 
-/// The earliest `data:` or `javascript:` in `lower` (the text in ASCII
-/// lower case, which keeps its byte offsets) at or after `from`, with the
-/// token that was found.
-fn next_script_token(lower: &str, from: usize) -> Option<(usize, &'static str)> {
-    ["data:", "javascript:"]
-        .into_iter()
-        .filter_map(|token| lower[from..].find(token).map(|p| (from + p, token)))
-        .min_by_key(|&(at, _)| at)
+/// Where the `data:` or `javascript:` token ends at the colon at `colon`
+/// starts, if it does and starts at or after `from`. The words match in
+/// ASCII without regard to case, so the byte offsets are the text's.
+fn script_token_start(text: &str, colon: usize, from: usize) -> Option<usize> {
+    let before = &text.as_bytes()[..colon];
+    ["data", "javascript"].into_iter().find_map(|word| {
+        let start = colon.checked_sub(word.len())?;
+        (start >= from && before[start..].eq_ignore_ascii_case(word.as_bytes())).then_some(start)
+    })
 }
 
 /// The body of an address (the text after its `://`, with no query or
@@ -597,11 +608,22 @@ mod tests {
         assert!(!out.contains("secret"), "{out}");
     }
 
+    /// About a megabyte of `unit`, repeated whole.
+    fn megabyte_of(unit: &str) -> String {
+        unit.repeat((1 << 20) / unit.len() + 1)
+    }
+
     #[test]
     fn scrub_returns_within_a_second_on_long_repeats_and_runs() {
         let inputs = [
             "://".repeat(10_000),
             format!("https://{}", "a".repeat(10_000)),
+            megabyte_of("xdata:"),
+            megabyte_of("data: "),
+            megabyte_of("data:x\n"),
+            megabyte_of("javascript:"),
+            megabyte_of(":"),
+            format!("{} data:x", "a".repeat(1 << 20)),
         ];
         for input in &inputs {
             let started = std::time::Instant::now();
@@ -613,6 +635,107 @@ mod tests {
                 input.len()
             );
             assert!(!out.is_empty());
+        }
+    }
+
+    /// The script cut as it was first written, kept as the reference the
+    /// linear pass must match: each `data:` or `javascript:` is found by
+    /// searching the rest of the text from the end of the last cut.
+    fn reference_cut_script_addresses(text: &str) -> String {
+        let lower = text.to_ascii_lowercase();
+        let mut out = String::with_capacity(text.len());
+        let mut copied = 0;
+        let mut from = 0;
+        while let Some((at, token)) = reference_next_script_token(&lower, from) {
+            let after = at + token.len();
+            let starts_token = text[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.')));
+            let followed = text[after..]
+                .chars()
+                .next()
+                .is_some_and(|c| !c.is_whitespace());
+            if starts_token && followed {
+                let end = text[after..].find('\n').map_or(text.len(), |p| after + p);
+                out.push_str(&text[copied..after]);
+                out.push('…');
+                copied = end;
+                from = end;
+            } else {
+                from = after;
+            }
+        }
+        out.push_str(&text[copied..]);
+        out
+    }
+
+    /// The earliest `data:` or `javascript:` in `lower` at or after `from`.
+    fn reference_next_script_token(lower: &str, from: usize) -> Option<(usize, &'static str)> {
+        ["data:", "javascript:"]
+            .into_iter()
+            .filter_map(|token| lower[from..].find(token).map(|p| (from + p, token)))
+            .min_by_key(|&(at, _)| at)
+    }
+
+    /// `count` strings joined from pieces the script rule reads, by a
+    /// xorshift generator with a fixed seed, so the same strings come each run.
+    fn script_strings(count: usize) -> Vec<String> {
+        let pieces: &[&str] = &[
+            "data:",
+            "DATA:",
+            "Data:",
+            "javascript:",
+            "JavaScript:",
+            "data",
+            "xdata:",
+            "mydata:",
+            "x-data:",
+            "a.data:",
+            "_data:",
+            "data: ",
+            "javascript: ",
+            "\n",
+            " ",
+            "\"",
+            "'",
+            "<",
+            "é",
+            "…",
+            ":",
+            "a",
+            "1",
+            "x",
+            "/",
+            "?",
+        ];
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut pick = move |n: usize| -> usize {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let mut out = Vec::with_capacity(count);
+        for _ in 0..count {
+            let len = pick(24);
+            let mut text = String::new();
+            for _ in 0..len {
+                text.push_str(pieces[pick(pieces.len())]);
+            }
+            out.push(text);
+        }
+        out
+    }
+
+    #[test]
+    fn the_linear_script_cut_matches_the_reference_on_generated_text() {
+        for text in script_strings(400) {
+            assert_eq!(
+                cut_script_addresses(&text),
+                reference_cut_script_addresses(&text),
+                "input {text:?}"
+            );
         }
     }
 }
