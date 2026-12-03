@@ -975,7 +975,9 @@ No engine is needed; the workspace builds in under a minute.
   it). `Guarded::end` returns an `Ended` that says whether the shutdown or the
   drop panicked; `Shell::end_closing` (`reap` and `exiting`) and `Settles::end`
   journal such a panic and set `failed` (`panicked_ending`), so the exit code
-  is a failure, and nothing is opened for the profile. A refusal on the last
+  is a failure. A closing profile stays closed; a faulted profile whose old
+  instance panics as it is dropped is still reopened if its fault says so,
+  and the exit code is a failure all the same. A refusal on the last
   try (or a panic in the reopening), and a fault that stays closed, are told to
   the front profile as a notice (`Shell::tell_not_reopened`, `Unopened`: one
   sentence per cause; `ProfileApp::notify` keeps a notice already shown and
@@ -1047,7 +1049,9 @@ and the profile is marked closing before any of that runs
 (`ProfileApp::closing`, read by `Guarded::turn` before the teardown), so a
 fault from then on ends the profile and does not reopen it. A panic in a
 profile's final shutdown or drop is reported by `Guarded::end` and makes
-the browser's exit code a failure (`Shell::end_closing`, `panicked_ending`).
+the browser's exit code a failure (`Shell::end_closing`, `panicked_ending`);
+so does a panic as a faulted profile's old instance is dropped, and that
+profile is still reopened if its fault says so.
 A reopening that is refused on its last try, or panics, and a profile that
 stays closed after a second fault, are each told to the front profile as a
 notice, in one of two sentences (`reopen_refused_text`, `Unopened`); a
@@ -1058,9 +1062,9 @@ no minimum height). A notice names the report's path in full
 (`restart_notice`). The hook's call that leaves the panic's note is tested
 through the installed hook (`diagnostics/panic.rs`).
 
-**Verified**: at the last commit that changes code (`0dca1fa`, which changes
-one comment in a test; the code commits are `6765133` for the chrome and
-`c965fab` for the shell). The gate was run on that tree, and the counts are
+**Verified**: at `0dca1fa` (the code commits before it are `6765133` for the
+chrome and `c965fab` for the shell; the commits after it change only these
+documents and one doc comment). The gate was run on that tree, and the counts are
 its own:
 
 - `cargo fmt --all --check`: clean.

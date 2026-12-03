@@ -775,7 +775,8 @@ reopened, having faulted again within a minute", or "could not be reopened
 after a fault". A notice already shown stays, with the new one after it.
 A fault that ends a closing profile makes the exit code a failure, and so
 does a panic in a profile's final shutdown or drop, even when other
-profiles stay open; with nothing left open or waiting to be reopened, the
+profiles stay open. A panic as a faulted profile's old instance is dropped
+does too, and that profile is still reopened if its fault says so. With nothing left open or waiting to be reopened, the
 browser ends with a failure code.
 A panic outside a profile's turn still ends the process; its report is
 still written. So does a panic that reaches the boundary of a callback

@@ -1076,7 +1076,9 @@ impl<E: Engine> Shell<E> {
     }
 
     /// A profile whose last turn or drop panicked as it ended: the
-    /// browser ends with a failure. Nothing is opened for it.
+    /// browser's exit code is a failure. This opens nothing: a closing
+    /// profile stays closed, and a faulted one whose old instance panicked
+    /// as it was dropped is still reopened by `settle` if its fault says so.
     fn panicked_ending(&mut self, name: &str, caught: Caught) {
         log::error!(
             "profile {name:?} panicked while it was ending: {}",

@@ -371,7 +371,8 @@ All notable changes to the osmena crates. The crates version together.
   gone), and a fault from then on is not reopened: the profile ends. A fault
   that ends a closing profile makes the exit code a failure, and so does a
   panic in a profile's final shutdown or drop, even when other profiles stay
-  open. A reopening refused on its last try (or that panics), and a profile
+  open, or as a faulted profile's old instance is dropped (that profile is
+  still reopened if its fault says so). A reopening refused on its last try (or that panics), and a profile
   that stays closed after a second fault, are each said in one sentence as a
   notice in the status area of the profile in front. A panic outside a
   profile's turn still ends
