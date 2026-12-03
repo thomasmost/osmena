@@ -4,6 +4,35 @@ All notable changes to the osmena crates. The crates version together.
 
 ## Unreleased
 
+### Added
+
+- `osmena_core::diagnostics::recorded_title(title, address)`: a tab's
+  title as the diagnostics may record it. A dependent that writes a
+  title to its own log or report calls it with the tab's address.
+  `UNTITLED_TITLE`, `ADDRESS_TITLE` and `TITLE_LIMIT` name what it
+  returns and its bound.
+
+### Fixed
+
+- A tab's title that is its page's address, or looks like one, is no
+  longer recorded as written. An engine reports a page with no `<title>`
+  under its own address, so the snapshot, the run log and every report
+  carried the address with its query, and a `data:` page carried its
+  whole content. Such a title is recorded as `(untitled)` when it is the
+  page's own address in any form, and as `(an address)` when it has
+  `://`, begins with a scheme such as `data:` or `javascript:`, or is one
+  word with a `/` or `?` after a host with a dot or a port. An ordinary
+  title is recorded as it is. A recorded title is one line (control
+  characters become spaces) and at most `TITLE_LIMIT` characters.
+- The scripted-quit line (`--exit-after`) and the warm-up and warming
+  log lines record a tab's title through `recorded_title` and its
+  address through `page_address`, as the snapshot does.
+- `scrub` reduces a `data:` or `javascript:` address to its scheme: the
+  token at a word start, followed by a character that is not white
+  space, is kept with its colon and the rest of its line is replaced by
+  `…`. A `data:` address may hold spaces and quotes, so the line's rest
+  goes with it.
+
 ### Changed
 
 - `PointerCapture::press` takes the time of the press.

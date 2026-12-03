@@ -915,9 +915,14 @@ No engine is needed; the workspace builds in under a minute.
   counters, the watcher's flag). A run log line is one `write` with no
   buffer, so it is in the kernel before the call that recorded it returns.
   Nothing recorded holds typed text or an unmodified key's name (`lines.rs`,
-  `key_text`), and a page address appears without its query or fragment
-  (`page_address`; a log line goes through `scrub`, whose doc says what
-  it cuts). To add: a journal line is `diagnostics::journal` where the thing
+  `key_text`), a page address appears without its query or fragment
+  (`page_address`), and a tab's title goes through `recorded_title`: its
+  page's own address is `(untitled)`, an address-like title is
+  `(an address)`, and any other title is the text the page wrote, one line
+  and bounded (the title is recorded by the owner's decision; the rule only
+  closes the address hole). A log line goes through `scrub`, whose doc says
+  what it cuts, including a `data:` or `javascript:` address to the end of
+  its line. To add: a journal line is `diagnostics::journal` where the thing
   happens; a fact comes from `Engine::diagnose`, `TabHost::diagnose` or
   `Shell::snapshot`; a finding is a rule in `osmena_core::diagnostics::findings`;
   an incident kind is `IncidentKind`. Tests: `osmena-core/src/diagnostics.rs`
@@ -1101,6 +1106,12 @@ engine is not built.
 
 **Left, and known**:
 
+- Titles are recorded: whether they should be is the owner's decision, not
+  settled here. `recorded_title` closes the address hole only: a title that
+  is, or looks like, an address is not recorded as written. It cannot catch
+  a title that paraphrases an address or embeds one in prose (a page titled
+  "Results for example.com/search?q=secret" is recorded as written), nor an
+  address in an engine's own text (a crash reason, an engine error).
 - A guest reopened after a fault loses its windows: a guest writes no
   session, so the reopening has none to restore.
 - Notices stack: a notice shown is kept with the next one after it, all

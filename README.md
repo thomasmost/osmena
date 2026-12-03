@@ -808,7 +808,17 @@ answer from the page takes the bar away.
   pass through `scrub`, which removes the user, password, query and
   fragment of each address in them. `scrub` ends an address at the first
   white space, quote, apostrophe, `<` or `>`, so an address that holds one
-  of those unencoded keeps whatever follows it.
+  of those unencoded keeps whatever follows it. A `data:` or `javascript:`
+  address in a log line is cut to its scheme, and the rest of its line goes.
+- Titles are recorded. A tab's title is the text its page wrote, and the
+  snapshot, the run log and every report carry it, in quotes, as written.
+  The one exception is a title that is its page's address (a page with no
+  `<title>` gets its own address as its title): it is recorded as
+  `(untitled)`. A title that looks like an address (it has `://`, begins
+  with `data:` or another scheme, or is one word holding a host and a path)
+  is recorded as `(an address)`. A title is one line and at most 200
+  characters (`recorded_title`). A title that paraphrases an address, or
+  that embeds one in prose, is recorded as written.
 
 ## Updates
 
