@@ -620,6 +620,10 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
         crate::process::bind_children_to_this_process();
         icon::set_dock_icon(self.brand);
         crate::diagnostics::watchdog::start(self.shared.proxy.clone());
+        #[cfg(feature = "test-hooks")]
+        crate::diagnostics::faults::announce();
+        #[cfg(not(feature = "test-hooks"))]
+        crate::diagnostics::warn_of_faults_asked();
         if let Some(delay) = self.startup.exit_after {
             let proxy = self.shared.proxy.clone();
             let _ = std::thread::Builder::new()

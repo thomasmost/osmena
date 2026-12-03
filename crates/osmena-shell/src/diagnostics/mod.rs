@@ -19,6 +19,8 @@ use osmena_core::diagnostics::{
     run_log_name,
 };
 
+#[cfg(feature = "test-hooks")]
+pub(crate) mod faults;
 pub(crate) mod lines;
 mod logger;
 pub(crate) mod post_mortem;
@@ -26,6 +28,16 @@ mod retention;
 mod run_log;
 pub(crate) mod system;
 pub(crate) mod watchdog;
+
+/// A build without the hooks was asked for a fault: say so, once.
+#[cfg(not(feature = "test-hooks"))]
+pub(crate) fn warn_of_faults_asked() {
+    if std::env::var_os("OSMENA_TEST_FAULT").is_some() {
+        log::warn!(
+            "OSMENA_TEST_FAULT is set, but this build has no test hooks: build with `--features test-hooks`"
+        );
+    }
+}
 
 /// Installs the browser's logger behind the run log's tee (see `logger`).
 pub use logger::install_logger;

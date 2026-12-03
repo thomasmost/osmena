@@ -2384,7 +2384,28 @@ impl<E: Engine> ProfileApp<E> {
     /// while the main thread is taking turns. A scripted run's faults
     /// are induced here; later phases give each window its beat.
     pub(crate) fn beat(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(feature = "test-hooks")]
+        for fault in crate::diagnostics::faults::due(crate::diagnostics::uptime()) {
+            self.induce(fault, event_loop);
+        }
+        #[cfg(not(feature = "test-hooks"))]
         let _ = event_loop;
+    }
+
+    /// Carry out a scripted run's fault, in this profile's turn.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn induce(
+        &mut self,
+        fault: crate::diagnostics::faults::Fault,
+        _event_loop: &ActiveEventLoop,
+    ) {
+        use crate::diagnostics::faults::Fault;
+        log::warn!("TEST HOOK: inducing {fault:?} in profile {:?}", self.name());
+        crate::diagnostics::journal("shell", format!("test fault {fault:?}"));
+        match fault {
+            Fault::Panic => panic!("TEST HOOK: an induced panic"),
+            Fault::Block(length) => std::thread::sleep(length),
+        }
     }
 
     /// Everything pending is handled: ask each window what egui wants,

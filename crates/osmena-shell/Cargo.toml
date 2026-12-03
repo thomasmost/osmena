@@ -41,6 +41,12 @@ winit = { workspace = true }
 [dev-dependencies]
 tempfile = "3"
 
+[features]
+# What a scripted run induces faults with, and never part of a packaged
+# build: `OSMENA_TEST_FAULT` (diagnostics/faults.rs). A browser's own
+# `test-hooks` feature turns this one on.
+test-hooks = []
+
 [target.'cfg(unix)'.dependencies]
 # `kill(pid, 0)`: whether another browser still has a profile open
 # (profiles.rs).
