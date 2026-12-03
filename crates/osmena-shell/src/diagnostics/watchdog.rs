@@ -30,6 +30,7 @@ const LATE: Duration = Duration::from_secs(3);
 /// What one look concluded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Verdict {
+    /// Nothing to report: the beat is answered, or none is out.
     Fine,
     /// A beat has gone unanswered for [`STALL`].
     StallBegan,
@@ -37,6 +38,7 @@ pub(crate) enum Verdict {
     Hang,
     /// The main thread is answering again, or is blocked on purpose.
     Recovered {
+        /// How long the stall lasted, from the beat that went unanswered.
         stalled: Duration,
     },
 }

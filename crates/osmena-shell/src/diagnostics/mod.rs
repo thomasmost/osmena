@@ -726,17 +726,16 @@ pub(crate) fn report(kind: IncidentKind, summary: &str, parts: ReportParts) -> O
     recorder().and_then(|r| r.report(kind, summary, parts))
 }
 
-/// The text a report would have now, with no file written (Phase 4's
-/// "Copy report"). `None` only when no recorder was started.
-// Phase 4: "Copy report" composes the text of a report without writing it.
+/// The text a report would have now, with no file written. `None` only
+/// when no recorder was started.
+// The Diagnostics panel's "Copy report" calls this; nothing calls it yet.
 #[allow(dead_code)]
 pub(crate) fn compose(kind: IncidentKind, summary: &str, parts: &ReportParts) -> Option<String> {
     recorder().map(|r| r.compose(kind, summary, parts))
 }
 
 /// Keep the newest five runs and fifty reports and remove the rest.
-/// Called by `run` on the line after `start` (Phase 3 writes up the
-/// runs that died between the two).
+/// Called by `run` on the line after `start`.
 pub(crate) fn prune() {
     if let Some(r) = recorder() {
         r.prune();
@@ -756,7 +755,7 @@ pub(crate) fn last_snapshot() -> Option<Snapshot> {
 }
 
 /// The incidents of this run; empty without a recorder.
-// Phase 4: the panel lists the run's incidents.
+// The Diagnostics panel lists them; nothing calls this yet.
 #[allow(dead_code)]
 pub(crate) fn incidents() -> Vec<Incident> {
     recorder().map(|r| r.incidents()).unwrap_or_default()
@@ -764,7 +763,6 @@ pub(crate) fn incidents() -> Vec<Incident> {
 
 /// The run log's first part's path; `None` before `start` and without a
 /// run log.
-// Task 7 (the post-mortem) and Task 8 (the exit watcher) call this; nothing
 pub(crate) fn run_log_path() -> Option<PathBuf> {
     recorder().and_then(|r| r.run_log_path())
 }

@@ -12,6 +12,7 @@ use std::time::Duration;
 /// The variable a scripted run sets.
 pub(crate) const VARIABLE: &str = "OSMENA_TEST_FAULT";
 
+/// A fault a scripted run asked for in `OSMENA_TEST_FAULT`, due at its time.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Fault {
     /// A panic in the front profile's turn.

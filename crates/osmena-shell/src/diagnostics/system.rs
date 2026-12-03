@@ -128,6 +128,7 @@ pub(crate) fn sample(pid: u32, seconds: u32, into: &Path) -> Option<String> {
     main_thread_part(&std::fs::read_to_string(into).ok()?)
 }
 
+/// Elsewhere no sample is taken, so there is no stack to return.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn sample(_pid: u32, _seconds: u32, _into: &Path) -> Option<String> {
     None
