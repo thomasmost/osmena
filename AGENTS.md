@@ -712,7 +712,7 @@ No engine is needed; the workspace builds in under a minute.
 - **The history is the model's, written by the shell.** `apply` records
   a visit when a load completes and a title when one arrives, answering
   `EngineAction::SaveHistory`; the shell writes `history.toml` a few
-  seconds after the last change (`App::about_to_wait`) and at exit.
+  seconds after the last change (`ProfileApp::about_to_wait`) and at exit.
   `History::matches` ranks suggestions; the chrome draws them under the
   address bar (`address_suggestions`) and in the launcher, with
   `step_pick` for the arrow keys. Nothing else reads or writes the file.
@@ -731,8 +731,8 @@ No engine is needed; the workspace builds in under a minute.
   (C functions of CoreServices, installed before the run loop and again
   when AppKit posts "will finish launching", since AppKit replaces an
   earlier `odoc` handler then); what they bring is `AppEvent::OpenUrls`,
-  opened by `App::open_urls` as tabs, the launch's link in the start's
-  home-page tab (`App::startup_tab`, within `LAUNCH_URL_WINDOW`).
+  opened by `ProfileApp::open_urls` as tabs, the launch's link in the start's
+  home-page tab (the `startup_tab` field of `ProfileApp`, within `LAUNCH_URL_WINDOW`).
   winit's application delegate implements no open-URL method, so do
   not move this into one.
 - **Updates are the shell's; the model carries the status.** A brand
@@ -862,7 +862,7 @@ No engine is needed; the workspace builds in under a minute.
   commit with no composition open. The hook never swallows a message.
 - **egui's repaint requests go through `repaint::RepaintSchedule`.** A
   due request becomes `request_redraw`, a delayed one (caret blink,
-  tooltip) the event loop's `WaitUntil`, set in `App::about_to_wait`.
+  tooltip) the event loop's `WaitUntil`, set in `Shell::about_to_wait`.
   Never read `Context::has_requested_repaint` to decide on a redraw: it
   counts delayed requests, and the window would redraw continuously
   while a text field has focus.
@@ -945,16 +945,26 @@ No engine is needed; the workspace builds in under a minute.
   `boundary::Guarded<ProfileApp<E>>` and calls it only inside `Guarded::turn`
   (or `end`, for the last turn and the drop). `boundary::Contained` lists the
   reads allowed outside a turn (`name`, `is_exiting`, `has_focus`,
-  `owns_window`, `window_failed`, `is_guest`); each is a field read that cannot
-  panic, and a new one must be one. `Contained::teardown_after_panic` is not a
-  read: it runs under its own `contain` after a turn panicked, and in
-  `app.rs` it runs `shutdown`'s steps each under its own catch, never the
-  deletion of a `delete_on_exit` profile (`shutdown` itself has no catch).
-  `catch_unwind` appears only in `boundary.rs`, in `contain`. A faulted profile
-  is settled by `Shell::settle_faults` (`Faults`, `REFAULT_WINDOW`, `reopen`,
-  `restart_notice`). A new call from `Shell` into a profile is a turn. The
-  policy's tests are in `boundary.rs`; the wiring has none, and its check is a
-  scripted panic in a browser, which is not yet run.
+  `owns_window`, `window_failed`, `is_guest`); each takes no lock, borrows no
+  cell and indexes nothing (`has_focus` and `owns_window` ask the window
+  system), and a new one must be unable to panic.
+  `Contained::teardown_after_panic` is not a read: it runs under its own
+  `contain` after a turn panicked, and in `app.rs` it runs `shutdown`'s steps
+  each under its own catch, never the deletion of a `delete_on_exit` profile
+  (`shutdown` itself has no catch). `catch_unwind` appears only in
+  `boundary.rs`, in `contain_noted`, which `contain` wraps. The panic hook
+  leaves what it did about the panic on the panicking thread
+  (`diagnostics::PanicNote`, taken by `take_panic_note`); `contain_noted`
+  takes it right after the catch, before a teardown can run, and the `Fault`
+  carries it to `restart_notice`. A faulted profile is settled by
+  `boundary::settle` (`Faults`, `REFAULT_WINDOW`, and `Shell`'s `Settles`
+  impl, called by `Shell::settle_faults` and by `Shell::beat`): it runs to a
+  fixed point, so nothing is pending when it returns; a refused reopening is
+  queued once for the next beat, and a fault that stays closed leaves the
+  queue. A new call from `Shell` into a profile is a turn. The policy's tests
+  are in `boundary.rs` (`settle` on a stand-in), and the note's in
+  `diagnostics/mod.rs`; the wiring has none, and its check is a scripted panic
+  in a browser, which is not yet run.
 - **Version pins move together.** `winit`, `egui`, `egui-winit`,
   `egui_glow`, and `glow` are pinned exactly in the workspace `Cargo.toml`
   because the engines share a GL context and window handles with them. A
@@ -1011,21 +1021,28 @@ has an entry for each part that a browser sees):
    (`EngineEvent::TabUnresponsive`, `TabHost::end_unresponsive`, the bar)
    and the notice in the status area (`Browser::notice`).
 
-**Verified**: on this tree, with the docs changes of this commit:
+**Verified**: at the last commit that changes code (`8a95329`), and this
+commit changes none; the gate was run on that tree, and the counts are its
+own:
 
 - `cargo fmt --all --check`: clean.
 - `cargo clippy --workspace --all-targets --features osmena-engine/glutin -- -D warnings`:
-  clean, and the same with `--features osmena-engine/glutin,osmena-shell/test-hooks`: clean.
+  clean, and the same with `--features osmena-engine/glutin,osmena-shell/test-hooks`
+  and `cargo clippy -p osmena-shell --all-targets --features test-hooks -- -D warnings`: clean.
 - `cargo test --workspace --features osmena-engine/glutin`: osmena-core 375 passed;
-  osmena-chrome 337 passed, 7 ignored; osmena-shell 291 passed, 3 ignored;
+  osmena-chrome 337 passed, 7 ignored; osmena-shell 302 passed, 3 ignored;
   osmena-engine 7 passed; osmena-xtask 6 passed; no failures.
 - `cargo test --workspace --features osmena-engine/glutin,osmena-shell/test-hooks`:
-  osmena-shell 296 passed, 3 ignored; the other crates as above.
-- `cargo test -p osmena-chrome sheet -- --ignored`: 7 passed, among them
-  `sheet_of_the_diagnostics_panel`; `cargo test -p osmena-shell sheet -- --ignored`: 1 passed.
+  osmena-shell 307 passed, 3 ignored; the other crates as above.
+- `cargo test -p osmena-chrome` and `cargo test -p osmena-shell --features
+  osmena-engine/glutin`, five runs each: the same counts every time.
+- The sheet tests (`-- --ignored`) were not run in this pass.
 
 **Not verified**: nothing here was run in a browser. No engine implements
-the new methods yet, so none of them has been called by a real engine. Not
+the new methods yet, so none of them has been called by a real engine. The
+note the panic hook leaves is tested with the recorder and with a stand-in
+for the hook; no test panics through the installed hook into `contain_noted`.
+Not
 verified: the reopening of a profile by a real engine (whether Chromium
 lets a profile open again in the turn that closed it); a real hang's
 samples; the exit watcher under a real run; the post-mortem after a kill; a
@@ -1043,6 +1060,11 @@ engine is not built.
 - No bar in full screen: full screen draws the overlays only, not the
   strip or the bar.
 - A panic outside a profile's turn still ends the process.
+- A panic that must unwind through an engine's C frames, such as one raised
+  inside an engine's callback, is not caught and ends the process: Rust
+  aborts there rather than unwinds.
+- A `Drop` that panics while a panic is unwinding aborts the process; nothing
+  here catches it.
 - The worst case from a wedge forming to its release on a beat is about
   the beat's second plus 150 ms.
 - An engine that shows a page's context menu on mouse-down has that menu

@@ -326,7 +326,7 @@ All notable changes to the osmena crates. The crates version together.
   `<data dir>/diagnostics/`. A run log (`run-<start>-<pid>.log`) gets a
   line, written at once, for every command and engine action by name,
   for every engine event by name except five that come many a second (a
-  frame, the cursor's shape, the status line, a download's progress, a key
+  frame, the cursor's shape, the status line, a download's update, a key
   a page ignored), which are counted; every pointer press and release
   with the side and view it was routed to, focus changes, native menus
   and dialogs, and any turn of the event loop over 250 ms with the phase
@@ -362,11 +362,14 @@ All notable changes to the osmena crates. The crates version together.
   `dragging_bookmark`, `end_drags` and `reset_input`; `PointerCapture::reconcile`,
   `recheck_at`, `buttons`, `view` and `held_for`.
 - A panic inside one profile's turn of the event loop no longer ends the
-  browser. The profile's windows close and open again from its session,
-  the status area says where the report was saved (or that none could be),
-  and a second fault within a minute of the reopening leaves the profile
-  closed. The browser exits with a failure code only when nothing is left
-  open. A panic outside a profile's turn still ends the process. No
+  browser. The profile's windows close and open again from its session.
+  The status area says where the fault's report was saved, or that a
+  report of that place was saved earlier in the run and where, or that no
+  report could be saved. A second fault within a minute of the reopening
+  leaves the profile closed. The browser exits with a failure code only
+  when nothing is left open. A panic outside a profile's turn still ends
+  the process, and so does one that cannot be caught: one that must unwind
+  through a C frame, or a `Drop` that panics during an unwind. No
   browser's code changes for this (`boundary.rs`,
   `ProfileApp::teardown_after_panic`).
 - `EngineEvent::TabUnresponsive { tab, unresponsive }`, `Tab::unresponsive`,

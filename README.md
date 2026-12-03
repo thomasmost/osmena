@@ -190,8 +190,8 @@ The engine contract, in `osmena-engine`:
   shell keeps `Browser::focused`: the browser window with the focus,
   `None` while none has it. `diagnose` (defaulted to nothing) gives what
   the engine holds for itself, as `Fact`s, for a diagnostic report's
-  snapshot; the shell calls it when it takes a snapshot, about once a
-  second at most.
+  snapshot; the shell calls it each time it publishes a snapshot (at most
+  once a second) and for every report it writes on the main thread.
 - `TabHost`: create, adopt, close, navigate, history, show and hide,
   focus, resize, input (every pointer event carries the keyboard modifiers
   held at that moment, from the window's own state; an engine never infers
@@ -214,7 +214,8 @@ The engine contract, in `osmena-engine`:
   allowed once is answered without asking for the rest of the run.
   `diagnose` (defaulted to nothing) gives what the engine holds for one
   view, as `Fact`s, for a diagnostic report's snapshot; the shell calls
-  it for each view when it takes a snapshot.
+  it for each view in the same calls as `Engine::diagnose`: each published
+  snapshot (at most once a second) and every report.
   `reset_input` (defaulted to nothing) lets go of what the engine holds
   for one view's pointer and keys: the user's "Reset input" calls it for
   every view of a window.
@@ -703,9 +704,12 @@ written, what the snapshot showed and the newest journal lines.
   pointer event arrived for three seconds (macOS only).
 - `requested`: the user asked for one, from the panel or its menu.
 
-Each kind writes at most one report a minute, except a `requested` one,
-which is always written; an incident held back by that limit is still a
-line in the run log and in the snapshot.
+Each kind writes at most one report a minute, except three reports that
+the limit does not hold back: a `panic` (once per place it happened in a
+run, which is the limit for a panic), a `requested` one (the panel's save
+or copy), and the `input-wedge` that "Reset input" writes. An incident
+held back by that limit is still a line in the run log and in the
+snapshot.
 
 ### The Diagnostics panel
 
@@ -749,10 +753,16 @@ open, beside what the system reports of the pointer (macOS).
 
 A panic in one profile's turn of the event loop restarts that profile
 from its session. The profile's windows close and open again, and the
-status area says where its report was saved. A second fault within a
-minute of that reopening leaves the profile closed. With nothing left
-open, the browser exits with a failure code. A panic outside a profile's
-turn still ends the process; its report is still written.
+status area says what became of the fault's report: where it was saved;
+or that a report of the same place was saved earlier in the run, and
+where; or that none could be saved. A second fault within a minute of
+that reopening leaves the profile closed. With nothing left open, the
+browser exits with a failure code. A panic outside a profile's turn still
+ends the process; its report is still written. So does a panic that has
+to unwind through an engine's C frames, such as one raised inside a
+callback the engine calls, since Rust aborts rather than unwinds through
+them, and a `Drop` that panics while a panic is unwinding aborts the
+process as well.
 
 A page whose engine has reported it unresponsive shows a bar over its tab
 in the window's top panel, for the active tab, with Wait and Stop. Stop
