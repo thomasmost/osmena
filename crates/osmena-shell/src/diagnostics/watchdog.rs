@@ -1344,6 +1344,50 @@ mod tests {
     }
 
     #[test]
+    fn a_hang_whose_first_sample_ends_between_its_reading_and_its_settling_adds_one_stack() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = dir.path().join("20261202-153127-hang.md");
+        std::fs::write(&report, "# Hang\n").unwrap();
+        let file = dir.path().join("stall-20261202-153114-sample.txt");
+        let stall = stall_with(Some(sample_at(&file, None)));
+        // The hang reads the sample as still being taken, and says so.
+        let (detail, stacks) = hang_parts(Some(&stall), "frame", None, true);
+        assert!(stacks.is_empty());
+        assert!(detail.contains("still being taken"), "{detail}");
+        // The sample ends before the settling, with no report waiting for it,
+        // so its own thread adds nothing.
+        std::fs::write(&file, SAMPLE_FILE).unwrap();
+        let sample = stall.sample.as_ref().unwrap();
+        finish_sample(&sample.state, &file, main_of(&file));
+        assert_eq!(std::fs::read_to_string(&report).unwrap(), "# Hang\n");
+        // The settling goes by the hang's reading, not by the sample's state
+        // now: the report said the stack would be added, so it is.
+        after_written(Some(&stall), None, Some(&report), true, |_| ());
+        let text = std::fs::read_to_string(&report).unwrap();
+        assert_eq!(text.matches(FIRST_SAMPLE).count(), 1, "{text}");
+        assert!(text.contains("879 start"), "{text}");
+        assert!(sample_beside(&report, 1).exists());
+    }
+
+    #[test]
+    fn a_hang_whose_first_sample_fails_between_its_reading_and_its_settling_adds_one_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = dir.path().join("20261202-153127-hang.md");
+        std::fs::write(&report, "# Hang\n").unwrap();
+        let file = dir.path().join("stall-20261202-153114-sample.txt");
+        let stall = stall_with(Some(sample_at(&file, None)));
+        let (_detail, stacks) = hang_parts(Some(&stall), "frame", None, true);
+        assert!(stacks.is_empty());
+        let sample = stall.sample.as_ref().unwrap();
+        finish_sample(&sample.state, &file, None);
+        assert_eq!(std::fs::read_to_string(&report).unwrap(), "# Hang\n");
+        after_written(Some(&stall), None, Some(&report), true, |_| ());
+        let text = std::fs::read_to_string(&report).unwrap();
+        assert_eq!(text.matches(FIRST_FAILED).count(), 1, "{text}");
+        assert!(!sample_beside(&report, 1).exists());
+    }
+
+    #[test]
     fn a_hang_without_a_report_attaches_nothing_and_asks_for_no_second_sample() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("stall-20261202-153114-sample.txt");
