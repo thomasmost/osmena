@@ -581,6 +581,17 @@ impl Profile {
             .unwrap_or_else(|| profiles.join("updates"))
     }
 
+    /// `<brand data dir>/diagnostics`, beside the profiles directory: the
+    /// run logs and the reports of what went wrong. Shared by every
+    /// profile, since a freeze or a crash is the browser's.
+    pub fn diagnostics_dir(&self) -> PathBuf {
+        let profiles = self.profiles_dir();
+        profiles
+            .parent()
+            .map(|brand| brand.join("diagnostics"))
+            .unwrap_or_else(|| profiles.join("diagnostics"))
+    }
+
     pub fn is_default(&self) -> bool {
         self.name == DEFAULT_PROFILE_NAME
     }
@@ -836,6 +847,16 @@ mod tests {
         assert_eq!(p.profiles_dir(), Path::new("/cfg/Osmena/profiles"));
         assert!(!p.is_default());
         assert!(under(Path::new("/cfg"), "default").unwrap().is_default());
+    }
+
+    #[test]
+    fn the_diagnostics_directory_is_the_brands_beside_the_profiles() {
+        let work = under(Path::new("/cfg"), "work").unwrap();
+        assert_eq!(work.diagnostics_dir(), Path::new("/cfg/Osmena/diagnostics"));
+        // One directory for every profile: a report is the browser's.
+        let default = under(Path::new("/cfg"), "default").unwrap();
+        assert_eq!(default.diagnostics_dir(), work.diagnostics_dir());
+        assert_eq!(work.diagnostics_dir().parent(), work.updates_dir().parent());
     }
 
     #[test]

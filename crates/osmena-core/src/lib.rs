@@ -15,6 +15,7 @@ pub mod bookmarks_html;
 pub mod brand;
 pub mod command;
 pub mod default_browser;
+pub mod diagnostics;
 pub mod download;
 pub mod event;
 pub mod extension;
@@ -38,6 +39,11 @@ pub use command::{
     BookmarksFile, Command, EngineAction, FolderTarget, PageCommand, ProfileForm, Prompt, dispatch,
 };
 pub use default_browser::DefaultBrowser;
+pub use diagnostics::{
+    CaptureFacts, DiagnosticsView, EventCount, Fact, Finding, Incident, IncidentKind, InputFacts,
+    JournalLine, PointerHold, PointerSide, PointerTest, ProfileFacts, Report, Severity, Snapshot,
+    Stack, SystemWindow, TabFacts, WindowFacts,
+};
 pub use download::{
     Download, DownloadId, DownloadPolicy, DownloadReport, DownloadState, Downloads, DownloadsError,
     describe_bytes, describe_download, system_downloads_dir,
