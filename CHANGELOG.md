@@ -6,6 +6,13 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Changed
 
+- `PointerCapture::press` takes the time of the press.
+  `PointerCapture::reconcile` and `reconcile_capture` take the time of
+  the check, and release a button the system reports up only at a second
+  check at least 150 ms after the first (`CONFIRM_AFTER`; `recheck_at`
+  gives the time of that check). A button the system reports down again,
+  or whose release arrives in between, is not released.
+
 - The address bar of an open tab completes ahead of the typist, as
   the Launch Panel's field does: before the first space it fills in
   the most visited page whose address starts with the typing (`gi`
@@ -346,17 +353,20 @@ All notable changes to the osmena crates. The crates version together.
 - `TabHost::reset_input` (defaulted): the engine lets go of what it holds
   for a view's pointer and keys. The shell calls it for every view of a
   window on "Reset input" (`Command::ResetInput`).
-  `ChromeState::pointer_holds`, `take_dropped_holds`, `dragging_tabs` and
-  `reset_input`; `PointerCapture::reconcile`, `buttons`, `view` and
-  `held_for`.
+  `ChromeState::pointer_holds`, `take_dropped_holds`, `dragging_tabs`,
+  `end_drags` and `reset_input`; `PointerCapture::reconcile`,
+  `recheck_at`, `buttons`, `view` and `held_for`.
 
 ### Fixed
 
 - A mouse button whose release a native menu or a system dialog took is
-  released in the view that got its press, as soon as the menu or dialog
-  returns and on a check once a second (macOS, where the system is asked
-  which buttons are down); until now the capture kept the button and every
-  pointer event went to that view. A folder's list no longer keeps the
+  released in the view that got its press (macOS, where the system is
+  asked which buttons are down). A check runs as soon as the menu or
+  dialog returns and on every beat, and the button is released by a check
+  at least 150 ms after the first one that still finds it up, so a release
+  that is merely late is not released twice. A drag of tabs or a bookmark
+  chip held through the release ends with no drop. Until now the capture
+  kept the button and every pointer event went to that view. A folder's list no longer keeps the
   pointer from the page after its folder has left the window, nor does a
   list left open on entering full screen. Each is recorded as an
   `input-wedge` incident. A pointer that moves over the focused window
