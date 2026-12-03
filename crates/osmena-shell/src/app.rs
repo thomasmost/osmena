@@ -166,6 +166,11 @@ pub struct ProfileApp<E: Engine> {
     /// This profile's windows are gone and its engine is to go: the
     /// shell takes it away (`ProfileApp::shutdown`).
     exiting: bool,
+    /// This profile's close has begun. It is set before any of the close's
+    /// work runs (the session written, the first action of the batch that
+    /// ends the profile), so a fault from then on is a closing fault, and
+    /// it is never cleared: a closing profile is never opened again.
+    closing: bool,
     /// The first window could not be opened, so the profile has nothing
     /// to show.
     window_failed: bool,
@@ -270,6 +275,7 @@ impl<E: Engine> ProfileApp<E> {
             requests: Vec::new(),
             relayed_quit: false,
             exiting: false,
+            closing: false,
             window_failed: false,
             history_dirty: None,
             last_strip: None,
@@ -447,6 +453,12 @@ impl<E: Engine> ProfileApp<E> {
     /// it away.
     pub(crate) fn is_exiting(&self) -> bool {
         self.exiting
+    }
+
+    /// The profile's close has begun (see the field): true from the first
+    /// step of the close, which can be before `is_exiting` is.
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing
     }
 
     /// What this profile asked of the process since the last call.
@@ -1151,7 +1163,12 @@ impl<E: Engine> ProfileApp<E> {
                 format!("command {}", variant_name(&command)),
             );
             let actions = dispatch(&mut self.browser, &command);
-            if actions.iter().any(|a| matches!(a, EngineAction::Quit))
+            // The close begins here: before the session is written, and
+            // before any of the actions runs.
+            if ends_the_profile(&actions) {
+                self.closing = true;
+            }
+            if ends_the_profile(&actions)
                 && let Some(session) = before_close
             {
                 self.save_session_for_exit(Some(session));
@@ -1271,6 +1288,11 @@ impl<E: Engine> ProfileApp<E> {
     }
 
     fn perform_all(&mut self, actions: Vec<EngineAction>, event_loop: &ActiveEventLoop) {
+        // A batch that quits closes the profile before its first action,
+        // so a fault in any of the batch's steps is a closing fault.
+        if ends_the_profile(&actions) {
+            self.closing = true;
+        }
         for action in actions {
             if self.exiting {
                 return;
@@ -1652,7 +1674,8 @@ impl<E: Engine> ProfileApp<E> {
                     // This browser's own: hand over to the default profile
                     // (in one process, only when no other profile is
                     // open) and take the directory away once the engine
-                    // is gone.
+                    // is gone. Its close begins here.
+                    self.closing = true;
                     if self.engine_info.profiles_in_process {
                         self.requests.push(Request::HandOver);
                     } else if let Err(e) =
@@ -1966,6 +1989,7 @@ impl<E: Engine> ProfileApp<E> {
                 };
                 match outcome {
                     Ok(()) => {
+                        self.closing = true;
                         log::info!("quitting to install {}", update.id);
                         self.requests.push(Request::QuitAll { force: true });
                         self.perform(EngineAction::Quit, event_loop);
@@ -2045,6 +2069,7 @@ impl<E: Engine> ProfileApp<E> {
                 // This profile's part of it: the shell takes the profile
                 // away after this turn, and ends the process when it was
                 // the last one open.
+                self.closing = true;
                 self.save_session_for_exit(None);
                 self.exiting = true;
                 self.close_settings_window();
@@ -2707,6 +2732,7 @@ impl<E: Engine> ProfileApp<E> {
     /// when its last window closed and on every exit path of the
     /// process. Returns the profile if it was deleted with it.
     pub(crate) fn shutdown(&mut self) -> Option<Profile> {
+        self.closing = true;
         self.exiting = true;
         self.save_history();
         // The windows as they were, for the next start (not for a
@@ -2755,10 +2781,15 @@ impl<E: Engine> ProfileApp<E> {
         deleted
     }
 
-    /// Say `message` in the status area until it is dismissed.
+    /// Say `message` in the status area until it is dismissed. A notice
+    /// already shown stays, with this one after it, so a notice the user
+    /// has not read is never replaced.
     pub(crate) fn notify(&mut self, message: String) {
         log::warn!("{message}");
-        self.browser.notice = Some(message);
+        self.browser.notice = Some(match self.browser.notice.take() {
+            Some(shown) => format!("{shown} {message}"),
+            None => message,
+        });
         self.redraw_all();
     }
 
@@ -2769,6 +2800,7 @@ impl<E: Engine> ProfileApp<E> {
     /// `delete_on_exit` says: a fault is no reason to lose a profile.
     pub(crate) fn teardown_after_panic(&mut self) {
         use crate::boundary::contain;
+        self.closing = true;
         self.exiting = true;
         let name = self.browser.profile.name.clone();
         let step = |what: &str, done: Result<(), String>| {
@@ -2846,6 +2878,9 @@ impl<E: Engine> crate::boundary::Contained for ProfileApp<E> {
     fn is_exiting(&self) -> bool {
         ProfileApp::is_exiting(self)
     }
+    fn is_closing(&self) -> bool {
+        ProfileApp::is_closing(self)
+    }
     fn has_focus(&self) -> bool {
         ProfileApp::has_focus(self)
     }
@@ -2863,9 +2898,31 @@ impl<E: Engine> crate::boundary::Contained for ProfileApp<E> {
     }
 }
 
+/// Whether a batch of actions ends the profile it is carried out in: it
+/// quits, which is the one action that takes the profile away.
+fn ends_the_profile(actions: &[EngineAction]) -> bool {
+    actions
+        .iter()
+        .any(|action| matches!(action, EngineAction::Quit))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_batch_that_quits_ends_the_profile_and_one_that_only_closes_does_not() {
+        assert!(ends_the_profile(&[
+            EngineAction::CloseTab(TabId(1)),
+            EngineAction::CloseWindow(WindowId(1)),
+            EngineAction::Quit,
+        ]));
+        assert!(!ends_the_profile(&[
+            EngineAction::CloseTab(TabId(1)),
+            EngineAction::CloseWindow(WindowId(1)),
+        ]));
+        assert!(!ends_the_profile(&[]));
+    }
 
     #[test]
     fn the_unresponsive_line_names_the_tab_and_its_page() {

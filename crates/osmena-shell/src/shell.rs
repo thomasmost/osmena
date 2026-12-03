@@ -28,7 +28,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 
 use crate::StartEngine;
 use crate::app::{AppEvent, ProfileApp, Request, Shared, WinitWaker};
-use crate::boundary::{self, Fault, Faults, Guarded, Opening, Outcome, Settles};
+use crate::boundary::{self, Caught, Fault, Faults, Guarded, Opening, Outcome, Settles};
 use crate::default_browser;
 use crate::diagnostics::{self, PanicNote};
 use crate::instance::{Primary, Relaunch};
@@ -562,7 +562,7 @@ impl<E: Engine> Shell<E> {
                 diagnostics::journal("shell", format!("profile {:?} closed", app.name()));
                 {
                     let _phase = diagnostics::enter("engine-drop");
-                    self.deleted.extend(app.end(ProfileApp::shutdown).flatten());
+                    self.end_closing(app);
                 }
             } else {
                 index += 1;
@@ -951,7 +951,7 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
             let _phase = diagnostics::enter("engine-drop");
             let closing: Vec<Guarded<ProfileApp<E>>> = self.profiles.drain(..).collect();
             for app in closing {
-                self.deleted.extend(app.end(ProfileApp::shutdown).flatten());
+                self.end_closing(app);
             }
         }
         self.end_engines();
@@ -981,17 +981,20 @@ impl<E: Engine> Settles for Shell<E> {
             // Torn down already: only the drop is left.
             let gone = self.profiles.remove(index);
             let _phase = crate::diagnostics::enter("engine-drop");
-            gone.end(|_| ());
+            let ended = gone.end(|_| ());
+            if let Some(caught) = ended.panic {
+                self.panicked_ending(&fault.name, caught);
+            }
         }
     }
 
-    fn stays_closed(&mut self, fault: &Fault, event_loop: &ActiveEventLoop) {
+    fn stays_closed(&mut self, fault: &Fault, _event_loop: &ActiveEventLoop) {
         log::error!(
             "profile {:?} faulted again within a minute of being reopened: it stays closed",
             fault.name
         );
         crate::diagnostics::journal("shell", format!("profile {:?} stays closed", fault.name));
-        self.tell_not_reopened(&fault.name, event_loop);
+        self.tell_not_reopened(&fault.name, Unopened::Refault);
     }
 
     fn ended_closing(&mut self, fault: &Fault) {
@@ -1035,32 +1038,82 @@ impl<E: Engine> Settles for Shell<E> {
             }
             Ok(Err(e)) => {
                 log::error!("cannot reopen profile {name:?}: {e}");
-                self.tell_not_reopened(&name, event_loop);
+                self.tell_not_reopened(&name, Unopened::Failed);
                 Opening::Refused
             }
             Err(caught) => {
                 log::error!("reopening profile {name:?} panicked: {}", caught.message);
-                self.tell_not_reopened(&name, event_loop);
+                self.tell_not_reopened(&name, Unopened::Failed);
                 Opening::Failed
             }
         }
     }
 }
 
+/// Why a faulted profile is not open again, as the user is told.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Unopened {
+    /// It faulted again within a minute of its last reopening.
+    Refault,
+    /// Its reopening was refused for the last time, or panicked.
+    Failed,
+}
+
 impl<E: Engine> Shell<E> {
-    /// A profile that stays closed after a fault is said so, through the
-    /// front profile (the status area), and journaled.
-    fn tell_not_reopened(&mut self, name: &str, event_loop: &ActiveEventLoop) {
-        let message = reopen_refused_text(name);
+    /// A profile that is not open again after a fault is said so as a
+    /// notice in the front profile's status area, and journaled (no
+    /// incident and no report: it is not an engine error). With no
+    /// profile open it is only logged.
+    fn tell_not_reopened(&mut self, name: &str, why: Unopened) {
+        let message = reopen_refused_text(name, why);
         crate::diagnostics::journal("shell", message.clone());
-        self.report(None, message, event_loop);
+        match self.front() {
+            Some(index) => {
+                self.turn(index, |app| app.notify(message));
+            }
+            None => log::error!("{message}"),
+        }
+    }
+
+    /// A profile whose last turn or drop panicked as it ended: the
+    /// browser ends with a failure. Nothing is opened for it.
+    fn panicked_ending(&mut self, name: &str, caught: Caught) {
+        log::error!(
+            "profile {name:?} panicked while it was ending: {}",
+            caught.message
+        );
+        crate::diagnostics::journal("shell", ending_panic_line(name, &caught.message));
+        self.failed = true;
+    }
+
+    /// Take away a profile that is over: its shutdown (`ProfileApp::shutdown`)
+    /// and its drop, its deleted directory kept for `end_engines`, and a
+    /// panic in either is a failure of the browser.
+    fn end_closing(&mut self, app: Guarded<ProfileApp<E>>) {
+        let name = app.name().to_string();
+        let ended = app.end(ProfileApp::shutdown);
+        self.deleted.extend(ended.value.flatten());
+        if let Some(caught) = ended.panic {
+            self.panicked_ending(&name, caught);
+        }
     }
 }
 
-/// What the user is told when a profile could not be reopened after a
-/// fault: one sentence, naming the profile.
-fn reopen_refused_text(name: &str) -> String {
-    format!("Profile {name:?} could not be reopened after a fault.")
+/// What the user is told when a profile is not open again after a
+/// fault: one sentence, naming the profile, and why.
+fn reopen_refused_text(name: &str, why: Unopened) -> String {
+    match why {
+        Unopened::Refault => {
+            format!("Profile {name:?} was not reopened, having faulted again within a minute.")
+        }
+        Unopened::Failed => format!("Profile {name:?} could not be reopened after a fault."),
+    }
+}
+
+/// The journal's line for a profile whose shutdown or drop panicked as it
+/// ended.
+fn ending_panic_line(name: &str, message: &str) -> String {
+    format!("profile {name:?} panicked while it was ending: {message}")
 }
 
 /// What the restart notice of a reopened profile says: the report of the
@@ -1106,10 +1159,22 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_that_stays_closed_is_told_by_name_in_one_sentence() {
+    fn a_profile_that_stays_closed_is_told_by_name_and_why_in_one_sentence() {
         assert_eq!(
-            reopen_refused_text("work"),
+            reopen_refused_text("work", Unopened::Refault),
+            "Profile \"work\" was not reopened, having faulted again within a minute."
+        );
+        assert_eq!(
+            reopen_refused_text("work", Unopened::Failed),
             "Profile \"work\" could not be reopened after a fault."
+        );
+    }
+
+    #[test]
+    fn a_panic_as_a_profile_ends_is_journaled_with_its_profile_and_message() {
+        assert_eq!(
+            ending_panic_line("work", "boom in the drop"),
+            "profile \"work\" panicked while it was ending: boom in the drop"
         );
     }
 }

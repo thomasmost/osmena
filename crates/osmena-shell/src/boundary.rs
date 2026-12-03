@@ -71,6 +71,11 @@ pub(crate) trait Contained {
     fn name(&self) -> &str;
     /// The profile's windows are gone and it is on its way out.
     fn is_exiting(&self) -> bool;
+    /// The profile's close has begun: its flag is set before any of the
+    /// close's work runs, and never cleared. A profile can be closing
+    /// before it is exiting (its windows are still standing while the
+    /// session is written and its actions run).
+    fn is_closing(&self) -> bool;
     /// One of the profile's windows has the keyboard.
     fn has_focus(&self) -> bool;
     /// `id` is one of the profile's windows.
@@ -277,6 +282,17 @@ fn open_once<S: Settles>(s: &mut S, fault: &Fault, again: bool, ctx: &S::Ctx) ->
     opening == Opening::Refused && !s.faults().pending_for(&fault.name)
 }
 
+/// What [`Guarded::end`] found out: the closure's value when it ran and
+/// returned, and the panic when the closure or the profile's drop
+/// panicked (the first of the two, when both did).
+pub(crate) struct Ended<R> {
+    /// The closure's value; `None` for a faulted profile (its closure is
+    /// not run) and for a closure that panicked.
+    pub value: Option<R>,
+    /// The panic that ended the profile's closing, if one did.
+    pub panic: Option<Caught>,
+}
+
 /// An open profile behind the boundary.
 pub(crate) struct Guarded<P: Contained> {
     inner: P,
@@ -349,9 +365,7 @@ impl<P: Contained> Guarded<P> {
             Err(Caught { message, note }) => {
                 // Read before the teardown, which may change what the
                 // profile is: a profile closing now stays closed.
-                // Read before the teardown, which may change what the
-                // profile is: a profile closing now stays closed.
-                let closing = self.inner.is_exiting();
+                let closing = self.inner.is_exiting() || self.inner.is_closing();
                 self.faulted = true;
                 log::error!("profile {:?} panicked: {message}", self.name);
                 if let Err(again) = contain(|| self.inner.teardown_after_panic()) {
@@ -364,27 +378,35 @@ impl<P: Contained> Guarded<P> {
     }
 
     /// The profile's last turn (`f` is its shutdown), and its drop. A
-    /// faulted profile was torn down already and is only dropped.
-    pub(crate) fn end<R>(mut self, f: impl FnOnce(&mut P) -> R) -> Option<R> {
-        let result = if self.faulted {
+    /// faulted profile was torn down already and is only dropped, so its
+    /// `panic` is `None` unless its drop panicked.
+    pub(crate) fn end<R>(mut self, f: impl FnOnce(&mut P) -> R) -> Ended<R> {
+        let mut panic = None;
+        let value = if self.faulted {
             None
         } else {
-            match contain(|| f(&mut self.inner)) {
+            match contain_noted(|| f(&mut self.inner)) {
                 Ok(value) => Some(value),
-                Err(message) => {
-                    log::error!("profile {:?} panicked while closing: {message}", self.name);
+                Err(caught) => {
+                    log::error!(
+                        "profile {:?} panicked while closing: {}",
+                        self.name,
+                        caught.message
+                    );
                     if let Err(again) = contain(|| self.inner.teardown_after_panic()) {
                         log::error!("profile {:?}: its teardown panicked: {again}", self.name);
                     }
+                    panic = Some(caught);
                     None
                 }
             }
         };
         let name = self.name.clone();
-        if let Err(message) = contain(move || drop(self)) {
-            log::error!("profile {name:?}: dropping it panicked: {message}");
+        if let Err(caught) = contain_noted(move || drop(self)) {
+            log::error!("profile {name:?}: dropping it panicked: {}", caught.message);
+            panic.get_or_insert(caught);
         }
-        result
+        Ended { value, panic }
     }
 }
 
@@ -402,6 +424,19 @@ mod tests {
         teardown_panics: bool,
         /// Whether the profile is closing; its teardown stops it.
         exiting: bool,
+        /// Whether the profile's close has begun. Its teardown does not
+        /// clear it, as the profile's own flag never is cleared.
+        closing: bool,
+        /// Whether dropping the profile panics.
+        drop_panics: bool,
+    }
+
+    impl Drop for Stand {
+        fn drop(&mut self) {
+            if self.drop_panics {
+                panic!("the drop failed");
+            }
+        }
     }
 
     fn stand(name: &'static str) -> Guarded<Stand> {
@@ -417,6 +452,9 @@ mod tests {
         }
         fn is_exiting(&self) -> bool {
             self.exiting
+        }
+        fn is_closing(&self) -> bool {
+            self.closing
         }
         fn has_focus(&self) -> bool {
             true
@@ -886,20 +924,116 @@ mod tests {
     #[test]
     fn ending_a_profile_runs_its_shutdown_and_a_faulted_one_is_only_dropped() {
         let healthy = stand("work");
-        assert_eq!(
-            healthy.end(|inner| {
-                inner.turns += 1;
-                7
-            }),
-            Some(7)
-        );
+        let ended = healthy.end(|inner| {
+            inner.turns += 1;
+            7
+        });
+        assert_eq!(ended.value, Some(7));
+        assert!(ended.panic.is_none(), "a clean end reports nothing");
         let mut faults = Faults::default();
         let mut faulted = stand("home");
         faulted.turn(&mut faults, Instant::now(), |_| panic!("boom"));
-        assert_eq!(faulted.end(|_| 7), None, "its shutdown is not run");
+        let ended = faulted.end(|_| 7);
+        assert_eq!(ended.value, None, "its shutdown is not run");
+        assert!(
+            ended.panic.is_none(),
+            "a faulted profile that is only dropped reports nothing"
+        );
         // A shutdown that panics is finished by the teardown.
         let closing = stand("play");
-        assert_eq!(closing.end(|_| -> u32 { panic!("boom") }), None);
+        let ended = closing.end(|_| -> u32 { panic!("boom") });
+        assert_eq!(ended.value, None);
+        assert_eq!(
+            ended.panic.map(|caught| caught.message),
+            Some("boom".to_string())
+        );
+    }
+
+    #[test]
+    fn ending_a_profile_reports_a_panic_in_its_drop_and_keeps_the_value() {
+        let dropping = Guarded::new(Stand {
+            name: "work",
+            drop_panics: true,
+            ..Stand::default()
+        });
+        let ended = dropping.end(|inner| {
+            inner.turns += 1;
+            7
+        });
+        assert_eq!(ended.value, Some(7), "the shutdown ran and returned");
+        assert_eq!(
+            ended.panic.map(|caught| caught.message),
+            Some("the drop failed".to_string())
+        );
+    }
+
+    #[test]
+    fn ending_a_profile_whose_shutdown_and_drop_both_panic_reports_the_shutdown() {
+        let both = Guarded::new(Stand {
+            name: "work",
+            drop_panics: true,
+            ..Stand::default()
+        });
+        let ended = both.end(|_| -> u32 { panic!("the shutdown failed") });
+        assert_eq!(
+            ended.panic.map(|caught| caught.message),
+            Some("the shutdown failed".to_string())
+        );
+    }
+
+    #[test]
+    fn a_turn_that_sets_the_closing_flag_and_panics_is_a_closing_fault_before_the_profile_is_exiting()
+     {
+        let mut board = board_with(&["work"], &[]);
+        let mut profile = stand("work");
+        let result = profile.turn(&mut board.faults, Instant::now(), |inner| -> u32 {
+            inner.closing = true;
+            panic!("boom while closing")
+        });
+        assert_eq!(result, None);
+        assert!(
+            board.faults.pending[0].closing,
+            "the flag counts although the profile is not exiting"
+        );
+        settle(&mut board, &(), false);
+        assert_eq!(board.events, ["ended work", "closing work"]);
+        assert!(board.open.is_empty(), "not reopened");
+        assert!(board.waiting.is_empty());
+    }
+
+    #[test]
+    fn a_turn_that_panics_without_the_closing_flag_is_reopened_as_before() {
+        let mut board = board_with(&["work"], &[]);
+        let mut profile = stand("work");
+        assert_eq!(
+            profile.turn(&mut board.faults, Instant::now(), |_| -> u32 {
+                panic!("boom")
+            }),
+            None
+        );
+        assert!(!board.faults.pending[0].closing);
+        settle(&mut board, &(), false);
+        assert_eq!(board.events, ["ended work", "open work"]);
+        assert_eq!(board.open, ["work"]);
+    }
+
+    #[test]
+    fn a_closing_fault_of_a_profile_reopened_a_moment_ago_is_ended_not_stays_closed() {
+        let mut board = board_with(&["work"], &[]);
+        let start = Instant::now();
+        board.faults.reopening("work", start);
+        board.faults.record(
+            "work",
+            "boom while closing".to_string(),
+            PanicNote::Nothing,
+            true,
+            start + Duration::from_secs(1),
+        );
+        assert_eq!(board.faults.pending[0].verdict, Verdict::StayClosed);
+        settle(&mut board, &(), false);
+        assert_eq!(board.events, ["ended work", "closing work"]);
+        assert!(board.open.is_empty());
+        assert!(board.waiting.is_empty());
     }
 
     #[test]
