@@ -19,9 +19,7 @@ use osmena_core::diagnostics::{
 };
 
 mod logger;
-#[allow(dead_code)]
 mod retention;
-#[allow(dead_code)]
 mod run_log;
 
 pub use logger::install_logger;
@@ -46,17 +44,14 @@ pub(crate) struct RunHeader {
 }
 
 /// An automatic report of one kind is written at most this often.
-#[allow(dead_code)]
 pub(crate) const REPORT_EVERY: Duration = Duration::from_secs(60);
 /// A copy of the snapshot goes into the run log at most this often.
-#[allow(dead_code)]
 pub(crate) const COPY_EVERY: Duration = Duration::from_secs(60);
 /// How long the panic hook tries for the recorder's lock.
 const PANIC_PATIENCE: Duration = Duration::from_millis(200);
 
 /// What a report has beyond its kind and its summary.
 #[derive(Default)]
-#[allow(dead_code)]
 pub(crate) struct ReportParts {
     /// More than the summary: a panic's message and place, a hang's phase.
     pub detail: String,
@@ -81,7 +76,6 @@ pub(crate) struct Panicked {
     pub phase: &'static str,
 }
 
-#[allow(dead_code)]
 struct Inner {
     log: Option<run_log::RunLog>,
     journal: Journal,
@@ -97,7 +91,6 @@ struct Inner {
     panic_sites: Vec<(String, u32)>,
 }
 
-#[allow(dead_code)]
 pub(crate) struct Recorder {
     /// Where reports go; `None` when the directory could not be made or
     /// written, and then nothing is written at all.
@@ -453,7 +446,6 @@ fn unix_now() -> u64 {
 /// An incident as its journal line says it, which the post-mortem reads
 /// back: "<slug> <summary>", then " (healed)" and " -> <file name>" when
 /// they apply.
-#[allow(dead_code)]
 pub(crate) fn incident_text(incident: &Incident) -> String {
     let mut text = format!("{} {}", incident.kind.slug(), incident.summary);
     if incident.healed {
@@ -466,7 +458,6 @@ pub(crate) fn incident_text(incident: &Incident) -> String {
 }
 
 /// The text of a report on `incident`, from what the recorder holds.
-#[allow(dead_code)]
 fn compose_locked(inner: &Inner, incident: &Incident, parts: &ReportParts) -> String {
     let (journal, log) = (
         inner.journal.tail(JOURNAL_TAIL),
@@ -487,7 +478,6 @@ fn compose_locked(inner: &Inner, incident: &Incident, parts: &ReportParts) -> St
 
 /// `name` in `dir`, or `name` with "-2" … "-9" before its extension when
 /// a report of the same kind was already written in the same second.
-#[allow(dead_code)]
 fn free_name(dir: &Path, name: &str) -> PathBuf {
     let path = dir.join(name);
     if !path.exists() {
@@ -503,7 +493,6 @@ fn free_name(dir: &Path, name: &str) -> PathBuf {
 /// `snapshot` with its clocks stilled, so that two snapshots of a
 /// browser nobody touched compare equal: the uptime, a capture's age and
 /// the time since the last event are what always moves.
-#[allow(dead_code)]
 fn steady(snapshot: &Snapshot) -> Snapshot {
     let mut still = snapshot.clone();
     still.uptime = Duration::ZERO;
@@ -556,7 +545,6 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or("")
 }
 
-#[allow(dead_code)]
 static RECORDER: OnceLock<Arc<Recorder>> = OnceLock::new();
 
 pub(crate) fn recorder() -> Option<&'static Arc<Recorder>> {
@@ -680,7 +668,6 @@ pub(crate) fn clean_exit() {
 }
 
 /// What the main thread is doing. Written by the main thread alone.
-#[allow(dead_code)]
 static PHASE: RwLock<&'static str> = RwLock::new("idle");
 
 thread_local! {
@@ -691,7 +678,6 @@ thread_local! {
 }
 
 /// A turn longer than this is journaled.
-#[allow(dead_code)]
 pub(crate) const SLOW_TURN: Duration = Duration::from_millis(250);
 
 pub(crate) fn phase() -> &'static str {
@@ -702,7 +688,6 @@ pub(crate) fn phase() -> &'static str {
     }
 }
 
-#[allow(dead_code)]
 fn set_phase(phase: &'static str) -> &'static str {
     std::mem::replace(
         &mut *PHASE.write().unwrap_or_else(PoisonError::into_inner),
@@ -711,7 +696,6 @@ fn set_phase(phase: &'static str) -> &'static str {
 }
 
 /// Puts the previous phase back when dropped.
-#[allow(dead_code)]
 pub(crate) struct PhaseGuard {
     phase: &'static str,
     previous: &'static str,
@@ -720,7 +704,6 @@ pub(crate) struct PhaseGuard {
 }
 
 /// The main thread is doing `phase` until the guard is dropped.
-#[allow(dead_code)]
 pub(crate) fn enter(phase: &'static str) -> PhaseGuard {
     PhaseGuard {
         phase,
@@ -730,12 +713,10 @@ pub(crate) fn enter(phase: &'static str) -> PhaseGuard {
     }
 }
 
-#[allow(dead_code)]
 impl PhaseGuard {
     /// How long the phase took, and how much of that outside the phases
     /// entered within it. Leaves the accounts as the enclosing phase
     /// needs them.
-    #[allow(dead_code)]
     fn close(&self) -> (Duration, Duration) {
         let took = self.entered.elapsed();
         let own = took.saturating_sub(INSIDE.get());
@@ -757,7 +738,6 @@ impl Drop for PhaseGuard {
 /// One call of the event loop into the shell. Dropped at its end: a
 /// turn that took longer than `SLOW_TURN` is journaled with the phase
 /// it spent the most time in.
-#[allow(dead_code)]
 pub(crate) struct TurnGuard(Option<PhaseGuard>);
 
 #[allow(dead_code)]
@@ -767,7 +747,6 @@ pub(crate) fn turn(phase: &'static str) -> TurnGuard {
 }
 
 /// The journal's line for a turn, or nothing for one that was quick.
-#[allow(dead_code)]
 pub(crate) fn slow_turn_text(took: Duration, longest: (Duration, &'static str)) -> Option<String> {
     (took > SLOW_TURN).then(|| {
         format!(
