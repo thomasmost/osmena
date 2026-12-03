@@ -9,7 +9,7 @@ use egui::{Event, Key, Modifiers};
 
 use super::drag_tests::{Rig, within_limit};
 use super::*;
-use crate::diagnostics::{PAGE, Row, Section, longest_finding, rows, sample_view};
+use crate::diagnostics::{PAGE, Row, Section, list_id, longest_finding, row_id, rows, sample_view};
 
 const WINDOW: WindowId = WindowId(1);
 
@@ -319,11 +319,25 @@ fn enter_on_the_frame_the_panel_opens_is_the_panels_alone() {
     });
 }
 
-/// Whether the focused row lies within the list's visible rect, as the last
-/// frame drew them.
+/// Where the focused row was drawn in the last frame, read by its id.
+fn focused_rect(rig: &Rig) -> Rect {
+    rig.ctx
+        .read_response(row_id(WINDOW, focus(rig)))
+        .expect("the focused row is drawn")
+        .rect
+}
+
+/// Where the list's visible rect was drawn in the last frame, read by its id.
+fn list_rect(rig: &Rig) -> Rect {
+    rig.ctx
+        .read_response(list_id(WINDOW))
+        .expect("the list is drawn")
+        .rect
+}
+
+/// Whether the focused row lies within the list's visible rect.
 fn focus_in_view(rig: &Rig) -> bool {
-    let panel = rig.state.diagnostics.as_ref().expect("the panel is open");
-    let (row, list) = panel.drawn.expect("the last frame drew the focused row");
+    let (row, list) = (focused_rect(rig), list_rect(rig));
     row.top() >= list.top() - 0.5 && row.bottom() <= list.bottom() + 0.5
 }
 
@@ -333,13 +347,7 @@ fn the_keys_keep_the_focused_row_in_the_list() {
         let mut rig = open();
         settled(&mut rig);
         let count = shown(&rig).len();
-        let list = rig
-            .state
-            .diagnostics
-            .as_ref()
-            .and_then(|panel| panel.drawn)
-            .expect("the last frame drew the list")
-            .1;
+        let list = list_rect(&rig);
         assert!(
             list.height() < count as f32 * 24.0,
             "the sample has more rows than the list shows: {count} rows in {list:?}"

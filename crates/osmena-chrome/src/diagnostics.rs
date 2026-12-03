@@ -153,8 +153,6 @@ pub(crate) fn draw_panel(
     let max_height = (content.bottom() - top - 24.0).max(120.0);
     let inner = width - 2.0 * PANEL_PADDING;
     let mut clicked: Option<usize> = None;
-    #[cfg(test)]
-    let mut drawn = None;
     egui::Area::new(area_id)
         .order(egui::Order::Foreground)
         .fixed_pos(top_left)
@@ -185,21 +183,21 @@ pub(crate) fn draw_panel(
                     // margin would show the row past it under the detail block,
                     // and scroll the focus to that margin rather than the edge.
                     ui.visuals_mut().clip_rect_margin = 0.0;
-                    #[cfg(test)]
-                    let mut focused_row = None;
-                    // Read only by the scene that holds the focus in view.
-                    let _scrolled = egui::ScrollArea::vertical()
+                    let scrolled = egui::ScrollArea::vertical()
                         .max_height(box_height)
                         .min_scrolled_height(box_height)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             for (index, row) in shown.iter().enumerate() {
                                 let focused = index == panel.focus;
-                                let response = draw_row(ui, &palette, inner, row, focused);
-                                #[cfg(test)]
-                                if focused {
-                                    focused_row = Some(response.rect);
-                                }
+                                let response = draw_row(
+                                    ui,
+                                    &palette,
+                                    inner,
+                                    row,
+                                    focused,
+                                    row_id(window.id, index),
+                                );
                                 if focused && panel.reveal {
                                     ui.scroll_to_rect(response.rect, None);
                                 }
@@ -208,10 +206,9 @@ pub(crate) fn draw_panel(
                                 }
                             }
                         });
-                    #[cfg(test)]
-                    if let Some(row) = focused_row {
-                        drawn = Some((row, _scrolled.inner_rect));
-                    }
+                    // The list's visible rect, by id, for the scenes that hold
+                    // the focus in view.
+                    ui.interact(scrolled.inner_rect, list_id(window.id), Sense::hover());
                     detail_block(ui, &palette, inner, detail_height, detail.as_ref());
                     hint_row(ui, &palette, inner);
                 });
@@ -225,10 +222,6 @@ pub(crate) fn draw_panel(
             memory.surrender_focus(id);
         }
     });
-    #[cfg(test)]
-    {
-        panel.drawn = drawn;
-    }
     panel.reveal = false;
     // A click on a row is the focus moved there and Enter: the pointer
     // may work the panel, and nothing in it needs one.
@@ -381,16 +374,30 @@ fn cut_text(
     painter.galley(top_left, galley, colour);
 }
 
-/// One row of the panel, drawn across `inner` points; the focused row is
-/// filled with the selection colour, a hovered one with the hover colour.
+/// The id of the list's row `index`, as the rows are drawn: the scenes read
+/// where a row was drawn through it.
+pub(crate) fn row_id(window: WindowId, index: usize) -> Id {
+    Id::new(("diagnostics-row", window, index))
+}
+
+/// The id of the list's visible rect, which the scenes read.
+pub(crate) fn list_id(window: WindowId) -> Id {
+    Id::new(("diagnostics-list", window))
+}
+
+/// One row of the panel, drawn across `inner` points under `id`; the focused
+/// row is filled with the selection colour, a hovered one with the hover
+/// colour.
 fn draw_row(
     ui: &mut Ui,
     palette: &Palette,
     inner: f32,
     row: &Row,
     focused: bool,
+    id: Id,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(inner, ROW_HEIGHT), Sense::click());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(inner, ROW_HEIGHT), Sense::hover());
+    let response = ui.interact(rect, id, Sense::click());
     let painter = ui.painter().with_clip_rect(rect);
     if focused {
         painter.rect_filled(rect, theme::CORNER, palette.selection);
@@ -660,10 +667,6 @@ pub struct DiagnosticsPanel {
     pub(crate) reveal: bool,
     /// The first frame: the entrance starts from nothing.
     pub(crate) fresh: bool,
-    /// The focused row's rect and the list's visible rect as the last frame
-    /// drew them: what the scene that holds the focus in view reads.
-    #[cfg(test)]
-    pub(crate) drawn: Option<(egui::Rect, egui::Rect)>,
 }
 
 impl DiagnosticsPanel {
@@ -679,8 +682,6 @@ impl DiagnosticsPanel {
             ],
             reveal: true,
             fresh: true,
-            #[cfg(test)]
-            drawn: None,
         }
     }
 
