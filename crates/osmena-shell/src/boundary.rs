@@ -5,7 +5,6 @@
 //! says whether the profile is opened again. What a caught panic left
 //! half-changed is thrown away with the profile, which is why the
 //! boundary is here and no finer.
-#![allow(dead_code)]
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -152,6 +151,7 @@ impl<P: Contained> Guarded<P> {
     }
 
     /// The profile's turn panicked, and it was torn down.
+    #[cfg(test)]
     pub(crate) fn faulted(&self) -> bool {
         self.faulted
     }

@@ -28,6 +28,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 
 use crate::StartEngine;
 use crate::app::{AppEvent, ProfileApp, Request, Shared, WinitWaker};
+use crate::boundary::{self, Faults, Guarded, Outcome, Verdict};
 use crate::default_browser;
 use crate::diagnostics;
 use crate::instance::{Primary, Relaunch};
@@ -72,7 +73,7 @@ pub(crate) struct Shell<E: Engine> {
     // The profiles are declared before `start_engine` so they drop
     // first: every engine must be gone before what the closure holds for
     // all of them.
-    profiles: Vec<ProfileApp<E>>,
+    profiles: Vec<Guarded<ProfileApp<E>>>,
     start_engine: Option<StartEngine<E>>,
     shared: Shared,
     waker: Arc<WinitWaker>,
@@ -103,6 +104,12 @@ pub(crate) struct Shell<E: Engine> {
     deleted: Vec<Profile>,
     exiting: bool,
     failed: bool,
+    /// The faults of the open profiles' turns, and who was reopened when.
+    faults: Faults,
+    /// Profiles whose reopening after a fault failed at once: tried
+    /// once more on the next beat (an engine may refuse a profile it
+    /// let go of in the same turn).
+    reopen_later: Vec<String>,
     /// When the snapshot was last published to the recorder.
     published: Option<Instant>,
 }
@@ -170,6 +177,8 @@ impl<E: Engine> Shell<E> {
             deleted: Vec::new(),
             exiting: false,
             failed: false,
+            faults: Faults::default(),
+            reopen_later: Vec::new(),
             published: None,
         }
     }
@@ -200,8 +209,24 @@ impl<E: Engine> Shell<E> {
             .or_else(|| self.profiles.iter().position(|p| !p.is_exiting()))
     }
 
-    /// The state of every open profile, for the recorder.
-    pub(crate) fn snapshot(&self) -> osmena_core::diagnostics::Snapshot {
+    /// One turn of the profile at `index`: the one way from the shell
+    /// into a profile. `None` when the turn panicked (the profile is
+    /// torn down; `settle_faults` does the rest) or the profile faulted
+    /// before.
+    fn turn<R>(&mut self, index: usize, f: impl FnOnce(&mut ProfileApp<E>) -> R) -> Option<R> {
+        self.profiles[index].turn(&mut self.faults, Instant::now(), f)
+    }
+
+    /// The state of every open profile, for the recorder. Each
+    /// profile's facts are read in a turn of its own.
+    pub(crate) fn snapshot(&mut self) -> osmena_core::diagnostics::Snapshot {
+        let now = Instant::now();
+        let mut profiles = Vec::new();
+        for app in &mut self.profiles {
+            if let Some(facts) = app.turn(&mut self.faults, now, |app| app.facts()) {
+                profiles.push(facts);
+            }
+        }
         let fact = |label: &str, value: String| osmena_core::diagnostics::Fact {
             label: label.to_string(),
             value,
@@ -220,7 +245,7 @@ impl<E: Engine> Shell<E> {
             ],
             system: Vec::new(),
             system_windows: Vec::new(),
-            profiles: self.profiles.iter().map(ProfileApp::facts).collect(),
+            profiles,
         }
     }
 
@@ -235,24 +260,32 @@ impl<E: Engine> Shell<E> {
             return Err("the browser is closing".to_string());
         };
         let waker: Arc<dyn Waker> = self.waker.clone();
-        let engine = {
+        let (brand, engine_info, shared) = (self.brand, self.engine_info, self.shared.clone());
+        // A panic in the start is the engine's start failing, not a fault
+        // of a profile that is open: nothing of it is in the list yet.
+        let made = boundary::contain(|| {
             let _phase = diagnostics::enter("engine-start");
-            start_engine(&opened.browser.profile, waker).map_err(|e| e.to_string())?
+            let engine = start_engine(&opened.browser.profile, waker).map_err(|e| e.to_string())?;
+            Ok::<_, String>(ProfileApp::new(brand, engine_info, opened, engine, shared))
+        });
+        let app = match made {
+            Ok(Ok(app)) => app,
+            Ok(Err(e)) => return Err(e),
+            Err(message) => return Err(format!("it panicked while starting: {message}")),
         };
-        let mut app = ProfileApp::new(
-            self.brand,
-            self.engine_info,
-            opened,
-            engine,
-            self.shared.clone(),
-        );
-        app.update_reported(self.update.clone());
         let name = app.name().to_string();
         self.shared.open.borrow_mut().insert(name.clone());
-        self.profiles.push(app);
+        self.profiles.push(Guarded::new(app));
         self.active = Some(name.clone());
-        let app = self.profiles.last_mut().expect("just pushed");
-        app.start(event_loop);
+        let index = self.profiles.len() - 1;
+        let update = self.update.clone();
+        let started = self.turn(index, |app| {
+            app.update_reported(update);
+            app.start(event_loop);
+        });
+        if started.is_none() {
+            return Err("it panicked while opening its windows".to_string());
+        }
         diagnostics::journal("shell", format!("profile {name:?} opened"));
         Ok(())
     }
@@ -268,19 +301,23 @@ impl<E: Engine> Shell<E> {
         event_loop: &ActiveEventLoop,
     ) -> Result<(), String> {
         if let Some(index) = self.index_of(name) {
-            let app = &mut self.profiles[index];
-            if app.is_exiting() {
+            if self.profiles[index].is_exiting() {
                 return Err("it is closing; try again in a moment".to_string());
             }
-            let urls = match urls {
-                Urls::Parsed(urls) => urls,
-                Urls::Typed(typed) => app.typed_urls(&typed),
+            let opened = self.turn(index, |app| {
+                let urls = match urls {
+                    Urls::Parsed(urls) => urls,
+                    Urls::Typed(typed) => app.typed_urls(&typed),
+                };
+                if !urls.is_empty() {
+                    app.open_urls(urls, event_loop);
+                }
+                app.bring_to_front();
+            });
+            return match opened {
+                Some(()) => Ok(()),
+                None => Err("it faulted".to_string()),
             };
-            if !urls.is_empty() {
-                app.open_urls(urls, event_loop);
-            }
-            app.bring_to_front();
-            return Ok(());
         }
         let profile = load::resolve(
             self.brand,
@@ -316,9 +353,10 @@ impl<E: Engine> Shell<E> {
             && let Some(index) = self.index_of(&name)
             && !self.profiles[index].is_exiting()
         {
-            let app = &mut self.profiles[index];
-            app.run_commands(vec![Command::NewWindow], event_loop);
-            app.bring_to_front();
+            self.turn(index, |app| {
+                app.run_commands(vec![Command::NewWindow], event_loop);
+                app.bring_to_front();
+            });
             return;
         }
         if let Err(e) = self.open_profile(
@@ -339,7 +377,9 @@ impl<E: Engine> Shell<E> {
     /// of the one in front.
     fn report(&mut self, index: Option<usize>, message: String, event_loop: &ActiveEventLoop) {
         match index.or_else(|| self.front()) {
-            Some(index) => self.profiles[index].report_error(message, event_loop),
+            Some(index) => {
+                self.turn(index, |app| app.report_error(message, event_loop));
+            }
             None => log::error!("{message}"),
         }
     }
@@ -356,7 +396,7 @@ impl<E: Engine> Shell<E> {
         for index in ordered {
             let app = &self.profiles[index];
             let name = app.name().to_string();
-            if !app.profile().guest && !names.contains(&name) {
+            if !app.is_guest() && !names.contains(&name) {
                 names.push(name);
             }
         }
@@ -378,13 +418,18 @@ impl<E: Engine> Shell<E> {
         if self.exiting {
             return;
         }
+        self.settle_faults(event_loop);
+        if self.exiting {
+            return;
+        }
         for _ in 0..REQUEST_ROUNDS {
-            let requests: Vec<(usize, Request)> = self
-                .profiles
-                .iter_mut()
-                .enumerate()
-                .flat_map(|(i, app)| app.take_requests().into_iter().map(move |r| (i, r)))
-                .collect();
+            let now = Instant::now();
+            let mut requests: Vec<(usize, Request)> = Vec::new();
+            for (i, app) in self.profiles.iter_mut().enumerate() {
+                if let Some(taken) = app.turn(&mut self.faults, now, ProfileApp::take_requests) {
+                    requests.extend(taken.into_iter().map(|r| (i, r)));
+                }
+            }
             if requests.is_empty() {
                 break;
             }
@@ -394,19 +439,26 @@ impl<E: Engine> Shell<E> {
         }
         // Where the browser is with updates is one thing: a profile that
         // moved it (a check asked for, a restart) moves it for all.
-        if let Some(status) = self
+        let now = Instant::now();
+        let statuses: Vec<UpdateStatus> = self
             .profiles
-            .iter()
-            .map(ProfileApp::update_status)
-            .find(|status| **status != self.update)
-            .cloned()
-        {
+            .iter_mut()
+            .filter_map(|app| app.turn(&mut self.faults, now, |app| app.update_status().clone()))
+            .collect();
+        if let Some(status) = statuses.into_iter().find(|status| *status != self.update) {
             self.update = status;
+            let target = self.update.clone();
             for app in &mut self.profiles {
-                if *app.update_status() != self.update {
-                    app.set_update_status(self.update.clone());
-                }
+                app.turn(&mut self.faults, now, |app| {
+                    if *app.update_status() != target {
+                        app.set_update_status(target.clone());
+                    }
+                });
             }
+        }
+        self.settle_faults(event_loop);
+        if self.exiting {
+            return;
         }
         self.reap(event_loop);
     }
@@ -430,7 +482,7 @@ impl<E: Engine> Shell<E> {
                 }
             }
             Request::HandOver => {
-                if self.profiles.iter().all(ProfileApp::is_exiting)
+                if self.profiles.iter().all(|p| p.is_exiting())
                     && let Err(e) = self.open_profile(
                         DEFAULT_PROFILE_NAME,
                         Urls::Parsed(Vec::new()),
@@ -446,16 +498,20 @@ impl<E: Engine> Shell<E> {
                 // whatever each profile's own guard then does.
                 self.remember_open(&self.open_names(Some(from)));
                 self.quit_listed = true;
+                let now = Instant::now();
                 for (index, app) in self.profiles.iter_mut().enumerate() {
                     if index != from {
-                        app.quit_relayed(force, event_loop);
+                        app.turn(&mut self.faults, now, |app| {
+                            app.quit_relayed(force, event_loop)
+                        });
                     }
                 }
             }
             Request::ProfilesChanged => {
+                let now = Instant::now();
                 for (index, app) in self.profiles.iter_mut().enumerate() {
                     if index != from {
-                        app.refresh_profiles();
+                        app.turn(&mut self.faults, now, |app| app.refresh_profiles());
                     }
                 }
             }
@@ -465,10 +521,10 @@ impl<E: Engine> Shell<E> {
     /// Take away the profiles whose windows are gone; with the last one
     /// goes the process.
     fn reap(&mut self, event_loop: &ActiveEventLoop) {
-        if !self.profiles.iter().any(ProfileApp::is_exiting) {
+        if !self.profiles.iter().any(|p| p.is_exiting()) {
             return;
         }
-        let last = self.profiles.iter().all(ProfileApp::is_exiting);
+        let last = self.profiles.iter().all(|p| p.is_exiting());
         if last {
             // Closing the last window quits: the profile it was in is
             // the one to come back to. A Quit wrote the list already,
@@ -484,7 +540,7 @@ impl<E: Engine> Shell<E> {
         let mut index = 0;
         while index < self.profiles.len() {
             if self.profiles[index].is_exiting() {
-                let mut app = self.profiles.remove(index);
+                let app = self.profiles.remove(index);
                 if app.window_failed() && self.profiles.is_empty() {
                     self.failed = true;
                 }
@@ -492,8 +548,7 @@ impl<E: Engine> Shell<E> {
                 diagnostics::journal("shell", format!("profile {:?} closed", app.name()));
                 {
                     let _phase = diagnostics::enter("engine-drop");
-                    self.deleted.extend(app.shutdown());
-                    drop(app);
+                    self.deleted.extend(app.end(ProfileApp::shutdown).flatten());
                 }
             } else {
                 index += 1;
@@ -524,17 +579,107 @@ impl<E: Engine> Shell<E> {
         }
     }
 
+    /// Take away the profiles whose turn panicked, open again the ones
+    /// that may be, and end the browser when nothing is left.
+    fn settle_faults(&mut self, event_loop: &ActiveEventLoop) {
+        let faults = self.faults.take();
+        if faults.is_empty() {
+            return;
+        }
+        for fault in faults {
+            crate::diagnostics::journal(
+                "shell",
+                format!("profile {:?} faulted: {}", fault.name, fault.message),
+            );
+            if let Some(index) = self.index_of(&fault.name) {
+                // Torn down already: only the drop is left.
+                let gone = self.profiles.remove(index);
+                let _phase = crate::diagnostics::enter("engine-drop");
+                gone.end(|_| ());
+            }
+            match fault.verdict {
+                Verdict::Reopen => self.reopen(fault.name, true, event_loop),
+                Verdict::StayClosed => {
+                    log::error!(
+                        "profile {:?} faulted again within a minute of being reopened: it stays closed",
+                        fault.name
+                    );
+                    crate::diagnostics::journal(
+                        "shell",
+                        format!("profile {:?} stays closed", fault.name),
+                    );
+                }
+            }
+        }
+        self.end_if_nothing_is_left(event_loop);
+    }
+
+    /// Open `name` again from its session after a fault. An opening that
+    /// fails at once waits for the next beat when `again`; one that
+    /// fails then, or panics, leaves the profile closed.
+    fn reopen(&mut self, name: String, again: bool, event_loop: &ActiveEventLoop) {
+        self.faults.reopening(&name, Instant::now());
+        let opened = boundary::contain(|| {
+            self.open_profile(&name, Urls::Parsed(Vec::new()), true, event_loop)
+        });
+        match opened {
+            Ok(Ok(())) => {
+                crate::diagnostics::journal("shell", format!("profile {name:?} reopened"));
+                let report = crate::diagnostics::incidents()
+                    .into_iter()
+                    .rev()
+                    .find(|i| i.kind == osmena_core::diagnostics::IncidentKind::Panic)
+                    .and_then(|i| i.report);
+                let notice = restart_notice(report.as_deref());
+                if let Some(index) = self.index_of(&name) {
+                    self.turn(index, |app| app.notify(notice));
+                }
+            }
+            Ok(Err(e)) if again => {
+                log::warn!("cannot reopen profile {name:?} yet ({e}); trying once more");
+                self.reopen_later.push(name);
+            }
+            Ok(Err(e)) => log::error!("cannot reopen profile {name:?}: {e}"),
+            Err(message) => {
+                log::error!("reopening profile {name:?} panicked: {message}");
+                // What the opening left half-made is a fault of its own
+                // (filed by `start_profile`'s turn) or nothing at all.
+            }
+        }
+    }
+
+    fn end_if_nothing_is_left(&mut self, event_loop: &ActiveEventLoop) {
+        if self.exiting {
+            return;
+        }
+        if boundary::outcome(self.profiles.len(), self.reopen_later.len()) == Outcome::Fail {
+            // As when the first window cannot be opened: the browser
+            // ends and says it failed.
+            self.failed = true;
+            self.exiting = true;
+            self.end_engines();
+            event_loop.exit();
+        }
+    }
+
     /// The watchdog's beat: say the main thread is here, then let every
     /// open profile look at itself, the one in front first (a scripted
     /// run's faults go to the first profile that asks).
     fn beat(&mut self, n: u64, event_loop: &ActiveEventLoop) {
         crate::diagnostics::watchdog::answered(n);
+        for name in std::mem::take(&mut self.reopen_later) {
+            self.reopen(name, false, event_loop);
+        }
+        self.end_if_nothing_is_left(event_loop);
+        if self.exiting {
+            return;
+        }
         let front = self.front();
         let mut order: Vec<usize> = front.into_iter().collect();
         order.extend((0..self.profiles.len()).filter(|i| Some(*i) != front));
         for index in order {
             if !self.profiles[index].is_exiting() {
-                self.profiles[index].beat(event_loop);
+                self.turn(index, |app| app.beat(event_loop));
             }
         }
         self.after_turn(event_loop);
@@ -542,9 +687,10 @@ impl<E: Engine> Shell<E> {
 
     /// Spin every engine and fold its events into its profile's model.
     fn pump(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
         for app in &mut self.profiles {
             if !app.is_exiting() {
-                app.pump(event_loop);
+                app.turn(&mut self.faults, now, |app| app.pump(event_loop));
             }
         }
         self.after_turn(event_loop);
@@ -556,9 +702,11 @@ impl<E: Engine> Shell<E> {
         let Some(index) = self.front() else {
             return;
         };
-        let app = &self.profiles[index];
-        self.menu_bar.sync(app.menu_bar_entries());
-        self.menu_profile = Some(app.name().to_string());
+        let Some(entries) = self.turn(index, |app| app.menu_bar_entries()) else {
+            return;
+        };
+        self.menu_bar.sync(entries);
+        self.menu_profile = Some(self.profiles[index].name().to_string());
     }
 
     /// Run the commands of the menu bar items picked since the last
@@ -576,7 +724,7 @@ impl<E: Engine> Shell<E> {
             let Some(index) = index else {
                 continue;
             };
-            self.profiles[index].menu_pick(command, event_loop);
+            self.turn(index, |app| app.menu_pick(command, event_loop));
             self.after_turn(event_loop);
             if self.exiting {
                 return;
@@ -673,14 +821,14 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
         if let Some(index) = self.index_of(&name) {
             self.active = Some(name);
             if self.profiles.len() > 1 {
-                self.profiles[index].bring_to_front();
+                self.turn(index, |app| app.bring_to_front());
             }
         }
         let urls = std::mem::take(&mut self.pending_urls);
         if !urls.is_empty()
             && let Some(index) = self.front()
         {
-            self.profiles[index].open_urls(urls, event_loop);
+            self.turn(index, |app| app.open_urls(urls, event_loop));
         }
         self.after_turn(event_loop);
     }
@@ -699,7 +847,7 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
             if matches!(event, WindowEvent::Focused(true)) {
                 self.active = Some(self.profiles[index].name().to_string());
             }
-            self.profiles[index].window_event(event_loop, window_id, event);
+            self.turn(index, |app| app.window_event(event_loop, window_id, event));
         }
         self.pump(event_loop);
     }
@@ -716,16 +864,21 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
                 self.pump(event_loop);
             }
             AppEvent::Update(status) => {
+                let now = Instant::now();
                 for app in &mut self.profiles {
-                    app.update_reported(status.clone());
+                    app.turn(&mut self.faults, now, |app| {
+                        app.update_reported(status.clone())
+                    });
                 }
-                if let Some(app) = self.profiles.first() {
-                    self.update = app.update_status().clone();
+                if !self.profiles.is_empty()
+                    && let Some(update) = self.turn(0, |app| app.update_status().clone())
+                {
+                    self.update = update;
                 }
             }
             AppEvent::Launch(profile, update) => {
                 if let Some(index) = self.index_of(&profile) {
-                    self.profiles[index].launch_reported(update);
+                    self.turn(index, |app| app.launch_reported(update));
                 }
             }
             AppEvent::Relaunch(relaunch) => {
@@ -734,33 +887,42 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
             }
             AppEvent::OpenUrls(urls) => {
                 match self.front() {
-                    Some(index) => self.profiles[index].open_urls(urls, event_loop),
+                    Some(index) => {
+                        self.turn(index, |app| app.open_urls(urls, event_loop));
+                    }
                     None => self.pending_urls.extend(urls),
                 }
                 self.pump(event_loop);
             }
             AppEvent::DefaultBrowserAnswered => {
+                let now = Instant::now();
                 for app in &mut self.profiles {
-                    app.refresh_default_browser();
-                    // An answer that left things as they were still
-                    // needs the bar back in the settings window's terms.
-                    app.redraw_all();
+                    app.turn(&mut self.faults, now, |app| {
+                        app.refresh_default_browser();
+                        // An answer that left things as they were still
+                        // needs the bar back in the settings window's terms.
+                        app.redraw_all();
+                    });
                 }
             }
             AppEvent::Typed(text) => {
-                if let Some(app) = self.profiles.iter_mut().find(|p| p.has_focus()) {
-                    app.typed(text);
+                if let Some(index) = self.profiles.iter().position(|p| p.has_focus()) {
+                    self.turn(index, |app| app.typed(text));
                 }
                 self.pump(event_loop);
             }
             AppEvent::Beat(n) => self.beat(n, event_loop),
             AppEvent::ExitAfter(delay) => {
                 // What a smoke test reads: did the pages load.
-                let tabs: Vec<String> = self
-                    .profiles
-                    .iter()
-                    .flat_map(ProfileApp::describe_tabs)
-                    .collect();
+                let now = Instant::now();
+                let mut tabs: Vec<String> = Vec::new();
+                for app in &mut self.profiles {
+                    if let Some(described) =
+                        app.turn(&mut self.faults, now, |app| app.describe_tabs())
+                    {
+                        tabs.extend(described);
+                    }
+                }
                 log::info!(
                     "--exit-after {:.1}s: quitting with {} tab(s): {}",
                     delay.as_secs_f64(),
@@ -768,7 +930,9 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
                     tabs.join(", ")
                 );
                 if let Some(index) = self.front() {
-                    self.profiles[index].run_commands(vec![Command::Quit], event_loop);
+                    self.turn(index, |app| {
+                        app.run_commands(vec![Command::Quit], event_loop)
+                    });
                 }
                 self.after_turn(event_loop);
             }
@@ -785,15 +949,17 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
             return;
         }
         // One profile runs the automatic update checks: the first open.
+        let now = Instant::now();
         for (index, app) in self.profiles.iter_mut().enumerate() {
-            app.set_update_lead(index == 0);
+            app.turn(&mut self.faults, now, |app| app.set_update_lead(index == 0));
         }
         if cfg!(target_os = "macos") {
             self.sync_menu_bar();
         }
         let mut next = None;
         for app in &mut self.profiles {
-            next = repaint::earliest(next, app.about_to_wait(event_loop));
+            let wake = app.turn(&mut self.faults, now, |app| app.about_to_wait(event_loop));
+            next = repaint::earliest(next, wake.flatten());
         }
         // A timer may have run a command (an update check, a warm).
         self.after_turn(event_loop);
@@ -829,14 +995,39 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
         self.exiting = true;
         {
             let _phase = diagnostics::enter("engine-drop");
-            let closing: Vec<ProfileApp<E>> = self.profiles.drain(..).collect();
-            for mut app in closing {
-                self.deleted.extend(app.shutdown());
+            let closing: Vec<Guarded<ProfileApp<E>>> = self.profiles.drain(..).collect();
+            for app in closing {
+                self.deleted.extend(app.end(ProfileApp::shutdown).flatten());
             }
         }
         self.end_engines();
         // After every engine is gone: a run that dies in its teardown
         // is not a clean exit.
         diagnostics::clean_exit();
+    }
+}
+
+/// What the reopened profile's status area says.
+fn restart_notice(report: Option<&std::path::Path>) -> String {
+    match report {
+        Some(path) => format!(
+            "This profile was restarted after a fault. A report was saved: {}",
+            path.display()
+        ),
+        None => "This profile was restarted after a fault. No report could be saved.".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_restart_notice_names_the_report_or_says_there_is_none() {
+        assert_eq!(
+            restart_notice(Some(std::path::Path::new("/d/20261202-153127-panic.md"))),
+            "This profile was restarted after a fault. A report was saved: /d/20261202-153127-panic.md"
+        );
+        assert!(restart_notice(None).ends_with("No report could be saved."));
     }
 }

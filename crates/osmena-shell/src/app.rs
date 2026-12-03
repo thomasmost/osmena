@@ -443,10 +443,6 @@ impl<E: Engine> ProfileApp<E> {
         );
     }
 
-    pub(crate) fn profile(&self) -> &Profile {
-        &self.browser.profile
-    }
-
     /// The profile's windows are gone (or never came): the shell takes
     /// it away.
     pub(crate) fn is_exiting(&self) -> bool {
@@ -2703,7 +2699,6 @@ impl<E: Engine> ProfileApp<E> {
     }
 
     /// Say `message` in the status area until it is dismissed.
-    #[allow(dead_code)]
     pub(crate) fn notify(&mut self, message: String) {
         log::warn!("{message}");
         self.browser.notice = Some(message);
