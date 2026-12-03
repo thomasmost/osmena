@@ -1415,6 +1415,14 @@ impl<E: Engine> ProfileApp<E> {
                 }
             }
             EngineAction::EndUnresponsive { tab, stop } => {
+                crate::diagnostics::journal(
+                    &format!("profile:{}", self.browser.profile.name),
+                    format!(
+                        "tab {}: {} its unresponsive page",
+                        tab.0,
+                        if stop { "stopping" } else { "waiting for" }
+                    ),
+                );
                 if let Some(w) = self.window_for_tab(tab) {
                     w.host().end_unresponsive(tab, stop);
                     w.request_redraw();
@@ -2136,6 +2144,36 @@ impl<E: Engine> ProfileApp<E> {
                         &format!("tab {} crashed: {reason}", tab.0),
                     );
                 }
+                // The snapshot is taken before `apply`, so it shows the tab
+                // as it was when the engine spoke. The recorder keeps one
+                // report a minute per kind; a page that hangs again is an
+                // incident and a journal line all the same.
+                EngineEvent::TabUnresponsive { tab, unresponsive } => {
+                    let address = self
+                        .browser
+                        .tab(*tab)
+                        .map(|t| osmena_core::diagnostics::page_address(&t.url));
+                    let line = unresponsive_line(*tab, address.as_deref(), *unresponsive);
+                    if *unresponsive {
+                        diagnostics::report(
+                            IncidentKind::TabUnresponsive,
+                            &diagnostics::scrub(&line),
+                            ReportParts {
+                                detail: "The engine reports that the page's process has not \
+                                         answered for as long as it waits. The view's facts in \
+                                         the snapshot say what the engine holds for it."
+                                    .to_string(),
+                                snapshot: Some(self.fresh_snapshot()),
+                                ..Default::default()
+                            },
+                        );
+                    } else {
+                        diagnostics::journal(
+                            &format!("profile:{}", self.browser.profile.name),
+                            &line,
+                        );
+                    }
+                }
                 _ => {}
             }
             let actions = apply(&mut self.browser, &event);
@@ -2404,6 +2442,18 @@ fn reveal_path(path: &std::path::Path) -> std::io::Result<()> {
         c
     };
     command.spawn().map(|_| ())
+}
+
+/// The journal's and the incident's line for a page that stopped
+/// answering, or answers again. The address comes without query and
+/// fragment (`osmena_core::diagnostics::page_address`).
+fn unresponsive_line(tab: TabId, address: Option<&str>, unresponsive: bool) -> String {
+    let page = address.unwrap_or("a page that is no tab");
+    if unresponsive {
+        format!("tab {} ({page}) has stopped responding", tab.0)
+    } else {
+        format!("tab {} ({page}) responds again", tab.0)
+    }
 }
 
 fn tab_of(event: &EngineEvent) -> Option<TabId> {
@@ -2810,5 +2860,22 @@ impl<E: Engine> crate::boundary::Contained for ProfileApp<E> {
     }
     fn teardown_after_panic(&mut self) {
         ProfileApp::teardown_after_panic(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_unresponsive_line_names_the_tab_and_its_page() {
+        assert_eq!(
+            unresponsive_line(TabId(7), Some("https://a.example/doc"), true),
+            "tab 7 (https://a.example/doc) has stopped responding"
+        );
+        assert_eq!(
+            unresponsive_line(TabId(7), None, false),
+            "tab 7 (a page that is no tab) responds again"
+        );
     }
 }
