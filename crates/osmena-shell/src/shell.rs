@@ -580,6 +580,8 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
             first.browser.profile.dir.clone(),
         );
         if let Err(e) = self.start_profile(first, event_loop) {
+            diagnostics::journal("shell", "dialog open (fatal: no engine)");
+            let fatal = diagnostics::enter_modal("dialog");
             report_fatal(
                 self.brand,
                 &format!(
@@ -589,6 +591,8 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
                     dir.display()
                 ),
             );
+            drop(fatal);
+            diagnostics::journal("shell", "dialog closed (fatal: no engine)");
             self.failed = true;
             self.exiting = true;
             self.end_engines();

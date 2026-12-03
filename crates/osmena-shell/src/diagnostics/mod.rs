@@ -818,6 +818,20 @@ pub(crate) struct PhaseGuard {
     previous: &'static str,
     entered: Instant,
     inside_before: Duration,
+    /// The modal mark before this guard set it, for a modal phase only.
+    modal_before: Option<bool>,
+}
+
+/// Whether the main thread is in a phase it is blocked in on purpose (a
+/// native menu, a system dialog, a system window drag), which the
+/// watchdog does not judge.
+static MODAL: AtomicBool = AtomicBool::new(false);
+
+/// Whether the main thread is in a modal phase now (see `enter_modal`).
+// Task 4's watchdog reads this; nothing before that does.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn is_modal() -> bool {
+    MODAL.load(Ordering::Relaxed)
 }
 
 /// The main thread is doing `phase` until the guard is dropped.
@@ -827,7 +841,16 @@ pub(crate) fn enter(phase: &'static str) -> PhaseGuard {
         previous: set_phase(phase),
         entered: Instant::now(),
         inside_before: INSIDE.replace(Duration::ZERO),
+        modal_before: None,
     }
+}
+
+/// As `enter`, for a phase the main thread is blocked in on purpose: the
+/// watchdog does not judge the main thread while the guard is held.
+pub(crate) fn enter_modal(phase: &'static str) -> PhaseGuard {
+    let mut guard = enter(phase);
+    guard.modal_before = Some(MODAL.swap(true, Ordering::Relaxed));
+    guard
 }
 
 impl PhaseGuard {
@@ -849,6 +872,9 @@ impl Drop for PhaseGuard {
     fn drop(&mut self) {
         self.close();
         set_phase(self.previous);
+        if let Some(before) = self.modal_before {
+            MODAL.store(before, Ordering::Relaxed);
+        }
     }
 }
 
@@ -909,6 +935,10 @@ mod tests {
     };
     use osmena_core::model::{TabId, WindowId};
     use std::path::{Path, PathBuf};
+
+    /// Taken by every test that touches the process-wide phase or the modal
+    /// mark, so that two of them never run at once.
+    static PHASE_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
     use std::time::Duration;
 
     fn recorder(dir: &Path) -> Recorder {
@@ -1341,6 +1371,9 @@ mod tests {
 
     #[test]
     fn a_turn_names_the_phase_with_the_most_time_of_its_own() {
+        let _alone = PHASE_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let turn = turn("window-event");
         {
             let _f = enter("frame");
@@ -1355,6 +1388,26 @@ mod tests {
         assert_eq!(LONGEST.get().1, "menu");
         drop(turn);
         assert_eq!(phase(), "idle");
+    }
+
+    #[test]
+    fn a_modal_phase_is_marked_until_its_guard_goes_and_an_inner_phase_keeps_the_mark() {
+        let _alone = PHASE_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(!is_modal());
+        {
+            let _menu = enter_modal("menu");
+            assert!(is_modal());
+            assert_eq!(phase(), "menu");
+            {
+                // A redraw the system asks for while the menu is up.
+                let _frame = enter("frame");
+                assert!(is_modal(), "still inside the menu");
+            }
+            assert!(is_modal());
+        }
+        assert!(!is_modal());
     }
 
     #[test]

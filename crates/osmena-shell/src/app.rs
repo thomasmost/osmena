@@ -859,7 +859,7 @@ impl<E: Engine> ProfileApp<E> {
             BookmarksFile::Import => {
                 diagnostics::journal(&source, "dialog open (bookmarks file)");
                 let picked = {
-                    let _phase = diagnostics::enter("dialog");
+                    let _phase = diagnostics::enter_modal("dialog");
                     dialog.set_title("Import bookmarks").pick_file()
                 };
                 diagnostics::journal(
@@ -894,7 +894,7 @@ impl<E: Engine> ProfileApp<E> {
             BookmarksFile::Export => {
                 diagnostics::journal(&source, "dialog open (bookmarks file)");
                 let picked = {
-                    let _phase = diagnostics::enter("dialog");
+                    let _phase = diagnostics::enter_modal("dialog");
                     dialog
                         .set_title("Export bookmarks")
                         .set_file_name("bookmarks.html")
@@ -1251,6 +1251,8 @@ impl<E: Engine> ProfileApp<E> {
                         if self.windows.is_empty() {
                             self.window_failed = true;
                         }
+                        diagnostics::journal(&self.source(), "dialog open (fatal: no window)");
+                        let fatal = diagnostics::enter_modal("dialog");
                         report_fatal(
                             self.brand,
                             &format!(
@@ -1260,6 +1262,8 @@ impl<E: Engine> ProfileApp<E> {
                                 self.browser.profile.dir.display()
                             ),
                         );
+                        drop(fatal);
+                        diagnostics::journal(&self.source(), "dialog closed (fatal: no window)");
                         let actions = dispatch(&mut self.browser, &Command::CloseWindow(window));
                         self.perform_all(actions, event_loop);
                     }
@@ -1476,7 +1480,7 @@ impl<E: Engine> ProfileApp<E> {
                 let source = self.source();
                 diagnostics::journal(&source, "dialog open (downloads folder)");
                 let picked = {
-                    let _phase = diagnostics::enter("dialog");
+                    let _phase = diagnostics::enter_modal("dialog");
                     dialog.pick_folder()
                 };
                 diagnostics::journal(
@@ -1705,7 +1709,7 @@ impl<E: Engine> ProfileApp<E> {
                 let parent = self.window_for_core_id(window).map(|w| w.native());
                 diagnostics::journal(&source, "dialog open (media access)");
                 let allow = {
-                    let _phase = diagnostics::enter("dialog");
+                    let _phase = diagnostics::enter_modal("dialog");
                     media_prompt::ask(parent, &request)
                 };
                 diagnostics::journal(

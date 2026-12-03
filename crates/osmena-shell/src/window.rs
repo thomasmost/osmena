@@ -690,7 +690,7 @@ impl<E: Engine> BrowserWindow<E> {
             let menu = native_menu::NativeMenu::build(&entries);
             diagnostics::journal(&self.source(), "menu open (page)");
             let picked = {
-                let _phase = diagnostics::enter("menu");
+                let _phase = diagnostics::enter_modal("menu");
                 menu.show(&self.window, position)
             };
             diagnostics::journal(
@@ -761,7 +761,7 @@ impl<E: Engine> BrowserWindow<E> {
     ) {
         diagnostics::journal(&self.source(), "window drag begun");
         {
-            let _phase = diagnostics::enter("window-drag");
+            let _phase = diagnostics::enter_modal("window-drag");
             if let Err(e) = drag(&self.window) {
                 log::warn!("window drag not supported: {e}");
             }
@@ -1671,10 +1671,15 @@ impl<E: Engine> BrowserWindow<E> {
                     self.window.set_maximized(!self.window.is_maximized());
                 }
                 WindowRequest::SystemMenu { position } => {
-                    self.window.show_window_menu(LogicalPosition::new(
-                        f64::from(position.x),
-                        f64::from(position.y),
-                    ));
+                    diagnostics::journal(&self.source(), "menu open (system)");
+                    {
+                        let _phase = diagnostics::enter_modal("menu");
+                        self.window.show_window_menu(LogicalPosition::new(
+                            f64::from(position.x),
+                            f64::from(position.y),
+                        ));
+                    }
+                    diagnostics::journal(&self.source(), "menu closed (system)");
                 }
             }
         }
@@ -1783,7 +1788,7 @@ impl<E: Engine> BrowserWindow<E> {
         let menu = native_menu::NativeMenu::build(&entries);
         diagnostics::journal(&self.source(), "menu open (chrome)");
         let picked = {
-            let _phase = diagnostics::enter("menu");
+            let _phase = diagnostics::enter_modal("menu");
             menu.show(
                 &self.window,
                 Some(LogicalPosition::new(
