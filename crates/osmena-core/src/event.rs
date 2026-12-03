@@ -189,6 +189,14 @@ pub enum EngineEvent {
         tab: TabId,
         reason: String,
     },
+    /// The page of `tab` has not answered for as long as the engine
+    /// waits (15 seconds in the engines that report it), or, with
+    /// `unresponsive` false, answers again. The engine keeps waiting
+    /// until `TabHost::end_unresponsive` says otherwise.
+    TabUnresponsive {
+        tab: TabId,
+        unresponsive: bool,
+    },
     /// The engine's before-navigate hook cancelled `tab`'s navigation to
     /// `url`, a blocked site, before any request went out. The tab is
     /// still on its previous page.
@@ -471,9 +479,14 @@ pub fn apply(browser: &mut Browser, event: &EngineEvent) -> Vec<EngineAction> {
             with_tab(browser, *tab, |t| {
                 t.crashed = Some(reason.clone());
                 t.load = LoadState::Idle;
+                t.unresponsive = false;
                 // The page is gone, and its hold on any device with it.
                 t.capture = crate::media::MediaCapture::default();
             });
+            Vec::new()
+        }
+        EngineEvent::TabUnresponsive { tab, unresponsive } => {
+            with_tab(browser, *tab, |t| t.unresponsive = *unresponsive);
             Vec::new()
         }
         EngineEvent::MediaCaptureChanged { tab, capture } => {
@@ -531,6 +544,7 @@ pub fn apply(browser: &mut Browser, event: &EngineEvent) -> Vec<EngineAction> {
                 t.block(BlockedPage::new(site, line_seed()));
                 t.load = LoadState::Loading;
                 t.crashed = None;
+                t.unresponsive = false;
             });
             vec![EngineAction::Navigate {
                 tab: *tab,
@@ -579,6 +593,45 @@ mod tests {
             panic!("open_window returns OpenWindow");
         };
         (b, window, tab)
+    }
+
+    #[test]
+    fn the_engines_word_sets_and_clears_an_unresponsive_tab() {
+        let (mut b, _, tab) = one_window();
+        let hung = EngineEvent::TabUnresponsive {
+            tab,
+            unresponsive: true,
+        };
+        assert!(apply(&mut b, &hung).is_empty());
+        assert!(b.tab(tab).unwrap().unresponsive);
+        let answers = EngineEvent::TabUnresponsive {
+            tab,
+            unresponsive: false,
+        };
+        assert!(apply(&mut b, &answers).is_empty());
+        assert!(!b.tab(tab).unwrap().unresponsive);
+        // A view that is no tab (a side panel's, a tab that closed): nothing.
+        let stray = EngineEvent::TabUnresponsive {
+            tab: TabId(99),
+            unresponsive: true,
+        };
+        assert!(apply(&mut b, &stray).is_empty());
+    }
+
+    #[test]
+    fn a_crash_ends_the_wait_for_an_unresponsive_tab() {
+        let (mut b, _, tab) = one_window();
+        b.tab_mut(tab).unwrap().unresponsive = true;
+        apply(
+            &mut b,
+            &EngineEvent::TabCrashed {
+                tab,
+                reason: "killed".to_string(),
+            },
+        );
+        let t = b.tab(tab).unwrap();
+        assert!(!t.unresponsive);
+        assert_eq!(t.crashed.as_deref(), Some("killed"));
     }
 
     #[test]

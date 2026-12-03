@@ -1414,6 +1414,12 @@ impl<E: Engine> ProfileApp<E> {
                     w.host().stop(tab);
                 }
             }
+            EngineAction::EndUnresponsive { tab, stop } => {
+                if let Some(w) = self.window_for_tab(tab) {
+                    w.host().end_unresponsive(tab, stop);
+                    w.request_redraw();
+                }
+            }
             EngineAction::Show(tab) => {
                 if let Some(w) = self.window_for_tab(tab) {
                     w.host().show(tab);
@@ -2410,6 +2416,7 @@ fn tab_of(event: &EngineEvent) -> Option<TabId> {
         | EngineEvent::FaviconChanged { tab, .. }
         | EngineEvent::FindResult { tab, .. }
         | EngineEvent::TabCrashed { tab, .. }
+        | EngineEvent::TabUnresponsive { tab, .. }
         | EngineEvent::NavigationBlocked { tab, .. }
         | EngineEvent::MediaAccessRequested { tab, .. }
         | EngineEvent::MediaCaptureChanged { tab, .. }

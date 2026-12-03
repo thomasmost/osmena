@@ -104,6 +104,11 @@ pub struct Tab {
     /// The tab stays in the model so its URL is not lost; the UI shows an
     /// error panel with a reload button instead of page content.
     pub crashed: Option<String>,
+    /// The engine said this tab's page has stopped answering
+    /// (`EngineEvent::TabUnresponsive`): the chrome offers to wait or
+    /// to stop it. Cleared by the engine's word, a crash, a reload, a
+    /// navigation, and the user's answer.
+    pub unresponsive: bool,
     /// The folder this tab is in, if any.
     pub folder: Option<FolderId>,
     /// The page's zoom level in percent (`crate::zoom`), shared by every
@@ -142,6 +147,7 @@ impl Tab {
             can_go_forward: false,
             status: String::new(),
             crashed: None,
+            unresponsive: false,
             folder: None,
             zoom: 100,
             deferred: false,

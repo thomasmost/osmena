@@ -305,6 +305,12 @@ pub enum Command {
     Forward(TabId),
     Reload(TabId),
     Stop(TabId),
+    /// The answer to the bar over an unresponsive tab: go on waiting
+    /// for its page, or stop it.
+    EndUnresponsive {
+        tab: TabId,
+        stop: bool,
+    },
     /// Load the homepage in `tab`.
     Home(TabId),
     FocusAddressBar(WindowId),
@@ -684,6 +690,11 @@ pub enum EngineAction {
     Forward(TabId),
     Reload(TabId),
     Stop(TabId),
+    /// Tell the engine: `TabHost::end_unresponsive`.
+    EndUnresponsive {
+        tab: TabId,
+        stop: bool,
+    },
     Show(TabId),
     Hide(TabId),
     CloseTab(TabId),
@@ -1520,6 +1531,7 @@ pub fn dispatch(browser: &mut Browser, cmd: &Command) -> Vec<EngineAction> {
                     t.url = url.clone();
                     t.load = LoadState::Loading;
                     t.crashed = None;
+                    t.unresponsive = false;
                     // A blocked destination: the engine loads the blank
                     // page (a push, so Back returns to the page before),
                     // and the chrome paints the block page over it.
@@ -1555,11 +1567,25 @@ pub fn dispatch(browser: &mut Browser, cmd: &Command) -> Vec<EngineAction> {
             Some(t) => {
                 t.load = LoadState::Loading;
                 t.crashed = None;
+                t.unresponsive = false;
                 vec![EngineAction::Reload(*tab)]
             }
             None => Vec::new(),
         },
         Command::Stop(tab) => pass_through(browser, *tab, EngineAction::Stop(*tab)),
+        // Either answer takes the bar away: after Wait the engine says
+        // again if the page still does not answer, and after Stop the
+        // crash panel follows.
+        Command::EndUnresponsive { tab, stop } => match browser.tab_mut(*tab) {
+            Some(t) if t.unresponsive => {
+                t.unresponsive = false;
+                vec![EngineAction::EndUnresponsive {
+                    tab: *tab,
+                    stop: *stop,
+                }]
+            }
+            _ => Vec::new(),
+        },
         Command::FocusAddressBar(window) => {
             if browser.window(*window).is_some() {
                 vec![EngineAction::FocusAddressBar(*window)]
@@ -2373,6 +2399,7 @@ fn history_step(browser: &mut Browser, tab: TabId, action: EngineAction) -> Vec<
     match browser.tab_mut(tab) {
         Some(t) => {
             t.crashed = None;
+            t.unresponsive = false;
             vec![action]
         }
         None => Vec::new(),
@@ -3422,6 +3449,57 @@ mod tests {
             panic!("open_window returns OpenWindow");
         };
         (b, window, tab)
+    }
+
+    #[test]
+    fn wait_and_stop_are_passed_to_the_engine_and_take_the_bar_away() {
+        for stop in [false, true] {
+            let (mut b, _, tab) = one_window();
+            b.tab_mut(tab).unwrap().unresponsive = true;
+            assert_eq!(
+                dispatch(&mut b, &Command::EndUnresponsive { tab, stop }),
+                vec![EngineAction::EndUnresponsive { tab, stop }]
+            );
+            assert!(!b.tab(tab).unwrap().unresponsive);
+        }
+    }
+
+    #[test]
+    fn an_answer_for_a_tab_that_is_not_waiting_asks_the_engine_nothing() {
+        let (mut b, _, tab) = one_window();
+        assert!(dispatch(&mut b, &Command::EndUnresponsive { tab, stop: true }).is_empty());
+        assert!(
+            dispatch(
+                &mut b,
+                &Command::EndUnresponsive {
+                    tab: TabId(99),
+                    stop: true
+                }
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_reload_a_navigation_and_a_history_step_end_the_wait() {
+        let commands = |tab| {
+            [
+                Command::Reload(tab),
+                Command::Navigate {
+                    tab,
+                    url: url("https://b.example/"),
+                },
+                Command::Back(tab),
+                Command::Forward(tab),
+            ]
+        };
+        let (_, _, tab) = one_window();
+        for command in commands(tab) {
+            let (mut b, _, tab) = one_window();
+            b.tab_mut(tab).unwrap().unresponsive = true;
+            dispatch(&mut b, &command);
+            assert!(!b.tab(tab).unwrap().unresponsive, "{command:?}");
+        }
     }
 
     #[test]
