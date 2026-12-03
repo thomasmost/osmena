@@ -924,8 +924,8 @@ No engine is needed; the workspace builds in under a minute.
   (`page_address`). A log line goes through `scrub`, whose doc says what it
   cuts, including a `data:` or `javascript:` address to the end of its line.
   Text a page wrote that must be logged goes under `PAGE_TEXT_TARGET`
-  (`web_page_text`): the recorder takes nothing under it at info or debug,
-  and page text is never logged at warn or error. The scripted quit line's
+  (`web_page_text`): the recorder refuses it and its sub-targets at info and
+  debug whatever the prefixes, and page text is never logged at warn or error. The scripted quit line's
   titles are the one place it is used. A new place that prints a tab names
   it by its id, its `page_address` and its title's length, never its title.
   To add: a journal line is `diagnostics::journal` where the thing
@@ -1074,23 +1074,40 @@ no minimum height). A notice names the report's path in full
 through the installed hook (`diagnostics/panic.rs`).
 
 Titles, by the owner's decision of 2026-12-03: no title text is recorded.
-The rule added earlier in this session that tried to hide the addresses a
-title could carry (never pushed) is removed with its constants and tests,
-since it missed forms and hid ordinary titles. The
+The address rule of `d49a92f`, which was never pushed, is removed with its
+constants and tests, since it missed forms and hid ordinary titles. The
 snapshot, the run log, the reports and the panel hold a tab's title as its
 length (`tab <id> <address> (title: <n> characters)`); a window of the process
-that is not a browser's is listed with its title's length. The scripted quit
-line names each tab by id, address and title length; its titles are logged on
-a second line under `PAGE_TEXT_TARGET`, which stderr shows and the recorder
-never takes. The model, the tab strip and the windows show titles as before.
+that is not a browser's is listed with its title's length. The scripted quit's
+two lines are built by `quit_lines` in `osmena_core::diagnostics`: the recorded
+line names each tab by id, address and title length; the titles are logged on a
+second line under `PAGE_TEXT_TARGET`, which stderr shows and the recorder never
+takes. The recorder refuses that target and its sub-targets below warn whatever
+the prefixes are, and drops an empty prefix (`records`, `record_targets`). The
+model, the tab strip and the windows show titles as before.
 
-**Verified** (titles, 2026-12-03, the gate on this tree): `cargo fmt --all
---check` clean; both clippy runs with `-D warnings` clean; `cargo test
---workspace --features osmena-engine/glutin`: osmena-core 379 passed,
-osmena-chrome 345 passed and 7 ignored, osmena-shell 322 passed and 3 ignored,
-osmena-engine 7, osmena-xtask 6; with `osmena-shell/test-hooks`, osmena-shell
-327 passed and 3 ignored; `cargo test -p osmena-chrome sheet -- --ignored`: 7
-passed. Not run: any browser, the scripted runs.
+**Verified** (titles, 2026-12-03, on this tree): `cargo fmt --all --check`
+clean; both clippy runs with `-D warnings` clean; `cargo test --workspace
+--features osmena-engine/glutin`: osmena-core 383 passed, osmena-chrome 345
+passed and 7 ignored, osmena-shell 327 passed and 3 ignored, osmena-engine 7,
+osmena-xtask 6; with `osmena-shell/test-hooks`, osmena-shell 332 passed and 3
+ignored; `cargo test -p osmena-chrome sheet -- --ignored`: 7 passed. The two
+code commits after `bfcf26e` are `3dbf47b` (the quit lines as one tested
+function) and `a219247` (the recorder's refusal of the page-text target below
+warn); they, and the commits from `d49a92f` on, are not pushed.
+
+**Run** (titles, 2026-12-03, on the Mac): Nautilus, the browser on Chromium,
+ran its scripted runs against a bundle built against `bfcf26e`. Its diagnostics
+run ran whole: five launches, exit 0, 91 checks; the snapshot's tab lines read
+`tab 1 file:///… (title: 19 characters)` and `tab 2 data: (title: 47
+characters)`; the titles went to stderr only, and no file in any launch's
+diagnostics folder holds title text. Its edit-keys, pump, side-panel and tabs
+runs each exited 0. Those runs predate the two code commits after `bfcf26e`,
+which unit tests alone hold.
+
+**Not run**: anything by hand; the Diagnostics panel's tab row by eye (no
+sheet shows the Tabs section); the other browser; Windows, which is checked by
+CI only and was not pushed at the time of writing.
 
 **Verified**: at `0dca1fa` (the code commits before it are `6765133` for the
 chrome and `c965fab` for the shell; the commits after it change only these

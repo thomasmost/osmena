@@ -1832,7 +1832,7 @@ mod tests {
             QuitTab {
                 id: TabId(1),
                 url: url("file:///ci/smoke.html?token=1"),
-                title: "Nautilus smoke test".into(),
+                title: "Smoke test page".into(),
             },
             QuitTab {
                 id: TabId(2),
@@ -1843,11 +1843,11 @@ mod tests {
         let [recorded, titles] = quit_lines(Duration::from_millis(18_000), &tabs);
         assert_eq!(
             recorded.text,
-            "--exit-after 18.0s: quitting with 2 tab(s): tab 1 at file:///ci/smoke.html (title: 19 characters), tab 2 at data: (title: 23 characters)"
+            "--exit-after 18.0s: quitting with 2 tab(s): tab 1 at file:///ci/smoke.html (title: 15 characters), tab 2 at data: (title: 23 characters)"
         );
         assert_eq!(
             titles.text,
-            "--exit-after: the tabs' titles: \"Nautilus smoke test\", \"data:text/html,<p>x</p>\""
+            "--exit-after: the tabs' titles: \"Smoke test page\", \"data:text/html,<p>x</p>\""
         );
     }
 

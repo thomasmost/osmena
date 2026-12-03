@@ -8,9 +8,14 @@ All notable changes to the osmena crates. The crates version together.
 
 - `osmena_core::diagnostics::PAGE_TEXT_TARGET` (`"web_page_text"`): the
   log target of text a page wrote, such as a tab's title. It is for
-  stderr only. The recorder takes nothing logged under it at info or
-  debug, and page text is never logged at warn or error. An engine uses
-  the same string, so one `RUST_LOG` filter shows both.
+  stderr only. The recorder refuses it and its sub-targets at info and
+  debug, whatever the target prefixes, and page text is never logged at
+  warn or error. An engine uses the same string, so one `RUST_LOG` filter
+  shows both.
+- `QuitTab`, `QuitLine`, `quit_lines`, `title_length_text` and `WindowTitle`
+  are new public items: a tab as the scripted quit names it, the two
+  quit lines with their log targets (`quit_lines`), a title's length as
+  text, and a system window's title.
 
 ### Fixed
 
@@ -19,6 +24,11 @@ All notable changes to the osmena crates. The crates version together.
   space, is kept with its colon and the rest of its line is replaced by
   `…`. A `data:` address may hold spaces and quotes, so the line's rest
   goes with it.
+- The recorder refuses `PAGE_TEXT_TARGET` and its sub-targets below warn
+  whatever the target prefixes are, so page text is not recorded at info
+  or debug. Warn and error records are still taken from any target. An
+  empty target prefix is dropped: it would have recorded every crate's
+  debug lines.
 
 ### Changed
 
@@ -36,7 +46,6 @@ All notable changes to the osmena crates. The crates version together.
   recorded.
 - The warm-up log line for a restored tab records its title's length, as
   its address is recorded through `page_address`.
-
 - `PointerCapture::press` takes the time of the press.
   `PointerCapture::reconcile` and `reconcile_capture` take the time of
   the check, and release a button the system reports up only at a second
