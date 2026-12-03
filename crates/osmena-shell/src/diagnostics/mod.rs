@@ -6,6 +6,7 @@
 
 use std::cell::Cell;
 use std::fs::File;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, TryLockError};
@@ -14,6 +15,7 @@ use std::time::{Duration, Instant};
 use osmena_core::diagnostics::{
     Incident, IncidentKind, JOURNAL_CAPACITY, JOURNAL_TAIL, Journal, JournalLine, LOG_CAPACITY,
     LOG_TAIL, PointerTest, Report, Snapshot, Stack, render, render_snapshot, report_file_name,
+    run_log_name,
 };
 
 mod logger;
@@ -23,6 +25,12 @@ mod retention;
 mod run_log;
 
 pub use logger::install_logger;
+
+mod panic;
+
+// Until `run` calls it (Task 8).
+#[allow(unused_imports)]
+pub(crate) use panic::install_panic_hook;
 
 /// What a run log's first two lines say.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,7 +52,6 @@ pub(crate) const REPORT_EVERY: Duration = Duration::from_secs(60);
 #[allow(dead_code)]
 pub(crate) const COPY_EVERY: Duration = Duration::from_secs(60);
 /// How long the panic hook tries for the recorder's lock.
-#[allow(dead_code)]
 const PANIC_PATIENCE: Duration = Duration::from_millis(200);
 
 /// What a report has beyond its kind and its summary.
@@ -63,6 +70,17 @@ pub(crate) struct ReportParts {
     pub forced: bool,
 }
 
+/// What the hook read off a panic.
+pub(crate) struct Panicked {
+    pub message: String,
+    /// "file:line:column", the site.
+    pub place: String,
+    pub thread: String,
+    pub backtrace: String,
+    /// What the main thread was doing.
+    pub phase: &'static str,
+}
+
 #[allow(dead_code)]
 struct Inner {
     log: Option<run_log::RunLog>,
@@ -76,7 +94,6 @@ struct Inner {
     /// When a report of each kind was last written.
     last_report: Vec<(IncidentKind, Instant)>,
     /// The panic sites seen in this run, with how often.
-    #[allow(dead_code)]
     panic_sites: Vec<(String, u32)>,
 }
 
@@ -85,12 +102,10 @@ pub(crate) struct Recorder {
     /// Where reports go; `None` when the directory could not be made or
     /// written, and then nothing is written at all.
     dir: Option<PathBuf>,
-    #[allow(dead_code)]
     header: RunHeader,
     started: Instant,
     inner: Mutex<Inner>,
     /// A second handle on the run log, for the panic hook without the lock.
-    #[allow(dead_code)]
     spare: Option<Mutex<File>>,
     ended: AtomicBool,
 }
@@ -135,6 +150,88 @@ impl Recorder {
             ended: AtomicBool::new(false),
         };
         (recorder, problem)
+    }
+
+    /// A panic: one report per site per run, written on the panicking
+    /// thread. A site seen before adds a counted journal line. Never
+    /// waits for the lock longer than `PANIC_PATIENCE`.
+    pub(crate) fn panicked(&self, panic: &Panicked) -> Option<PathBuf> {
+        let deadline = Instant::now() + PANIC_PATIENCE;
+        let guard = loop {
+            match self.inner.try_lock() {
+                Ok(guard) => break Some(guard),
+                Err(TryLockError::Poisoned(poisoned)) => break Some(poisoned.into_inner()),
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(TryLockError::WouldBlock) => break None,
+            }
+        };
+        let _mark = Mark::set();
+        match guard {
+            Some(mut inner) => self.panicked_locked(&mut inner, panic),
+            None => self.bare_report(panic),
+        }
+    }
+
+    fn panicked_locked(&self, inner: &mut Inner, panic: &Panicked) -> Option<PathBuf> {
+        if let Some((_, count)) = inner
+            .panic_sites
+            .iter_mut()
+            .find(|(site, _)| *site == panic.place)
+        {
+            *count += 1;
+            let text = format!("panic again at {} (x{count})", panic.place);
+            let lines = inner.journal.record(self.uptime(), "incident", &text);
+            Self::put(inner, lines);
+            return None;
+        }
+        inner.panic_sites.push((panic.place.clone(), 1));
+        let parts = ReportParts {
+            detail: format!(
+                "Message: {}\nPlace: {}\nThread: {}\nPhase of the main thread: {}\n",
+                panic.message, panic.place, panic.thread, panic.phase
+            ),
+            stacks: vec![Stack {
+                title: format!("Backtrace of thread {}", panic.thread),
+                text: panic.backtrace.clone(),
+            }],
+            forced: true,
+            ..Default::default()
+        };
+        let summary = format!("{} at {}", first_line(&panic.message), panic.place);
+        self.report_locked(inner, IncidentKind::Panic, &summary, parts)
+    }
+
+    /// The report of a panic the recorder could not take the lock for:
+    /// no journal and no incident list, written through the spare handle.
+    fn bare_report(&self, panic: &Panicked) -> Option<PathBuf> {
+        let line = format!(
+            "{:07} incident  panic {} at {} (recorder busy: bare report)\n",
+            self.uptime().as_millis(),
+            first_line(&panic.message),
+            panic.place
+        );
+        if let Some(spare) = &self.spare
+            && let Ok(mut file) = spare.try_lock()
+        {
+            let _ = file.write_all(line.as_bytes());
+        }
+        let dir = self.dir.as_ref()?;
+        let path = free_name(dir, &report_file_name(IncidentKind::Panic, unix_now()));
+        let text = format!(
+            "# Panic\n\nThe recorder was busy when this was written, so the journal, the log \
+             and the snapshot are missing: read the run log `{}` beside this file.\n\n\
+             Message: {}\nPlace: {}\nThread: {}\nPhase of the main thread: {}\n\n\
+             ## Backtrace\n\n```text\n{}\n```\n",
+            run_log_name(self.header.start_unix, self.header.pid),
+            panic.message,
+            panic.place,
+            panic.thread,
+            panic.phase,
+            panic.backtrace
+        );
+        std::fs::write(&path, text).ok().map(|()| path)
     }
 
     pub(crate) fn uptime(&self) -> Duration {
@@ -224,37 +321,50 @@ impl Recorder {
     ) -> Option<PathBuf> {
         busy(|| {
             let mut inner = self.lock();
-            let held_back = !parts.forced
-                && inner
-                    .last_report
-                    .iter()
-                    .any(|(k, at)| *k == kind && at.elapsed() < REPORT_EVERY);
-            let mut incident = Incident {
-                kind,
-                at_unix: unix_now(),
-                uptime: self.uptime(),
-                summary: summary.to_string(),
-                healed: parts.healed,
-                report: None,
-            };
-            if !held_back && let Some(dir) = &self.dir {
-                let path = free_name(dir, &report_file_name(kind, incident.at_unix));
-                let text = compose_locked(&inner, &incident, &parts);
-                if std::fs::write(&path, text).is_ok() {
-                    incident.report = Some(path);
-                    inner.last_report.retain(|(k, _)| *k != kind);
-                    inner.last_report.push((kind, Instant::now()));
-                }
-            }
-            let lines = inner
-                .journal
-                .record(self.uptime(), "incident", &incident_text(&incident));
-            Self::put(&mut inner, lines);
-            let saved = incident.report.clone();
-            inner.incidents.push(incident);
-            saved
+            self.report_locked(&mut inner, kind, summary, parts)
         })
         .flatten()
+    }
+
+    /// A report and its incident with the lock held: the per-kind limit
+    /// (unless `parts.forced`), the file, the journal line and the place
+    /// in the run's list.
+    fn report_locked(
+        &self,
+        inner: &mut Inner,
+        kind: IncidentKind,
+        summary: &str,
+        parts: ReportParts,
+    ) -> Option<PathBuf> {
+        let held_back = !parts.forced
+            && inner
+                .last_report
+                .iter()
+                .any(|(k, at)| *k == kind && at.elapsed() < REPORT_EVERY);
+        let mut incident = Incident {
+            kind,
+            at_unix: unix_now(),
+            uptime: self.uptime(),
+            summary: summary.to_string(),
+            healed: parts.healed,
+            report: None,
+        };
+        if !held_back && let Some(dir) = &self.dir {
+            let path = free_name(dir, &report_file_name(kind, incident.at_unix));
+            let text = compose_locked(inner, &incident, &parts);
+            if std::fs::write(&path, text).is_ok() {
+                incident.report = Some(path);
+                inner.last_report.retain(|(k, _)| *k != kind);
+                inner.last_report.push((kind, Instant::now()));
+            }
+        }
+        let lines = inner
+            .journal
+            .record(self.uptime(), "incident", &incident_text(&incident));
+        Self::put(inner, lines);
+        let saved = incident.report.clone();
+        inner.incidents.push(incident);
+        saved
     }
 
     /// The text a report of `kind` would have now, with no file written,
@@ -333,7 +443,6 @@ impl Recorder {
     }
 }
 
-#[allow(dead_code)]
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -424,6 +533,27 @@ fn busy<R>(f: impl FnOnce() -> R) -> Option<R> {
     }
     let _reset = Reset;
     Some(f())
+}
+
+/// Sets this thread's `BUSY` until dropped, and puts back what it was.
+struct Mark(bool);
+
+impl Mark {
+    fn set() -> Mark {
+        Mark(BUSY.try_with(|b| b.replace(true)).unwrap_or(true))
+    }
+}
+
+impl Drop for Mark {
+    fn drop(&mut self) {
+        let was = self.0;
+        let _ = BUSY.try_with(|b| b.set(was));
+    }
+}
+
+/// The first line of `text`, as a summary and a log line show it.
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or("")
 }
 
 #[allow(dead_code)]
@@ -564,7 +694,6 @@ thread_local! {
 #[allow(dead_code)]
 pub(crate) const SLOW_TURN: Duration = Duration::from_millis(250);
 
-#[allow(dead_code)]
 pub(crate) fn phase() -> &'static str {
     match PHASE.try_read() {
         Ok(phase) => *phase,
@@ -662,6 +791,19 @@ impl Drop for TurnGuard {
     }
 }
 
+/// The run header the tests use: pid 4242, one fixed start.
+#[cfg(test)]
+pub(super) fn header() -> RunHeader {
+    RunHeader {
+        brand: "Test".into(),
+        build: "local".into(),
+        engine: "Engine 1".into(),
+        system: "test".into(),
+        pid: 4242,
+        start_unix: 1_796_225_487,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -672,17 +814,6 @@ mod tests {
     use osmena_core::model::{TabId, WindowId};
     use std::path::{Path, PathBuf};
     use std::time::Duration;
-
-    fn header() -> RunHeader {
-        RunHeader {
-            brand: "Test".into(),
-            build: "local".into(),
-            engine: "Engine 1".into(),
-            system: "test".into(),
-            pid: 4242,
-            start_unix: 1_796_225_487,
-        }
-    }
 
     fn recorder(dir: &Path) -> Recorder {
         let (recorder, problem) = Recorder::open(dir, header(), run_log::PART_CAP);
@@ -1143,5 +1274,97 @@ mod tests {
             ),
             Some("slow turn 412 ms, 380 ms of it in pump/engine.spin".to_string())
         );
+    }
+
+    /// A panic at `place` with `message`, as the hook would read it.
+    fn panic_of(message: &str, place: &str) -> Panicked {
+        Panicked {
+            message: message.into(),
+            place: place.into(),
+            thread: "worker".into(),
+            backtrace: "0: frame\n1: frame".into(),
+            phase: "pump/apply",
+        }
+    }
+
+    #[test]
+    fn a_panic_is_a_report_with_its_message_place_backtrace_and_phase() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = recorder(dir.path());
+        let path = r
+            .panicked(&panic_of("index out of bounds", "src/a.rs:10:5"))
+            .unwrap();
+        assert!(path.to_string_lossy().ends_with("-panic.md"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("index out of bounds"));
+        assert!(text.contains("src/a.rs:10:5"));
+        assert!(text.contains("worker"));
+        assert!(
+            text.lines()
+                .any(|l| l == "Phase of the main thread: pump/apply")
+        );
+        assert!(text.contains("0: frame"));
+        let incidents = r.incidents();
+        assert_eq!(incidents.len(), 1);
+        assert!(matches!(incidents[0].kind, IncidentKind::Panic));
+    }
+
+    #[test]
+    fn the_same_site_again_is_a_counted_line_and_no_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = recorder(dir.path());
+        assert!(r.panicked(&panic_of("boom", "src/a.rs:10:5")).is_some());
+        assert!(r.panicked(&panic_of("boom", "src/a.rs:10:5")).is_none());
+        assert!(r.panicked(&panic_of("boom", "src/a.rs:10:5")).is_none());
+        assert_eq!(reports(dir.path()).len(), 1);
+        let text = run_log_text(&r);
+        assert!(text.contains("panic again at src/a.rs:10:5 (x2)"));
+        assert!(text.contains("panic again at src/a.rs:10:5 (x3)"));
+        assert_eq!(r.incidents().len(), 1);
+    }
+
+    #[test]
+    fn another_site_inside_the_minute_is_another_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = recorder(dir.path());
+        assert!(r.panicked(&panic_of("one", "src/a.rs:1:1")).is_some());
+        assert!(r.panicked(&panic_of("two", "src/b.rs:2:2")).is_some());
+        assert_eq!(reports(dir.path()).len(), 2);
+    }
+
+    #[test]
+    fn a_panic_while_the_lock_is_held_writes_a_bare_report_and_does_not_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = recorder(dir.path());
+        let guard = r.inner.lock().unwrap();
+        let started = Instant::now();
+        let path = r.panicked(&panic_of("held", "src/c.rs:3:3")).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("held"));
+        assert!(text.contains("The recorder was busy"));
+        assert!(text.contains("Phase of the main thread: pump/apply"));
+        drop(guard);
+        assert!(run_log_text(&r).contains("bare report"));
+    }
+
+    #[test]
+    fn a_poisoned_lock_still_takes_a_panics_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Arc::new(recorder(dir.path()));
+        let r2 = r.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = r2.inner.lock().unwrap();
+            panic!("poison");
+        })
+        .join();
+        let path = r
+            .panicked(&panic_of("after poison", "src/d.rs:4:4"))
+            .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("after poison"));
+        assert!(!text.contains("The recorder was busy"));
+        r.journal("shell", "a journal line after the poison");
+        assert!(run_log_text(&r).contains("a journal line after the poison"));
     }
 }
