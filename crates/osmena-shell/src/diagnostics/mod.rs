@@ -30,7 +30,7 @@ pub use logger::install_logger;
 
 mod panic;
 
-pub(crate) use logger::{crate_of, record_targets};
+pub(crate) use logger::{crate_of, record_targets, scrub};
 pub(crate) use panic::install_panic_hook;
 
 /// What a run log's first two lines say.
@@ -577,7 +577,6 @@ pub(crate) fn journal(source: &str, text: impl AsRef<str>) {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) fn count(source: &str, what: &str, last: impl AsRef<str>) {
     if let Some(r) = recorder() {
         r.count(source, what, last.as_ref());
@@ -609,7 +608,6 @@ pub(crate) fn incident(kind: IncidentKind, summary: &str, healed: bool) -> Incid
 
 /// An incident with a report, unless the per-kind limit holds it back
 /// (then an incident only). `Some(path)` when a file was written.
-#[allow(dead_code)]
 pub(crate) fn report(kind: IncidentKind, summary: &str, parts: ReportParts) -> Option<PathBuf> {
     recorder().and_then(|r| r.report(kind, summary, parts))
 }

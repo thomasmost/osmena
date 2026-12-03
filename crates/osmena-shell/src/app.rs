@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use osmena_chrome::fatal::report_fatal;
 use osmena_chrome::menus;
 use osmena_chrome::routing::EditTarget;
+use osmena_core::diagnostics::{IncidentKind, Snapshot, variant_name};
 use osmena_core::profile::DEFAULT_PROFILE_NAME;
 use osmena_core::{
     Bookmarks, BookmarksFile, Brand, Browser, Command, CommandKind, DownloadPolicy, EngineAction,
@@ -27,6 +28,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 
 use crate::clipboard;
 use crate::default_browser;
+use crate::diagnostics::{self, ReportParts, lines};
 use crate::favicons::FaviconCache;
 use crate::launch::LaunchFetcher;
 use crate::load::Opened;
@@ -328,6 +330,45 @@ impl<E: Engine> ProfileApp<E> {
                 .unwrap_or_default(),
             windows: Vec::new(),
         }
+    }
+
+    /// This profile's source in the journal.
+    fn source(&self) -> String {
+        format!("profile:{}", self.browser.profile.name)
+    }
+
+    /// The last snapshot published, with this profile's part taken now:
+    /// what a report written on the main thread shows. The one way the
+    /// shell takes a snapshot for a report: Phase 5 adds the system's
+    /// windows to it here, and Phase 6 calls it for an unresponsive page.
+    pub(crate) fn fresh_snapshot(&self) -> Snapshot {
+        let mut snapshot = diagnostics::last_snapshot().unwrap_or(Snapshot {
+            uptime: diagnostics::uptime(),
+            process: Vec::new(),
+            system: Vec::new(),
+            system_windows: Vec::new(),
+            profiles: Vec::new(),
+        });
+        snapshot.uptime = diagnostics::uptime();
+        let mine = self.facts();
+        match snapshot.profiles.iter_mut().find(|p| p.name == mine.name) {
+            Some(place) => *place = mine,
+            None => snapshot.profiles.push(mine),
+        }
+        snapshot
+    }
+
+    /// Something went wrong that deserves a report: an incident, and a
+    /// report unless one of its kind was written within the minute.
+    fn trouble(&self, kind: IncidentKind, summary: &str) {
+        diagnostics::report(
+            kind,
+            &diagnostics::scrub(summary),
+            ReportParts {
+                snapshot: Some(self.fresh_snapshot()),
+                ..Default::default()
+            },
+        );
     }
 
     pub(crate) fn profile(&self) -> &Profile {
@@ -769,6 +810,7 @@ impl<E: Engine> ProfileApp<E> {
     /// shows it until dismissed.
     pub(crate) fn report_error(&mut self, message: String, event_loop: &ActiveEventLoop) {
         log::error!("{message}");
+        self.trouble(IncidentKind::EngineError, &message);
         let actions = apply(&mut self.browser, &EngineEvent::EngineError(message));
         self.perform_all(actions, event_loop);
     }
@@ -806,9 +848,26 @@ impl<E: Engine> ProfileApp<E> {
     /// the export itself.
     fn pick_bookmarks_file(&mut self, which: BookmarksFile, event_loop: &ActiveEventLoop) {
         let dialog = rfd::FileDialog::new().add_filter("HTML bookmarks file", &["html", "htm"]);
+        let source = self.source();
         match which {
             BookmarksFile::Import => {
-                let Some(path) = dialog.set_title("Import bookmarks").pick_file() else {
+                diagnostics::journal(&source, "dialog open (bookmarks file)");
+                let picked = {
+                    let _phase = diagnostics::enter("dialog");
+                    dialog.set_title("Import bookmarks").pick_file()
+                };
+                diagnostics::journal(
+                    &source,
+                    format!(
+                        "dialog closed (bookmarks file): {}",
+                        if picked.is_some() {
+                            "picked"
+                        } else {
+                            "cancelled"
+                        }
+                    ),
+                );
+                let Some(path) = picked else {
                     return;
                 };
                 match std::fs::read_to_string(&path) {
@@ -827,11 +886,26 @@ impl<E: Engine> ProfileApp<E> {
                 }
             }
             BookmarksFile::Export => {
-                let Some(path) = dialog
-                    .set_title("Export bookmarks")
-                    .set_file_name("bookmarks.html")
-                    .save_file()
-                else {
+                diagnostics::journal(&source, "dialog open (bookmarks file)");
+                let picked = {
+                    let _phase = diagnostics::enter("dialog");
+                    dialog
+                        .set_title("Export bookmarks")
+                        .set_file_name("bookmarks.html")
+                        .save_file()
+                };
+                diagnostics::journal(
+                    &source,
+                    format!(
+                        "dialog closed (bookmarks file): {}",
+                        if picked.is_some() {
+                            "picked"
+                        } else {
+                            "cancelled"
+                        }
+                    ),
+                );
+                let Some(path) = picked else {
                     return;
                 };
                 self.run_commands(vec![Command::ExportBookmarks(path)], event_loop);
@@ -1000,6 +1074,12 @@ impl<E: Engine> ProfileApp<E> {
             if command.changes_bookmarks() && self.bookmarks_shared() {
                 self.reload_bookmarks(event_loop);
             }
+            // By name alone: a command's fields can hold an address or
+            // what was typed.
+            diagnostics::journal(
+                &self.source(),
+                format!("command {}", variant_name(&command)),
+            );
             let actions = dispatch(&mut self.browser, &command);
             if actions.iter().any(|a| matches!(a, EngineAction::Quit))
                 && let Some(session) = before_close
@@ -1130,6 +1210,7 @@ impl<E: Engine> ProfileApp<E> {
     }
 
     fn perform(&mut self, action: EngineAction, event_loop: &ActiveEventLoop) {
+        diagnostics::journal(&self.source(), format!("action {}", variant_name(&action)));
         let Some(engine) = self.engine.as_ref() else {
             return;
         };
@@ -1386,7 +1467,24 @@ impl<E: Engine> ProfileApp<E> {
                     Some(dir) => dialog.set_directory(dir),
                     None => dialog,
                 };
-                if let Some(dir) = dialog.pick_folder() {
+                let source = self.source();
+                diagnostics::journal(&source, "dialog open (downloads folder)");
+                let picked = {
+                    let _phase = diagnostics::enter("dialog");
+                    dialog.pick_folder()
+                };
+                diagnostics::journal(
+                    &source,
+                    format!(
+                        "dialog closed (downloads folder): {}",
+                        if picked.is_some() {
+                            "picked"
+                        } else {
+                            "cancelled"
+                        }
+                    ),
+                );
+                if let Some(dir) = picked {
                     self.run_commands(vec![Command::SetDownloadsDirectory(Some(dir))], event_loop);
                 }
             }
@@ -1597,8 +1695,20 @@ impl<E: Engine> ProfileApp<E> {
                 // The system's dialog, as a sheet on the tab's window.
                 // It is answered before this returns, so the request
                 // never waits across a change of focus.
+                let source = self.source();
                 let parent = self.window_for_core_id(window).map(|w| w.native());
-                let allow = media_prompt::ask(parent, &request);
+                diagnostics::journal(&source, "dialog open (media access)");
+                let allow = {
+                    let _phase = diagnostics::enter("dialog");
+                    media_prompt::ask(parent, &request)
+                };
+                diagnostics::journal(
+                    &source,
+                    format!(
+                        "dialog closed (media access): {}",
+                        if allow { "allowed" } else { "refused" }
+                    ),
+                );
                 self.run_commands(
                     vec![Command::AnswerMediaAccess {
                         tab,
@@ -1763,8 +1873,25 @@ impl<E: Engine> ProfileApp<E> {
         let Some(engine) = self.engine.as_ref() else {
             return;
         };
-        engine.spin();
+        {
+            let _phase = diagnostics::enter("pump/engine.spin");
+            engine.spin();
+        }
+        let _phase = diagnostics::enter("pump/apply");
+        let source = self.source();
         for event in engine.drain_events() {
+            {
+                let name = variant_name(&event);
+                let text = match tab_of(&event) {
+                    Some(tab) => format!("event {name} tab {}", tab.0),
+                    None => format!("event {name}"),
+                };
+                if lines::only_counted(&event) {
+                    diagnostics::count(&source, "events", &text);
+                } else {
+                    diagnostics::journal(&source, &text);
+                }
+            }
             // A side panel's view that closed or crashed is gone from the
             // engine, so no window hosts it, and `apply` drops its panel:
             // the window is found through the model first, before that.
@@ -1785,6 +1912,7 @@ impl<E: Engine> ProfileApp<E> {
             match &event {
                 EngineEvent::EngineError(message) => {
                     log::error!("engine error: {message}");
+                    self.trouble(IncidentKind::EngineError, message);
                     self.redraw_all();
                 }
                 EngineEvent::ExtensionsChanged(extensions) => {
@@ -1823,6 +1951,14 @@ impl<E: Engine> ProfileApp<E> {
                 // An extension changed the strip, a folder or a panel, in
                 // whichever window: all of them show it.
                 EngineEvent::ExtensionRequest { .. } => self.redraw_all(),
+                // The report comes before `apply`: its snapshot shows the
+                // tab as it was when it crashed.
+                EngineEvent::TabCrashed { tab, reason } => {
+                    self.trouble(
+                        IncidentKind::TabCrashed,
+                        &format!("tab {} crashed: {reason}", tab.0),
+                    );
+                }
                 _ => {}
             }
             let actions = apply(&mut self.browser, &event);
@@ -2300,9 +2436,12 @@ impl<E: Engine> ProfileApp<E> {
         {
             self.save_downloads();
         }
-        self.close_settings_window();
-        self.windows.clear();
-        self.engine = None;
+        {
+            let _phase = diagnostics::enter("engine-drop");
+            self.close_settings_window();
+            self.windows.clear();
+            self.engine = None;
+        }
         self.shared
             .open
             .borrow_mut()
