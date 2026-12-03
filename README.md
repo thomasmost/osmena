@@ -192,11 +192,13 @@ The engine contract, in `osmena-engine`:
   the engine holds for itself, as `Fact`s, for a diagnostic report's
   snapshot; the shell calls it each time it publishes a snapshot (at most
   once a second) and for each report that takes a fresh snapshot on the
-  main thread (`ProfileApp::fresh_snapshot`: a tab's crash or unresponsive
-  page, a window's noted input incident, the user's request to save a
-  report). A panic's report, written by the panic hook on the panicking
-  thread, and a hang's or stall's, written by the watchdog, take no fresh
-  snapshot: they carry the last one published.
+  main thread (`ProfileApp::fresh_snapshot`, called by `ProfileApp::trouble`
+  for an engine error's report, whether the engine reported it or the
+  shell's own error is shown in the status area; a tab's crash or
+  unresponsive page; a window's noted input incident; the user's request
+  to save a report or to copy one). A panic's report, written by the panic
+  hook on the panicking thread, and a hang's or stall's, written by the
+  watchdog, take no fresh snapshot: they carry the last one published.
 - `TabHost`: create, adopt, close, navigate, history, show and hide,
   focus, resize, input (every pointer event carries the keyboard modifiers
   held at that moment, from the window's own state; an engine never infers
@@ -763,19 +765,26 @@ from its session. The profile's windows close and open again, and the
 status area says what became of the fault's report: where it was saved;
 or that a fault at the same place was reported earlier in the run, and
 where; or that none could be saved. A second fault within a minute of
-that reopening leaves the profile closed. A fault that comes while the
-profile is closing (a Quit under way, or its last window gone) is not
-reopened: the profile ends. A reopening the engine refuses on its last
-try, and a profile that stays closed, are said in the status area of the
-profile in front. A fault that ends a closing profile makes the exit code
-a failure, even when other profiles stay open; with nothing left open or
-waiting to be reopened, the browser ends with a failure code.
+that reopening leaves the profile closed. A profile's close begins at its
+first step: a Quit under way, its session being written, or its last
+window gone. A fault from then on is not reopened: the profile ends. A
+reopening the engine refuses on its last try (or that panics), and a
+profile that stays closed after a second fault, are each said in one
+sentence as a notice in the status area of the profile in front: "was not
+reopened, having faulted again within a minute", or "could not be reopened
+after a fault". A notice already shown stays, with the new one after it.
+A fault that ends a closing profile makes the exit code a failure, and so
+does a panic in a profile's final shutdown or drop, even when other
+profiles stay open; with nothing left open or waiting to be reopened, the
+browser ends with a failure code.
 A panic outside a profile's turn still ends the process; its report is
 still written. So does a panic that reaches the boundary of a callback
 declared `extern "C"`, which aborts the process. A `Drop` that panics
 while a panic is unwinding aborts the process as well. The status area
-wraps a long notice or engine error inside the window, and its dismiss
-button stays in the window at the smallest window size.
+wraps a long notice or engine error inside the window at word boundaries
+(a word too long for a line is broken where it must be); a one-line text
+sits centred beside its dismiss button, and the button stays in the window
+at the smallest window size.
 
 A page whose engine has reported it unresponsive shows a bar over its tab
 in the window's top panel, for the active tab, with Wait and Stop. Stop

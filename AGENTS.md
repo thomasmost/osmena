@@ -944,8 +944,8 @@ No engine is needed; the workspace builds in under a minute.
 - **A profile's turn is a boundary.** `shell.rs` holds each profile as
   `boundary::Guarded<ProfileApp<E>>` and calls it only inside `Guarded::turn`
   (or `end`, for the last turn and the drop). `boundary::Contained` lists the
-  reads allowed outside a turn (`name`, `is_exiting`, `has_focus`,
-  `owns_window`, `window_failed`, `is_guest`); each takes no lock, borrows no
+  reads allowed outside a turn (`name`, `is_exiting`, `is_closing`,
+  `has_focus`, `owns_window`, `window_failed`, `is_guest`); each takes no lock, borrows no
   cell and indexes nothing (`has_focus` and `owns_window` ask the window
   system), and a new one must be unable to panic.
   `Contained::teardown_after_panic` is not a read: it runs under its own
@@ -961,13 +961,25 @@ No engine is needed; the workspace builds in under a minute.
   impl, called by `Shell::settle_faults` and by `Shell::beat`): it runs to a
   fixed point, so nothing is pending when it returns; a refused reopening is
   queued once for the next beat, and a fault that stays closed leaves the
-  queue. A fault records `closing`, which `Guarded::turn` reads from
-  `Contained::is_exiting` before the teardown: a closing fault is ended and
-  never opened or queued, whatever its verdict, and the browser fails when
-  nothing is left (`Shell` keeps `failed` for a closing fault, which only
-  ever sets it, so `reap`'s exit does not clear it). A refusal on the last
-  try, and a fault that stays closed, are told to the front profile
-  (`Shell::tell_not_reopened`). A new call from `Shell` into a profile is a
+  queue. A fault records `closing`, which `Guarded::turn` reads before the
+  teardown from `Contained::is_exiting` or `Contained::is_closing`. The
+  closing flag (`ProfileApp::closing`) is set at the first step of a close,
+  before anything of it runs: in `run_commands` when a batch ends the profile
+  (`ends_the_profile`), before the session is written, and again at the head of
+  `perform_all`; in the `Quit` arm, the install's and the delete's branches,
+  `shutdown` and `teardown_after_panic`. `Command::Quit` that a guard holds back
+  does not set it, and nor does a relayed Quit that asks first; those profiles
+  are still open. A closing fault is ended and never opened or queued, whatever
+  its verdict, and the browser fails when nothing is left (`Shell` keeps `failed`
+  for a closing fault, which only ever sets it, so `reap`'s exit does not clear
+  it). `Guarded::end` returns an `Ended` that says whether the shutdown or the
+  drop panicked; `Shell::end_closing` (`reap` and `exiting`) and `Settles::end`
+  journal such a panic and set `failed` (`panicked_ending`), so the exit code
+  is a failure, and nothing is opened for the profile. A refusal on the last
+  try (or a panic in the reopening), and a fault that stays closed, are told to
+  the front profile as a notice (`Shell::tell_not_reopened`, `Unopened`: one
+  sentence per cause; `ProfileApp::notify` keeps a notice already shown and
+  puts the new one after it). A new call from `Shell` into a profile is a
   turn. The policy's tests are in `boundary.rs` (`settle` on a stand-in);
   the note's are in `diagnostics/mod.rs`, and the hook's call that leaves
   the note is tested in `diagnostics/panic.rs`, which installs the hook and
@@ -1029,32 +1041,39 @@ has an entry for each part that a browser sees):
    (`EngineEvent::TabUnresponsive`, `TabHost::end_unresponsive`, the bar)
    and the notice in the status area (`Browser::notice`).
 
-**Review pass (cycle 2)**: the status area wraps its text inside the
-window (`chrome.rs`, `status_text`, `dismiss_button`), and its notice names
-the report's path in full; a profile that faults while it is closing is
-ended, not reopened (`boundary::Fault::closing`, read before the teardown;
-`Settles::ended_closing`), and a fault that ends a closing profile makes the
-exit code a failure (`Shell::failed`, which only ever sets); a reopening
-refused on its last try, or a profile that stays closed, is said to the
-front profile (`Shell::tell_not_reopened`). The hook's call that leaves the
-panic's note is tested through the installed hook (`diagnostics/panic.rs`).
+Part 6's rules, in plain terms. A profile's close begins at its first
+step (a Quit under way, its session being written, its last window gone),
+and the profile is marked closing before any of that runs
+(`ProfileApp::closing`, read by `Guarded::turn` before the teardown), so a
+fault from then on ends the profile and does not reopen it. A panic in a
+profile's final shutdown or drop is reported by `Guarded::end` and makes
+the browser's exit code a failure (`Shell::end_closing`, `panicked_ending`).
+A reopening that is refused on its last try, or panics, and a profile that
+stays closed after a second fault, are each told to the front profile as a
+notice, in one of two sentences (`reopen_refused_text`, `Unopened`); a
+notice already shown stays, with the new one after it (`ProfileApp::notify`).
+The status area wraps at word boundaries, and a one-line text sits centred
+beside its dismiss button, as a label did (the scroll area that holds it has
+no minimum height). A notice names the report's path in full
+(`restart_notice`). The hook's call that leaves the panic's note is tested
+through the installed hook (`diagnostics/panic.rs`).
 
-**Verified**: at the last commit that changes code (`d68a062`, a
-formatting-only commit over `88e393e`); the gate was run on that tree, and
-the counts are its own:
+**Verified**: at the last commit that changes code (`c965fab`; the chrome
+part is `6765133`, before it). The gate was run on that tree, and the counts
+are its own:
 
 - `cargo fmt --all --check`: clean.
 - `cargo clippy --workspace --all-targets --features osmena-engine/glutin -- -D warnings`:
   clean, and the same with `--features osmena-engine/glutin,osmena-shell/test-hooks`
   and `cargo clippy -p osmena-shell --all-targets --features test-hooks -- -D warnings`: clean.
 - `cargo test --workspace --features osmena-engine/glutin`: osmena-core 375 passed;
-  osmena-chrome 341 passed, 7 ignored; osmena-shell 311 passed, 3 ignored;
+  osmena-chrome 345 passed, 7 ignored; osmena-shell 318 passed, 3 ignored;
   osmena-engine 7 passed; osmena-xtask 6 passed; no failures.
 - `cargo test --workspace --features osmena-engine/glutin,osmena-shell/test-hooks`:
-  osmena-shell 316 passed, 3 ignored; the other crates as above.
-- `cargo test -p osmena-shell --features osmena-engine/glutin`: 20 runs in a row
-  and once with `-- --test-threads=1`, and `--release` once: 311 passed each time.
-  `cargo test -p osmena-chrome`: five runs, 341 passed each time.
+  osmena-shell 323 passed, 3 ignored; the other crates as above.
+- `cargo test -p osmena-shell --features osmena-engine/glutin`: 10 runs in a row
+  and once with `-- --test-threads=1`, and `--release` once: 318 passed each time.
+  `cargo test -p osmena-chrome`: five runs, 345 passed each time.
 - `cargo test -p osmena-chrome sheet -- --ignored`: 7 passed. No sheet sets a
   notice or an engine error, so none draws the status area.
 
@@ -1062,7 +1081,9 @@ the counts are its own:
 the new methods yet, so none of them has been called by a real engine. The
 note the panic hook leaves is tested through the installed hook into
 `contain_noted`, with a real panic on a named thread; a panic in an engine's
-own callback has not been run. Not
+own callback has not been run. The status area's geometry was measured in
+the test rig (egui's layout), not on a display, and the new closing rule has
+not been seen by forcing a fault in a real window's teardown. Not
 verified: the reopening of a profile by a real engine (whether Chromium
 lets a profile open again in the turn that closed it); a real hang's
 samples; the exit watcher under a real run; the post-mortem after a kill; a
@@ -1077,6 +1098,16 @@ engine is not built.
 
 - A guest reopened after a fault loses its windows: a guest writes no
   session, so the reopening has none to restore.
+- Notices stack: a notice shown is kept with the next one after it, all
+  cleared by one dismiss, with no limit on their number. A run of faults
+  makes a long status area; the status area shows at most half the window's
+  height and scrolls past that.
+- A close that begins with a Quit writes the session once, at its start
+  (`save_session_for_exit`, marked `session_final`); `shutdown` writes it only
+  when no close did (the system's own quit, which has no Quit action). So a
+  panic in `shutdown` after a Quit leaves the session of the close's start on
+  disk; a panic in that session write itself leaves the last one the timer
+  wrote.
 - No bar in full screen: full screen draws the overlays only, not the
   strip or the bar.
 - A panic outside a profile's turn still ends the process.
@@ -1908,14 +1939,14 @@ so the engine fetches the blocked site to show its source; whether
 Restored tabs are warmed: after a session restore the deferred tabs
 load one after another in hidden engine tabs, half a second apart in
 strip order, each let go once its page has loaded and reported its
-favicon (`ProfileApp::tick_warms` in osmena-shell; `WARM_SPACING` 500 ms,
+favicon (`App::tick_warms` in osmena-shell; `WARM_SPACING` 500 ms,
 `WARM_GRACE` 3 s after the load with no favicon, `WARM_LIMIT` 20 s).
 The model side is `Tab::warming`, only ever set with `deferred`:
 `show_tab` shows rather than creates a warming tab, `close_tab` and
 `close_window` close its engine tab, `apply` counts a warming tab's
 load as no visit and ends the warm on `TabClosed` or `TabCrashed`
 (`command::end_warm`). Before its turn a restored tab shows the icon
-on disk for its site (`ProfileApp::warm_tabs`). Verified with the debug
+on disk for its site (`App::warm_tabs`). Verified with the debug
 Nautilus on a six-tab session: the five warms started 0.5 s apart,
 four ended in under a second with title and favicon, example.com (no
 favicon) after the 3 s grace, and the strip showed every icon; the
