@@ -15,14 +15,14 @@ use osmena_chrome::chrome::{self, ChromeState, WindowRequest};
 use osmena_chrome::input::extension_chords;
 use osmena_chrome::routing::{
     ContentRegion, EditTarget, KeyRouter, KeyStroke, KeyTarget, PointerCapture, PointerContext,
-    PointerTarget, ViewPixels, content_pixels, content_region, drawn_panel_view, edit_target,
-    keyboard_view, page_first, panel_shown, panel_transition, resize_edge, route_pointer,
-    split_content, view_pixels,
+    PointerTarget, Released, ViewPixels, content_pixels, content_region, drawn_panel_view,
+    edit_target, keyboard_view, page_first, panel_shown, panel_transition, resize_edge,
+    route_pointer, split_content, view_pixels,
 };
 use osmena_chrome::{icon, input, keyutils, menus, native_menu, theme};
 use osmena_core::diagnostics::{
     CaptureFacts, DiagnosticsView, Fact, IncidentKind, InputFacts, PointerHold, PointerTest,
-    TabFacts, WindowFacts, page_address, variant_name,
+    TabFacts, WindowFacts, page_address, side_name, variant_name,
 };
 use osmena_core::{
     Brand, Browser, Command, Cursor, EngineInfo, EngineInput, Favicon, KeyInput, Keymap,
@@ -79,6 +79,7 @@ const FILE_DRAG_TICK: Duration = Duration::from_millis(16);
 /// Something a window saw or put right about its input, for its profile
 /// to record (`ProfileApp::file_noted`).
 #[derive(Clone, Debug, PartialEq)]
+// The journal-line variant is first made by the starvation check.
 #[allow(dead_code)]
 pub(crate) enum Noted {
     /// An incident with a report.
@@ -123,6 +124,9 @@ pub struct BrowserWindow<E: Engine> {
     file_drag: crate::file_drop::FileDrag,
     /// What this window noted about its input, for its profile to file.
     noted: Vec<Noted>,
+    /// A beat asked for the capture to be checked against the system's
+    /// buttons; done in `settle`, once the turn's events are delivered.
+    check_capture: bool,
     /// The side panel drawn in the last frame, if one was: `None` while
     /// the window shows no panel, is full screen, or is too narrow for
     /// one. The view in it is the one the engine was last told to show.
@@ -246,6 +250,7 @@ impl<E: Engine> BrowserWindow<E> {
             content_is_egui: false,
             file_drag: crate::file_drop::FileDrag::default(),
             noted: Vec::new(),
+            check_capture: false,
             panel: None,
             keyboard_in_panel: None,
             pointer_in_content: false,
@@ -279,6 +284,92 @@ impl<E: Engine> BrowserWindow<E> {
     /// system's list.
     pub(crate) fn system_number(&self) -> Option<isize> {
         crate::diagnostics::system::window_number(&self.window)
+    }
+
+    /// Check the capture against the buttons the system reports down
+    /// and release, where its press went, each button that is up for
+    /// the system: its release was taken by a native menu or a dialog
+    /// and will never arrive. `cause` says what prompted the check.
+    /// Nothing where the system is not asked.
+    fn reconcile_capture(&mut self, browser: &Browser, cause: &str) {
+        let down = crate::diagnostics::system::buttons_down();
+        if down.is_none() || self.capture.captured().is_none() {
+            return;
+        }
+        let held_for = self.capture.held_for(Instant::now()).unwrap_or_default();
+        // The point is read while the capture still says whose pixels
+        // it is in.
+        let point = self
+            .capture
+            .captured()
+            .and_then(|side| self.view_point(side))
+            .unwrap_or((0.0, 0.0));
+        let released =
+            osmena_chrome::routing::reconcile_capture(&mut self.capture, down.as_deref());
+        let modifiers = self.modifiers();
+        for Released { button, side, view } in released {
+            let side_said = side_name(lines::side_of(side));
+            let place = match (side, view) {
+                (PointerTarget::Egui, _) => {
+                    let release = WindowEvent::MouseInput {
+                        device_id: DeviceId::dummy(),
+                        state: ElementState::Released,
+                        button,
+                    };
+                    let _ = self.egui.on_window_event(&self.window, &release);
+                    "released in the chrome".to_string()
+                }
+                (_, Some(view)) if view_is_live(browser, self.id, view) => {
+                    self.host.input(
+                        view,
+                        EngineInput::MouseButton {
+                            action: osmena_core::ButtonAction::Up,
+                            button: input::mouse_button(button),
+                            x: point.0,
+                            y: point.1,
+                            modifiers,
+                        },
+                    );
+                    format!("released in view {}", view.0)
+                }
+                (_, Some(view)) => format!("view {} is gone, nothing to release in", view.0),
+                (_, None) => "no view held it".to_string(),
+            };
+            let summary = format!(
+                "capture kept {button:?} for the {side_said} after the system saw it go up ({cause}): {place}"
+            );
+            let detail = format!(
+                "Button: {button:?}\nSide: {side_said}\nView: {}\nHeld for: {:.1} s\nFound: {cause}\nDone: {place}\n\n\
+                 The pointer capture (`PointerCapture`, osmena-chrome/src/routing.rs) still held this button \
+                 while the system reported it up. While it stood, every pointer event went to that side. \
+                 The usual cause is a native menu or a system dialog that took the release.",
+                view.map_or("none".to_string(), |v| v.0.to_string()),
+                held_for.as_secs_f64(),
+            );
+            self.noted.push(Noted::Report {
+                kind: IncidentKind::InputWedge,
+                summary,
+                detail,
+                healed: true,
+                forced: false,
+            });
+        }
+        self.window.request_redraw();
+    }
+
+    /// A native menu or a system dialog has just returned: whatever it did
+    /// with the pointer, the capture is put right now, since no release
+    /// is on its way from the events of a modal loop.
+    pub(crate) fn after_modal(&mut self, browser: &Browser, what: &str) {
+        self.reconcile_capture(browser, what);
+    }
+
+    /// Once the turn's events are delivered (`ProfileApp::about_to_wait`):
+    /// the check of the capture a beat asked for.
+    pub(crate) fn settle(&mut self, browser: &Browser) {
+        if std::mem::take(&mut self.check_capture) {
+            self.reconcile_capture(browser, "on a beat");
+        }
     }
 
     /// The native window, as the parent of a dialog of the system's.
@@ -688,7 +779,7 @@ impl<E: Engine> BrowserWindow<E> {
     /// if any, then `ContextMenuClosed` so the engine lets go of what it
     /// held for the menu.
     pub fn show_page_menu(
-        &self,
+        &mut self,
         browser: &Browser,
         keymap: &Keymap,
         tab: TabId,
@@ -733,6 +824,7 @@ impl<E: Engine> BrowserWindow<E> {
                         .map_or_else(|| "nothing picked".to_string(), variant_name)
                 ),
             );
+            self.after_modal(browser, "after the page's menu");
             if let Some(command) = picked {
                 commands.push(command);
             }
@@ -827,6 +919,12 @@ impl<E: Engine> BrowserWindow<E> {
     /// The main thread answered a beat (once a second): an open
     /// panel shows the window as it is now.
     pub fn beat(&mut self, browser: &Browser) {
+        // Asked of every window that holds a capture, focused or not:
+        // the check itself runs in `settle`, once the turn's events are
+        // delivered.
+        if self.capture.captured().is_some() {
+            self.check_capture = true;
+        }
         if self.chrome.diagnostics_open() {
             self.refresh_diagnostics(browser);
             self.window.request_redraw();
@@ -1826,6 +1924,7 @@ impl<E: Engine> BrowserWindow<E> {
                         ));
                     }
                     diagnostics::journal(&self.source(), "menu closed (system)");
+                    self.after_modal(browser, "after the window menu");
                 }
             }
         }
@@ -1842,7 +1941,7 @@ impl<E: Engine> BrowserWindow<E> {
     /// the user picked, if any. The menu's entries come from `menus`; the
     /// tab menu lists the other windows and the other profiles.
     fn show_menu(
-        &self,
+        &mut self,
         browser: &Browser,
         keymap: &Keymap,
         request: chrome::MenuRequest,
@@ -1952,6 +2051,7 @@ impl<E: Engine> BrowserWindow<E> {
                     .map_or_else(|| "nothing picked".to_string(), variant_name)
             ),
         );
+        self.after_modal(browser, "after a menu");
         picked
     }
 }

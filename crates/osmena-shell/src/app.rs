@@ -380,6 +380,15 @@ impl<E: Engine> ProfileApp<E> {
         snapshot
     }
 
+    /// A system dialog has just returned: every window of this profile
+    /// puts its capture right (the dialog may have taken a release from
+    /// any of them).
+    fn after_dialog(&mut self, what: &str) {
+        for w in self.windows.values_mut() {
+            w.after_modal(&self.browser, what);
+        }
+    }
+
     /// Record what the windows noted about their input: a report with a
     /// fresh snapshot, or a journal line.
     fn file_noted(&mut self) {
@@ -928,6 +937,7 @@ impl<E: Engine> ProfileApp<E> {
                         }
                     ),
                 );
+                self.after_dialog("after a file dialog");
                 let Some(path) = picked else {
                     return;
                 };
@@ -966,6 +976,7 @@ impl<E: Engine> ProfileApp<E> {
                         }
                     ),
                 );
+                self.after_dialog("after a file dialog");
                 let Some(path) = picked else {
                     return;
                 };
@@ -1549,6 +1560,7 @@ impl<E: Engine> ProfileApp<E> {
                         }
                     ),
                 );
+                self.after_dialog("after a folder dialog");
                 if let Some(dir) = picked {
                     self.run_commands(vec![Command::SetDownloadsDirectory(Some(dir))], event_loop);
                 }
@@ -1868,6 +1880,7 @@ impl<E: Engine> ProfileApp<E> {
                         if allow { "allowed" } else { "refused" }
                     ),
                 );
+                self.after_dialog("after the device question");
                 self.run_commands(
                     vec![Command::AnswerMediaAccess {
                         tab,
@@ -2600,6 +2613,7 @@ impl<E: Engine> ProfileApp<E> {
         // nothing below changes the model.
         self.sync_strip();
         for w in self.windows.values_mut() {
+            w.settle(&self.browser);
             next = repaint::earliest(next, w.tick_file_drag(&self.browser));
             next = repaint::earliest(next, w.redraw_deadline());
         }
