@@ -181,7 +181,10 @@ All notable changes to the osmena crates. The crates version together.
   is a stall, recorded as an incident with its length and the phase the
   main thread was in when it comes back; 15 s is a hang, whose report
   the watchdog writes itself from the last published snapshot. On macOS
-  both come with `/usr/bin/sample`'s stacks of every thread. Native
+  a hang's report comes with `/usr/bin/sample`'s stacks of every thread,
+  and a stall's incident names the sample's file when one was started for
+  it (not every stall is sampled, and the file is written a few seconds
+  after the stall begins). Native
   menus, system dialogs and system window drags are marked as modal
   phases and not judged, and a process that was suspended is not
   judged for the time it stood still.
