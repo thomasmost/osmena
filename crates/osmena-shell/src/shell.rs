@@ -524,6 +524,22 @@ impl<E: Engine> Shell<E> {
         }
     }
 
+    /// The watchdog's beat: say the main thread is here, then let every
+    /// open profile look at itself, the one in front first (a scripted
+    /// run's faults go to the first profile that asks).
+    fn beat(&mut self, n: u64, event_loop: &ActiveEventLoop) {
+        crate::diagnostics::watchdog::answered(n);
+        let front = self.front();
+        let mut order: Vec<usize> = front.into_iter().collect();
+        order.extend((0..self.profiles.len()).filter(|i| Some(*i) != front));
+        for index in order {
+            if !self.profiles[index].is_exiting() {
+                self.profiles[index].beat(event_loop);
+            }
+        }
+        self.after_turn(event_loop);
+    }
+
     /// Spin every engine and fold its events into its profile's model.
     fn pump(&mut self, event_loop: &ActiveEventLoop) {
         for app in &mut self.profiles {
@@ -603,6 +619,7 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
         diagnostics::install_panic_hook();
         crate::process::bind_children_to_this_process();
         icon::set_dock_icon(self.brand);
+        crate::diagnostics::watchdog::start(self.shared.proxy.clone());
         if let Some(delay) = self.startup.exit_after {
             let proxy = self.shared.proxy.clone();
             let _ = std::thread::Builder::new()
@@ -732,6 +749,7 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
                 }
                 self.pump(event_loop);
             }
+            AppEvent::Beat(n) => self.beat(n, event_loop),
             AppEvent::ExitAfter(delay) => {
                 // What a smoke test reads: did the pages load.
                 let tabs: Vec<String> = self

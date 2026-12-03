@@ -23,9 +23,7 @@ pub(crate) mod lines;
 mod logger;
 mod retention;
 mod run_log;
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod system;
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod watchdog;
 
 /// Installs the browser's logger behind the run log's tee (see `logger`).
@@ -692,8 +690,6 @@ pub(crate) fn log_line(text: &str) {
 
 /// An incident with no report: a journal line and a place in the run's
 /// list. Without a recorder, the incident is built here at uptime zero.
-// Phase 3: the stall watcher records its incidents through this.
-#[allow(dead_code)]
 pub(crate) fn incident(kind: IncidentKind, summary: &str, healed: bool) -> Incident {
     match recorder() {
         Some(r) => r.incident(kind, summary, healed),
@@ -751,8 +747,6 @@ pub(crate) fn incidents() -> Vec<Incident> {
 }
 
 /// Where reports are saved; `None` when they cannot be.
-// Phase 3: the stall watcher and the exit watcher read the directory from it.
-#[allow(dead_code)]
 pub(crate) fn dir() -> Option<PathBuf> {
     recorder().and_then(|r| r.dir().map(Path::to_path_buf))
 }
@@ -850,8 +844,6 @@ pub(crate) struct PhaseGuard {
 static MODAL: AtomicBool = AtomicBool::new(false);
 
 /// Whether the main thread is in a modal phase now (see `enter_modal`).
-// Task 4's watchdog reads this; nothing before that does.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn is_modal() -> bool {
     MODAL.load(Ordering::Relaxed)
 }

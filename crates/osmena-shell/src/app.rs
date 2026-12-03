@@ -77,6 +77,9 @@ const LAUNCH_URL_WINDOW: Duration = Duration::from_secs(10);
 pub enum AppEvent {
     Wake,
     ExitAfter(std::time::Duration),
+    /// The watchdog's beat (`crate::diagnostics::watchdog`): answering it
+    /// says the main thread is taking turns.
+    Beat(u64),
     Menu,
     Update(UpdateStatus),
     /// A Launch Panel fetcher's answer (`crate::launch`), for the
@@ -2375,6 +2378,13 @@ impl<E: Engine> ProfileApp<E> {
         } else if let Some(w) = self.windows.values_mut().find(|w| w.has_focus()) {
             w.typed_text(&self.browser, text);
         }
+    }
+
+    /// The watchdog's beat reached this profile: about once a second
+    /// while the main thread is taking turns. A scripted run's faults
+    /// are induced here; later phases give each window its beat.
+    pub(crate) fn beat(&mut self, event_loop: &ActiveEventLoop) {
+        let _ = event_loop;
     }
 
     /// Everything pending is handled: ask each window what egui wants,
