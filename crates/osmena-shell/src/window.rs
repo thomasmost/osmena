@@ -146,6 +146,10 @@ pub struct BrowserWindow<E: Engine> {
     /// A native menu, a dialog or a system window drag ran since the
     /// last beat (the starvation check does not count such a beat).
     modal_since_beat: bool,
+    /// When a native menu or a system dialog last returned, and what it
+    /// was: a capture that stood then had its release taken by it, which
+    /// is the ordinary case and no incident (`taken_by_modal`).
+    modal_returned: Option<(Instant, String)>,
     /// The pointer's history over the beats, for the starvation check.
     starvation: crate::diagnostics::starvation::Starvation,
     /// The count of pointer events at the last beat.
@@ -275,6 +279,7 @@ impl<E: Engine> BrowserWindow<E> {
             noted: Vec::new(),
             check_capture: false,
             modal_since_beat: false,
+            modal_returned: None,
             starvation: crate::diagnostics::starvation::Starvation::default(),
             pointer_events_at_beat: 0,
             panel: None,
@@ -333,6 +338,10 @@ impl<E: Engine> BrowserWindow<E> {
             .captured()
             .and_then(|side| self.view_point(side))
             .unwrap_or((0.0, 0.0));
+        // Read before the capture is changed: what took the release, when
+        // a native menu or a dialog returned while this capture stood.
+        let taken_by = taken_by_modal(self.modal_returned.as_ref(), now.checked_sub(held_for))
+            .map(str::to_string);
         let released =
             osmena_chrome::routing::reconcile_capture(&mut self.capture, down.as_deref(), now);
         let modifiers = self.modifiers();
@@ -367,6 +376,18 @@ impl<E: Engine> BrowserWindow<E> {
                 (_, Some(view)) => format!("view {} is gone, nothing to release in", view.0),
                 (_, None) => "no view held it".to_string(),
             };
+            if let Some(what) = &taken_by {
+                // A menu or a dialog that opens on a press takes the
+                // button's release: every such menu ends this way, so it
+                // is a line of the run log and no incident.
+                self.noted.push(Noted::Line(taken_line(
+                    &format!("{button:?}"),
+                    side_said,
+                    what,
+                    &place,
+                )));
+                continue;
+            }
             let summary = format!(
                 "capture kept {button:?} for the {side_said} after the system saw it go up ({cause}): {place}"
             );
@@ -396,6 +417,7 @@ impl<E: Engine> BrowserWindow<E> {
     /// `about_to_wait` runs `CONFIRM_AFTER` later (`capture_deadline`).
     pub(crate) fn after_modal(&mut self, browser: &Browser, what: &str) {
         self.modal_since_beat = true;
+        self.modal_returned = Some((Instant::now(), what.to_string()));
         self.reconcile_capture(browser, what);
     }
 
@@ -2457,6 +2479,25 @@ fn paint_view<H: TabHost>(
     }
 }
 
+/// What took a button's release, when a native menu or a system dialog
+/// returned (`returned`: when, and what it was) while the capture that
+/// began at `began` still stood: such a menu or dialog took the release,
+/// which is how every menu that opens on a press ends. `None` when
+/// nothing of the kind returned during this capture (one that returned
+/// before it began says nothing about it), and then a button released by
+/// the check is an incident.
+fn taken_by_modal(returned: Option<&(Instant, String)>, began: Option<Instant>) -> Option<&str> {
+    let (at, what) = returned?;
+    (*at >= began?).then_some(what.as_str())
+}
+
+/// The run log's line for a release that a native menu or a dialog took
+/// and the window made itself: the button, the side its press went to,
+/// what took it, and what was done.
+fn taken_line(button: &str, side: &str, what: &str, done: &str) -> String {
+    format!("release {button} for the {side} was taken by a menu or a dialog ({what}): {done}")
+}
+
 /// GL surfaces reject zero-sized targets; a minimized window reports 0x0.
 fn non_zero(size: winit::dpi::PhysicalSize<u32>) -> PhysicalSize<u32> {
     PhysicalSize::new(size.width.max(1), size.height.max(1))
@@ -2524,5 +2565,63 @@ fn cursor_icon(cursor: Cursor) -> CursorIcon {
         Cursor::NwseResize => CursorIcon::NwseResize,
         Cursor::ZoomIn => CursorIcon::ZoomIn,
         Cursor::ZoomOut => CursorIcon::ZoomOut,
+    }
+}
+
+#[cfg(test)]
+mod taken_tests {
+    use super::{taken_by_modal, taken_line};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_menu_that_returned_while_the_capture_stood_took_its_release() {
+        let began = Instant::now();
+        let returned = (
+            began + Duration::from_millis(900),
+            "after the page's menu".to_string(),
+        );
+        assert_eq!(
+            taken_by_modal(Some(&returned), Some(began)),
+            Some("after the page's menu")
+        );
+        // At the very instant the capture began counts as during it.
+        let at_once = (began, "after a dialog".to_string());
+        assert_eq!(
+            taken_by_modal(Some(&at_once), Some(began)),
+            Some("after a dialog")
+        );
+    }
+
+    #[test]
+    fn a_menu_that_returned_before_the_capture_began_says_nothing_of_it() {
+        let returned = (Instant::now(), "after the page's menu".to_string());
+        let began = returned.0 + Duration::from_secs(40);
+        assert_eq!(taken_by_modal(Some(&returned), Some(began)), None);
+    }
+
+    #[test]
+    fn with_no_menu_or_no_capture_nothing_took_the_release() {
+        let now = Instant::now();
+        assert_eq!(taken_by_modal(None, Some(now)), None);
+        let returned = (now, "after the page's menu".to_string());
+        assert_eq!(taken_by_modal(Some(&returned), None), None);
+    }
+
+    #[test]
+    fn the_line_for_a_taken_release_names_the_button_the_side_the_cause_and_the_deed() {
+        let line = taken_line(
+            "Right",
+            "page",
+            "after the page's menu",
+            "released in view 3",
+        );
+        assert_eq!(
+            line,
+            "release Right for the page was taken by a menu or a dialog \
+             (after the page's menu): released in view 3"
+        );
+        // An incident's line begins "capture kept": this one must not, or
+        // a reader counting wedges would count it.
+        assert!(!line.contains("capture kept"));
     }
 }

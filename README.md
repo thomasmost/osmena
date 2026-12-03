@@ -741,9 +741,13 @@ open, beside what the system reports of the pointer (macOS).
   first check that still finds it up, and never if its release arrives
   or the system reports it down again in between. The checks run when a
   native menu or dialog returns and on each beat. A drag of tabs or of a
-  bookmark chip that the button was holding ends with no drop. Each
-  release is recorded as an `input-wedge` incident. Only macOS asks the
-  system.
+  bookmark chip that the button was holding ends with no drop. A
+  release made when no menu or dialog returned during the hold is
+  recorded as an `input-wedge` incident. A release that a native menu or
+  a dialog took (a page's context menu that opens on the press takes the
+  button's release every time) is one line of the run log, `release
+  <button> for the <side> was taken by a menu or a dialog (...)`, and no
+  incident. Only macOS asks the system.
 - A hold whose cause is gone is dropped in the frame its cause is gone:
   a folder's list left open after its folder left the window is closed,
   and recorded. A list open when full screen begins is closed without a

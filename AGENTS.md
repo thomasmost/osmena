@@ -957,7 +957,13 @@ No engine is needed; the workspace builds in under a minute.
   ms) after the first that still finds the button up, never if its release
   arrived or the system reported it down again in between
   (`PointerCapture::reconcile`, `recheck_at`, `BrowserWindow::settle`,
-  `capture_deadline`). A release the chrome makes first ends every drag with
+  `capture_deadline`). A release the window makes is an `input-wedge`
+  incident with a report, unless a native menu or a dialog returned while
+  that capture stood (`BrowserWindow::modal_returned`, `taken_by_modal`):
+  a menu that opens on a press takes the button's release every time, so
+  that release is one line of the run log, `release <button> for the <side>
+  was taken by a menu or a dialog (<what>): <done>`, and no incident, or
+  ordinary right-clicks would bury the report of a real wedge. A release the chrome makes first ends every drag with
   no drop (`ChromeState::end_drags`). A new popover or overlay that takes the
   pointer joins the enum, with a rig test for its drop (`chrome/diagnostics_tests.rs`,
   where the scenes of the holds, the panel and the bar are). The "not responding" bar and the offer bars
@@ -1227,9 +1233,11 @@ the other browser, is not built against this osmena.
 - The worst case from a wedge forming to its release on a beat is about
   the beat's second plus 150 ms.
 - An engine that shows a page's context menu on mouse-down has that menu
-  take the button's release, so each such menu is healed with an
-  `input-wedge` incident. The owner has been asked whether that should be
-  a journal line instead.
+  take the button's release, so every such menu ends with the window
+  making the release itself. That is a line of the run log and no incident
+  (the owner's decision, 2026-12-03; see the convention "A hold on the
+  pointer is listed, checked and reset"). It has not been seen with a real
+  pointer.
 - File paths are recorded, in the run log and in every report (README,
   Diagnostics).
 - An engine that logs an address with `{:?}` formatting may get past
