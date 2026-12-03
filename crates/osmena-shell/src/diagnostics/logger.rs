@@ -31,56 +31,116 @@ pub(crate) fn records(target: &str, level: Level, prefixes: &[String]) -> bool {
                 || prefixes.iter().any(|p| target.starts_with(p.as_str()))))
 }
 
-/// `text` with every address in it reduced as `page_address` reduces one:
-/// its user and password go (an `@` before the address's first `/`, `?`
-/// or `#`), and so do its query and fragment. An `@` anywhere else in the
-/// line is left alone.
+/// `text` with every address in it reduced to the page it names: its user
+/// and password go, and so do its query and its fragment.
 ///
-/// Where an address ends, the rule is to cut more rather than less. An
-/// address runs from its `://` to the first white space, quote, `<` or
-/// `>`: a `)` or a `]` does not end it, because `]` closes a bracketed
-/// IPv6 host and a `)` may sit in a path, and a query behind either would
-/// otherwise survive. Within that run the query and fragment go from the
-/// first `?` or `#`, so whatever follows them (a `)`, a `]`, more text)
-/// goes too. A second `://` inside the run starts the next address, so it
-/// is scrubbed on its own. A line end, an unclosed `[` or non-ASCII text
-/// is no special case.
+/// An address is found by these steps, applied from the start of the text
+/// and resumed after each address:
+///
+/// 1. Find the next `://`. Everything before it is copied unchanged, the
+///    scheme included.
+/// 2. The address's run goes from that `://` to its end: the first white
+///    space, `"`, `'`, `<` or `>` after it, or the end of the text. A `)`,
+///    a `]` or a `,` does not end a run.
+/// 3. Within the run, find the first `?` or `#`. What comes before it is
+///    the kept part, and everything from it to the run's end is the cut
+///    part. With no `?` or `#` the whole run is the kept part.
+/// 4. If the kept part holds another `://` after its own leading one, the
+///    run is split there instead: the first address ends just before the
+///    scheme of the second (the maximal run of ASCII letters, digits, `+`,
+///    `-` and `.` directly before that `://`), nothing is cut from the
+///    first, and scanning resumes at the second address's scheme, so that
+///    it is scrubbed by these same steps. A `://` in the cut part never
+///    starts an address.
+/// 5. In the kept part, the authority is what lies between the `://` and
+///    the first `/` after it (or the kept part's end). If the authority
+///    holds an `@`, everything in it up to and including its last `@` is
+///    dropped.
+/// 6. The cut part is dropped. Scanning resumes at the run's end, and the
+///    white space or quote that ended the run is copied unchanged.
+///
+/// So a `)` or a `]` in a path does not let a query through, and an
+/// unencoded address inside a query is part of that query and goes with
+/// it. An `@` outside an authority (in a path, or in text that is not an
+/// address) is left alone. Where in doubt the rule cuts more, never less.
+///
+/// The function does not panic on any input, and its time is linear in the
+/// text's length: the run ends and the `?`/`#` marks are listed once and
+/// looked up by binary search.
 pub(crate) fn scrub(text: &str) -> String {
+    let stops: Vec<usize> = text
+        .char_indices()
+        .filter(|&(_, c)| is_run_end(c))
+        .map(|(i, _)| i)
+        .collect();
+    let marks: Vec<usize> = text
+        .char_indices()
+        .filter(|&(_, c)| matches!(c, '?' | '#'))
+        .map(|(i, _)| i)
+        .collect();
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find("://") {
-        let (before, from) = rest.split_at(at);
-        out.push_str(before);
-        let run_end = from
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
-            .unwrap_or(from.len());
-        let run = &from[..run_end];
-        // `from` starts with "://"; a second "://" in the run begins the next
-        // address, whose scheme (the letters just before it) is not this one's.
-        let end = match run[3..].find("://") {
-            Some(next) => run[..3 + next]
-                .trim_end_matches(|c: char| {
-                    c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')
-                })
-                .len(),
-            None => run_end,
-        };
-        let address = &from[..end];
-        // `address` starts with "://"; what follows is the authority, then
-        // the path, query and fragment.
-        let body = &address[3..];
-        let authority_end = body.find(['/', '?', '#']).unwrap_or(body.len());
-        let kept = match body[..authority_end].rfind('@') {
-            Some(at) => &body[at + 1..],
-            None => body,
-        };
-        let cut = kept.find(['?', '#']).unwrap_or(kept.len());
-        out.push_str("://");
-        out.push_str(&kept[..cut]);
-        rest = &from[end..];
+    // `copied` is where the text not yet written to `out` starts, and `from`
+    // is where the search for the next `://` starts.
+    let mut copied = 0;
+    let mut from = 0;
+    while let Some(found) = text[from..].find("://") {
+        let colon = from + found;
+        // The first run end and the first mark at or after `colon`. Neither
+        // can be the `:` or `/` of this `://`, so the body (after the `://`)
+        // is never longer than the kept part: `colon + 3 <= kept_end`.
+        let stop = stops
+            .get(stops.partition_point(|&i| i < colon))
+            .copied()
+            .unwrap_or(text.len());
+        let mark = marks
+            .get(marks.partition_point(|&i| i < colon))
+            .copied()
+            .filter(|&m| m < stop);
+        let kept_end = mark.unwrap_or(stop);
+        let body = colon + 3;
+        out.push_str(&text[copied..colon]);
+        match text[body..kept_end].find("://") {
+            Some(next) => {
+                let second = body + next;
+                let head = &text[body..second];
+                let scheme_len = head.len() - head.trim_end_matches(is_scheme_char).len();
+                let end = second - scheme_len;
+                out.push_str("://");
+                out.push_str(without_user(&text[body..end]));
+                copied = end;
+                from = end;
+            }
+            None => {
+                out.push_str("://");
+                out.push_str(without_user(&text[body..kept_end]));
+                copied = stop;
+                from = stop;
+            }
+        }
     }
-    out.push_str(rest);
+    out.push_str(&text[copied..]);
     out
+}
+
+/// The body of an address (the text after its `://`, with no query or
+/// fragment) as it is kept: its authority without the user and password,
+/// then the path. An `@` past the authority's first `/` belongs to the path.
+fn without_user(body: &str) -> &str {
+    let authority_end = body.find('/').unwrap_or(body.len());
+    match body[..authority_end].rfind('@') {
+        Some(at) => &body[at + 1..],
+        None => body,
+    }
+}
+
+/// Whether `c` ends an address's run.
+fn is_run_end(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>')
+}
+
+/// Whether `c` can be part of a URL scheme.
+fn is_scheme_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')
 }
 
 /// The logger the browser's `main` would have installed, behind the tee.
@@ -384,5 +444,82 @@ mod tests {
         );
         assert!(!lines(&sank).join("\n").contains("token"));
         assert!(lines(&seen).join("\n").contains("token"));
+    }
+
+    #[test]
+    fn a_recorded_line_never_holds_what_an_address_must_not_show() {
+        let table: &[(&str, &str)] = &[
+            (
+                "load started at https://user:secret@host/x",
+                "load started at https://host/x",
+            ),
+            ("https://user@host/p?q=1", "https://host/p"),
+            ("https://user:pass@host:8443/p#f", "https://host:8443/p"),
+            ("https://user:pw@host", "https://host"),
+            ("https://host/@user/page", "https://host/@user/page"),
+            (
+                "mail a@b.example about https://host/x",
+                "mail a@b.example about https://host/x",
+            ),
+            ("http://[::1]:8080/x?token=secret#f", "http://[::1]:8080/x"),
+            ("http://u:p@[::1]/x?t=1", "http://[::1]/x"),
+            ("http://[::1/x?q", "http://[::1/x"),
+            ("https://host/a)?q=1", "https://host/a)"),
+            ("https://host/a]?q=1", "https://host/a]"),
+            ("(https://a/x)https://u:p@b/y?z", "(https://a/x)https://b/y"),
+            ("https://h/a,https://u:p@i/b?c", "https://h/a,https://i/b"),
+            (
+                "(see https://host/p?q=1) and then",
+                "(see https://host/p and then",
+            ),
+            ("\"https://host/p?q=1\" loaded", "\"https://host/p\" loaded"),
+            (
+                "loaded https://h/p?q=1, then https://i/r#f.",
+                "loaded https://h/p then https://i/r",
+            ),
+            ("[https://h/p?q] next", "[https://h/p next"),
+            ("[t](https://h/p?q=1) tail", "[t](https://h/p tail"),
+            ("https://h/r?next=https://u:p@i/s?t=1", "https://h/r"),
+            ("https://h/r?x=1&https://evil/a?b", "https://h/r"),
+            ("https://h/p#x=https://i/q", "https://h/p"),
+            ("https://h/r?next=https%3A%2F%2Fu:p@i/s", "https://h/r"),
+            ("https://h/p?a=1 https://i/q?b=2", "https://h/p https://i/q"),
+            ("view-source:https://u:p@h/p?q", "view-source:https://h/p"),
+            ("ftp://u:p@h/f", "ftp://h/f"),
+            ("file:///home/a@b/x?y", "file:///home/a@b/x"),
+            ("https://h/?e=a@b.c", "https://h/"),
+            ("host/p?q=1", "host/p?q=1"),
+            ("://?q", "://"),
+            ("://", "://"),
+            ("see http://", "see http://"),
+            ("café https://h/p?q=é ok", "café https://h/p ok"),
+            ("   ", "   "),
+            (
+                "no address here, just a question? and a #tag",
+                "no address here, just a question? and a #tag",
+            ),
+        ];
+        for (input, expected) in table {
+            assert_eq!(scrub(input), *expected, "input {input:?}");
+        }
+    }
+
+    #[test]
+    fn scrub_returns_within_a_second_on_long_repeats_and_runs() {
+        let inputs = [
+            "://".repeat(10_000),
+            format!("https://{}", "a".repeat(10_000)),
+        ];
+        for input in &inputs {
+            let started = std::time::Instant::now();
+            let out = scrub(input);
+            let took = started.elapsed();
+            assert!(
+                took < std::time::Duration::from_secs(1),
+                "scrub took {took:?} on {} characters",
+                input.len()
+            );
+            assert!(!out.is_empty());
+        }
     }
 }
