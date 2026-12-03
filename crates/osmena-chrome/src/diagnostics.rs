@@ -30,14 +30,26 @@ const ROW_HEIGHT: f32 = 24.0;
 const VALUE_COLUMN: f32 = 230.0;
 /// The space a label keeps clear of the value's column.
 const LABEL_GUTTER: f32 = 12.0;
-/// The most lines the detail block under the list wraps the focused row
-/// to: a finding's title and detail, then its owner on a line of its own. At
-/// the panel's full width the rules' longest text without a quoted title
-/// takes four (one line of title, two of detail, one of owner), and the
-/// engine's longest owner takes one. A narrower panel wraps the owner onto
-/// more lines, and the fifth line is the room for that. The block's height is
-/// reserved for them whatever the focus is.
-const DETAIL_LINES: usize = 5;
+/// The fewest lines the detail block under the list is given while the window
+/// has the room for them: see [`detail_lines`].
+const MIN_DETAIL_LINES: usize = 5;
+/// The fewest rows the list keeps, for as long as the window has the room.
+const MIN_LIST_ROWS: usize = 3;
+/// The owner the core's engine rule gives its findings (`OWNER_ENGINE` in
+/// osmena-core's diagnostics): the longest owner the core builds, so the
+/// detail block is sized to hold it whole.
+pub(crate) const ENGINE_OWNER: &str = "the engine crate's Engine::diagnose and TabHost::diagnose (the traits: crates/osmena-engine/src/lib.rs)";
+/// The title of the reference finding: the longest title the core's rules
+/// build that quotes no window's title. It is the capture rule's title for a
+/// capture held on a tab the window does not show (`view_finding` in
+/// osmena-core's diagnostics), with the window and its profile named as the
+/// rule names them. The panel is sized for this finding shown with
+/// [`ENGINE_OWNER`], the longest owner, so the sizing takes the worst of both.
+/// A test ties both texts to the core's own output.
+pub(crate) const REFERENCE_TITLE: &str = "Window 1 of profile \"default\": the pointer capture belongs to tab 12, which is not what the window shows";
+/// The detail of the reference finding, as that rule builds it: two buttons
+/// held for a minute and twelve seconds, on tab 12, with the window on tab 1.
+pub(crate) const REFERENCE_DETAIL: &str = "Held for 1 min 12 s with Left, Right. The window shows tab 1. This is ordinary while the button is truly down across a tab switch, and a wedge otherwise.";
 /// The text size of the rows and of the detail block.
 const ROW_TEXT: f32 = 13.0;
 /// The text size of the hint row, the owner line and the words of an
@@ -147,11 +159,6 @@ pub(crate) fn draw_panel(
         Some(_) => None,
         None => shown.get(panel.focus).and_then(enter_does),
     };
-    // The block's height is the same for every focus, so the list does not
-    // move as the focus does. Whole points, as the rest of the panel's heights.
-    let detail_height = (DETAIL_LINES as f32
-        * ctx.fonts_mut(|f| f.row_height(&FontId::proportional(ROW_TEXT))))
-    .ceil();
 
     // The backdrop dims the window and takes its presses: a press beside the
     // panel reaches nothing under it, and closes nothing (the pointer test
@@ -163,7 +170,7 @@ pub(crate) fn draw_panel(
             let (rect, _) = ui.allocate_exact_size(content.size(), Sense::click_and_drag());
             ui.painter().rect_filled(rect, 0.0, palette.scrim(t));
         });
-    let width = (content.width() - 48.0).clamp(280.0, PANEL_WIDTH);
+    let width = panel_width(content.width());
     let top = content.top() + content.height() * 0.06;
     let top_left = Pos2::new(
         content.center().x - width / 2.0,
@@ -171,6 +178,26 @@ pub(crate) fn draw_panel(
     );
     let max_height = (content.bottom() - top - 24.0).max(120.0);
     let inner = width - 2.0 * PANEL_PADDING;
+    // The block's lines and the list's box follow the window and the measured
+    // text, never the focus, so the list does not move as the focus does.
+    // Whole points, as the rest of the panel's heights.
+    let measures = measure(&ctx, &palette, inner);
+    let separators = 2.0 * SECTION_GAP + HAIRLINE_HEIGHT + HINT_GAP;
+    let hint_height = ROW_HEIGHT;
+    let block_space =
+        (max_height - 2.0 * PANEL_PADDING - ROW_HEIGHT - separators - hint_height).floor();
+    let lines = detail_lines(
+        block_space,
+        ROW_HEIGHT,
+        measures.line_height,
+        measures.owner_rows,
+        measures.head_rows,
+    );
+    let fit = BlockFit {
+        lines,
+        height: (lines as f32 * measures.line_height).ceil(),
+    };
+    let box_height = (block_space - fit.height).floor();
     let mut clicked: Option<usize> = None;
     egui::Area::new(area_id)
         .order(egui::Order::Foreground)
@@ -193,13 +220,6 @@ pub(crate) fn draw_panel(
                     // an area sizes its ui by its own last frame.
                     // Whole points: a fractional list lets the scroll stop a
                     // row short of its edge.
-                    let separators = 2.0 * SECTION_GAP + HAIRLINE_HEIGHT + HINT_GAP;
-                    let box_height = (max_height
-                        - 2.0 * PANEL_PADDING
-                        - 2.0 * ROW_HEIGHT
-                        - detail_height
-                        - separators)
-                        .floor();
                     // Always the box's height: a list that shrinks to its
                     // first frame's content (none yet) would show a few rows.
                     // The list clips its rows at its own edge. egui's default
@@ -245,7 +265,7 @@ pub(crate) fn draw_panel(
                         ui,
                         &palette,
                         inner,
-                        detail_height,
+                        fit,
                         detail_id(window.id),
                         detail.as_ref(),
                         band,
@@ -423,10 +443,11 @@ fn detail_job(detail: &Detail, palette: &Palette, width: f32, max_rows: usize) -
 }
 
 /// The layout of a finding's owner: its own line in the hint colour, wrapped
-/// to `width` at spaces, so that no path is split inside a word. A word
+/// to `width` at spaces, so that no path is split inside a word, and cut after
+/// `max_rows` lines with an ellipsis, so that no row is cut inside. A word
 /// longer than the width breaks inside itself, which no owner the core builds
 /// does at the panel's width.
-fn owner_job(owner: &str, palette: &Palette, width: f32) -> LayoutJob {
+pub(crate) fn owner_job(owner: &str, palette: &Palette, width: f32, max_rows: usize) -> LayoutJob {
     let mut job = LayoutJob::simple(
         owner.to_string(),
         FontId::proportional(HINT_TEXT),
@@ -434,12 +455,91 @@ fn owner_job(owner: &str, palette: &Palette, width: f32) -> LayoutJob {
         width,
     );
     job.wrap.break_anywhere = false;
-    job.wrap.overflow_character = None;
-    job.wrap.max_rows = usize::MAX;
+    job.wrap.overflow_character = Some('\u{2026}');
+    job.wrap.max_rows = max_rows;
     job
 }
 
-/// The detail block under the list, `height` high whether or not `detail`
+/// The lines the detail block under the list is given, for `available` points
+/// that the list and the block share. The block wants the reference finding's
+/// head and the owner whole, and at least [`MIN_DETAIL_LINES`]; the list keeps
+/// [`MIN_LIST_ROWS`] rows while the window has the room for them. The block
+/// never gets fewer than the owner's rows and one line of head, or two lines.
+/// The rows are measured by the caller at the panel's width, and the focus
+/// does not enter, so the list does not move as the focus does.
+pub(crate) fn detail_lines(
+    available: f32,
+    row_height: f32,
+    line_height: f32,
+    owner_rows: usize,
+    head_rows: usize,
+) -> usize {
+    let wanted = (head_rows + owner_rows).max(MIN_DETAIL_LINES);
+    let room = ((available - MIN_LIST_ROWS as f32 * row_height) / line_height)
+        .floor()
+        .max(0.0) as usize;
+    wanted.min(room).max(owner_rows + 1).max(2)
+}
+
+/// The detail block's size in one frame: its lines, and its height in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BlockFit {
+    /// The lines the block is given, from [`detail_lines`].
+    pub(crate) lines: usize,
+    /// The block's height: its lines, in whole points.
+    pub(crate) height: f32,
+}
+
+/// What the panel's text takes at `inner` points wide, measured with the
+/// fonts, which only [`measure`] reads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Measures {
+    /// The rows the engine's owner takes, the longest owner the core builds.
+    pub(crate) owner_rows: usize,
+    /// The rows the reference finding's title and detail take.
+    pub(crate) head_rows: usize,
+    /// The height of one line of the detail block's text, in points.
+    pub(crate) line_height: f32,
+}
+
+/// Measures the panel's text at `inner` points wide. Each measurement is a
+/// call of `fonts_mut` whose closure touches the fonts and plain values alone.
+pub(crate) fn measure(ctx: &egui::Context, palette: &Palette, inner: f32) -> Measures {
+    let owner_rows = ctx.fonts_mut(|f| {
+        f.layout_job(owner_job(ENGINE_OWNER, palette, inner, usize::MAX))
+            .rows
+            .len()
+    });
+    let head = reference_detail();
+    let head_rows = ctx.fonts_mut(|f| {
+        f.layout_job(detail_job(&head, palette, inner, usize::MAX))
+            .rows
+            .len()
+    });
+    let line_height = ctx.fonts_mut(|f| f.row_height(&FontId::proportional(ROW_TEXT)));
+    Measures {
+        owner_rows,
+        head_rows,
+        line_height,
+    }
+}
+
+/// The reference finding as a detail: the text the panel is sized for.
+fn reference_detail() -> Detail {
+    Detail {
+        head: REFERENCE_TITLE.into(),
+        body: REFERENCE_DETAIL.into(),
+        tone: Tone::Warning,
+        owner: None,
+    }
+}
+
+/// The width of the panel in a window `content` points wide.
+pub(crate) fn panel_width(content: f32) -> f32 {
+    (content - 48.0).clamp(280.0, PANEL_WIDTH)
+}
+
+/// The detail block under the list, `fit.height` high whether or not `detail`
 /// has anything in it. With no detail, `band` (what Enter does on the row)
 /// is said in its first line, in the hint colour, so the block never reads
 /// as a hole.
@@ -447,27 +547,31 @@ fn detail_block(
     ui: &mut Ui,
     palette: &Palette,
     inner: f32,
-    height: f32,
+    fit: BlockFit,
     id: Id,
     detail: Option<&Detail>,
     band: Option<&str>,
 ) {
-    let (rect, _) = allocate_as(ui, Vec2::new(inner, height), id, Sense::hover());
+    let (rect, _) = allocate_as(ui, Vec2::new(inner, fit.height), id, Sense::hover());
     let painter = ui.painter().with_clip_rect(rect);
     if let Some(detail) = detail {
-        // The owner is laid out first, and the head and body get what lines
-        // the owner leaves of the block: the ellipsis falls on the head, never
-        // on the owner, which is shown whole under it.
-        let owner = detail
-            .owner
-            .as_deref()
-            .map(|owner| ui.painter().layout_job(owner_job(owner, palette, inner)));
+        // The owner is laid out first, in all of the block's lines but one, so
+        // that the head always has a line. The head and body get what lines
+        // the owner leaves: the ellipsis falls on the head, never on the owner.
+        let owner = detail.owner.as_deref().map(|owner| {
+            ui.painter().layout_job(owner_job(
+                owner,
+                palette,
+                inner,
+                fit.lines.saturating_sub(1).max(1),
+            ))
+        });
         let owner_rows = owner.as_ref().map_or(0, |galley| galley.rows.len());
         let head = ui.painter().layout_job(detail_job(
             detail,
             palette,
             inner,
-            DETAIL_LINES.saturating_sub(owner_rows).max(1),
+            fit.lines.saturating_sub(owner_rows).max(1),
         ));
         let head_height = head.size().y;
         painter.galley(rect.min, head, palette.ink);
@@ -544,6 +648,21 @@ pub(crate) fn detail_id(window: WindowId) -> Id {
 pub(crate) fn hint_id(window: WindowId) -> Id {
     Id::new(("diagnostics-hint", window))
 }
+
+/// The owners the core's rules name, for the tests: the text of each `OWNER_`
+/// constant of osmena-core's diagnostics, with the engine's as [`ENGINE_OWNER`].
+/// `every_owner_the_core_builds_is_listed_here` ties this list to the rules.
+#[cfg(test)]
+pub(crate) const CORE_OWNERS: [&str; 8] = [
+    "crates/osmena-chrome/src/routing.rs",
+    "crates/osmena-chrome/src/chrome.rs",
+    "crates/osmena-shell/src/window.rs",
+    "crates/osmena-shell/src/app.rs",
+    "crates/osmena-shell/src/diagnostics/system.rs",
+    "crates/osmena-shell/src/shell.rs",
+    "crates/osmena-core/src/model.rs",
+    ENGINE_OWNER,
+];
 
 /// The space between the list and the hairline, and between the hairline
 /// and the detail block.
@@ -1450,8 +1569,11 @@ pub(crate) fn sample_view() -> DiagnosticsView {
 mod tests {
     use super::*;
     use osmena_core::ChromeColor;
-    use osmena_core::diagnostics::{PointerHold, PointerSide};
-    use osmena_core::{Command, WindowId};
+    use osmena_core::diagnostics::{
+        CaptureFacts, EventCount, PointerHold, PointerSide, ProfileFacts, Snapshot, SystemWindow,
+        TabFacts, findings,
+    };
+    use osmena_core::{Command, FolderId, TabId, WindowId};
     use std::path::PathBuf;
 
     fn sample_rows() -> Vec<Row> {
@@ -1966,22 +2088,183 @@ mod tests {
     }
 
     #[test]
-    fn the_owner_wraps_to_the_width_and_is_never_cut() {
+    fn the_owner_wraps_at_spaces_and_is_cut_only_with_an_ellipsis() {
         let palette = Palette::new(ChromeColor::Shell, false);
-        let owner = "the engine crate's Engine::diagnose and TabHost::diagnose (the traits: crates/osmena-engine/src/lib.rs)";
-        let job = owner_job(owner, &palette, 300.0);
-        assert_eq!(job.text, owner);
+        let job = owner_job(ENGINE_OWNER, &palette, 300.0, 3);
+        assert_eq!(job.text, ENGINE_OWNER);
         assert_eq!(job.wrap.max_width, 300.0);
         assert!(
             !job.wrap.break_anywhere,
             "the owner wraps at spaces: break_anywhere would split a path inside a word"
         );
         assert_eq!(
-            job.wrap.max_rows,
-            usize::MAX,
-            "no row is cut from the owner"
+            job.wrap.max_rows, 3,
+            "the owner is cut after the rows given"
         );
-        assert_eq!(job.wrap.overflow_character, None);
+        assert_eq!(job.wrap.overflow_character, Some('\u{2026}'));
+    }
+
+    #[test]
+    fn a_wide_tall_window_gives_the_block_five_lines_or_what_the_reference_needs() {
+        assert_eq!(detail_lines(1000.0, 24.0, 16.0, 1, 3), 5);
+        assert_eq!(detail_lines(1000.0, 24.0, 16.0, 2, 6), 8);
+    }
+
+    #[test]
+    fn a_narrow_tall_window_gives_the_head_and_the_owner_whole() {
+        assert_eq!(detail_lines(1000.0, 24.0, 16.0, 3, 7), 10);
+    }
+
+    #[test]
+    fn a_short_window_caps_the_block_so_the_list_keeps_three_rows() {
+        // Three list rows and six lines of block: the block gets six, and one
+        // point more of height gives no seventh line until a whole line fits.
+        let available = 3.0 * 24.0 + 6.0 * 16.0;
+        assert_eq!(detail_lines(available, 24.0, 16.0, 3, 7), 6);
+        assert_eq!(detail_lines(available + 15.0, 24.0, 16.0, 3, 7), 6);
+        assert_eq!(detail_lines(available + 16.0, 24.0, 16.0, 3, 7), 7);
+    }
+
+    #[test]
+    fn a_window_too_short_for_that_still_gives_the_owner_and_one_line_of_head() {
+        let available = 3.0 * 24.0 + 2.0 * 16.0;
+        assert_eq!(detail_lines(available, 24.0, 16.0, 3, 7), 4);
+        assert_eq!(detail_lines(0.0, 24.0, 16.0, 0, 0), 2);
+    }
+
+    #[test]
+    fn the_reference_finding_is_the_one_the_core_builds_for_its_capture_rule() {
+        // A capture held on tab 12, which the window does not show: the rule
+        // quotes the window and its profile, and nothing else of a window's.
+        let mut window = quiet_window(1, 1);
+        window.input.capture = Some(CaptureFacts {
+            side: PointerSide::Page,
+            view: Some(TabId(12)),
+            buttons: vec!["Left".into(), "Right".into()],
+            held_for: Duration::from_secs(72),
+        });
+        window.views.push((TabId(12), Vec::new()));
+        let found = findings(&snapshot_of(vec![profile_with(window, Vec::new())]));
+        assert_eq!(found.len(), 1, "the capture is the one finding: {found:?}");
+        assert_eq!(found[0].title, REFERENCE_TITLE);
+        assert_eq!(found[0].detail, REFERENCE_DETAIL);
+    }
+
+    #[test]
+    fn the_engine_owner_is_the_one_the_core_gives_an_engine_fact() {
+        let engine = vec![Fact::new("live views", "2").concerning("no window shows them")];
+        let found = findings(&snapshot_of(vec![profile_with(quiet_window(1, 1), engine)]));
+        let owners: Vec<&str> = found.iter().map(|finding| finding.owner).collect();
+        assert_eq!(owners, vec![ENGINE_OWNER]);
+    }
+
+    #[test]
+    fn every_owner_the_core_builds_is_listed_here() {
+        // One snapshot that trips every rule that names an owner.
+        let mut held = quiet_window(1, 1);
+        held.focused = true;
+        held.input.key_events = EventCount {
+            count: 9,
+            since_last: Some(Duration::from_secs(2)),
+        };
+        held.input.capture = Some(CaptureFacts {
+            side: PointerSide::Page,
+            view: Some(TabId(12)),
+            buttons: vec!["Left".into()],
+            held_for: Duration::from_secs(72),
+        });
+        held.views.push((TabId(12), Vec::new()));
+        held.input.holds.push(PointerHold::FolderList(FolderId(7)));
+        held.input
+            .chrome
+            .push(Fact::new("egui focus", "none").concerning("a field keeps it"));
+        held.tabs[0]
+            .state
+            .push(Fact::new("loading", "no").concerning("stuck"));
+        let mut snapshot = snapshot_of(vec![profile_with(
+            held,
+            vec![Fact::new("live views", "2").concerning("none")],
+        )]);
+        snapshot
+            .process
+            .push(Fact::new("pid", "1").concerning("stale"));
+        let system = |class: &str, under_pointer: bool, modal: bool, browser: Option<WindowId>| {
+            SystemWindow {
+                class: class.into(),
+                title: String::new(),
+                frame: [0.0, 0.0, 10.0, 10.0],
+                visible: true,
+                alpha: 1.0,
+                level: 0,
+                ignores_pointer: false,
+                key: false,
+                has_sheet: browser.is_some(),
+                modal,
+                under_pointer,
+                browser_window: browser,
+            }
+        };
+        snapshot.system_windows = vec![
+            system("Panel", true, false, None),
+            system("Dialog", false, true, None),
+            system("Browser", false, false, Some(WindowId(1))),
+        ];
+        let mut owners: Vec<&str> = findings(&snapshot)
+            .iter()
+            .map(|finding| finding.owner)
+            .collect();
+        owners.sort_unstable();
+        owners.dedup();
+        let mut listed = CORE_OWNERS.to_vec();
+        listed.sort_unstable();
+        assert_eq!(owners, listed);
+    }
+
+    /// A window with nothing in it: one tab, `active` shown, no input.
+    fn quiet_window(id: u64, active: u64) -> WindowFacts {
+        WindowFacts {
+            id: WindowId(id),
+            focused: false,
+            fullscreen: false,
+            active: TabId(active),
+            input: InputFacts {
+                cursor: None,
+                side: PointerSide::Page,
+                capture: None,
+                holds: Vec::new(),
+                system_buttons: None,
+                pointer_events: EventCount::default(),
+                key_events: EventCount::default(),
+                chrome_draws_page: false,
+                keyboard_view: None,
+                chrome: Vec::new(),
+            },
+            tabs: vec![TabFacts {
+                id: TabId(active),
+                title: "Page".into(),
+                address: "https://a.example/".into(),
+                state: Vec::new(),
+            }],
+            views: Vec::new(),
+        }
+    }
+
+    /// A profile named "default" with `window` and `engine` facts.
+    fn profile_with(window: WindowFacts, engine: Vec<Fact>) -> ProfileFacts {
+        ProfileFacts {
+            name: "default".into(),
+            engine,
+            windows: vec![window],
+        }
+    }
+
+    /// A snapshot of `profiles`, after the pointer has been quiet a while.
+    fn snapshot_of(profiles: Vec<ProfileFacts>) -> Snapshot {
+        Snapshot {
+            uptime: Duration::from_secs(95),
+            profiles,
+            ..Snapshot::default()
+        }
     }
 
     #[test]

@@ -390,6 +390,43 @@ fn sheet_of_the_diagnostics_panel() {
         opened_at(focus),
     );
     save(&picture, "diagnostics-focus-heading-dark", 1);
+    // The reference finding, focused, in the windows the block and the list
+    // are sized for: its owner and head, the list's rows, the hint.
+    let reference = Finding {
+        severity: Severity::Warning,
+        title: crate::diagnostics::REFERENCE_TITLE.into(),
+        detail: crate::diagnostics::REFERENCE_DETAIL.into(),
+        owner: crate::diagnostics::ENGINE_OWNER,
+    };
+    let view = sample_for(&browser, Some(reference));
+    for (width, height) in [
+        (700.0, 760.0),
+        (600.0, 760.0),
+        (400.0, 760.0),
+        (400.0, 300.0),
+    ] {
+        for dark in [false, true] {
+            let theme = if dark { "dark" } else { "light" };
+            let focus = row_index(
+                &browser,
+                &view,
+                |row| matches!(row, Row::Finding { title, .. } if title == crate::diagnostics::REFERENCE_TITLE),
+            );
+            let picture = chrome_picture_with(
+                &browser,
+                Vec2::new(width, height),
+                1.0,
+                dark,
+                Some(&view),
+                opened_at(focus),
+            );
+            save(
+                &picture,
+                &format!("diagnostics-reference-{width:.0}x{height:.0}-{theme}"),
+                1,
+            );
+        }
+    }
 }
 
 /// The sample view with the browser's profile named, and optionally one more

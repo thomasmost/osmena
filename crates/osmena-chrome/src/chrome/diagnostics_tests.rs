@@ -11,8 +11,9 @@ use osmena_core::diagnostics::{Finding, Severity};
 use super::drag_tests::{Rig, within_limit};
 use super::*;
 use crate::diagnostics::{
-    HINT_GAP, PAGE, Row, SECTION_GAP, Section, detail_id, hairline_id, hint_id, list_id,
-    longest_finding, row_id, rows, sample_view,
+    CORE_OWNERS, ENGINE_OWNER, HINT_GAP, PAGE, REFERENCE_DETAIL, REFERENCE_TITLE, Row, SECTION_GAP,
+    Section, detail_id, hairline_id, hint_id, list_id, longest_finding, measure, owner_job,
+    panel_width, row_id, rows, sample_view,
 };
 
 const WINDOW: WindowId = WindowId(1);
@@ -908,5 +909,195 @@ fn the_engine_owner_wraps_at_spaces_and_no_row_ends_inside_a_word() {
         let rows = galley_rows(&rig, owner).expect("the owner is painted whole");
         assert!(rows.len() >= 2, "the owner wraps at this width: {rows:?}");
         assert!(no_word_split(&rows), "no row ends inside a word: {rows:?}");
+    });
+}
+
+/// The reference finding the panel is sized for, with the engine's owner: the
+/// longest title, detail and owner the core builds.
+fn reference() -> Finding {
+    Finding {
+        severity: Severity::Warning,
+        title: REFERENCE_TITLE.into(),
+        detail: REFERENCE_DETAIL.into(),
+        owner: ENGINE_OWNER,
+    }
+}
+
+/// A window of `size` with the sample view and the reference finding first,
+/// its focus on that finding, and the panel settled.
+fn reference_focused(size: egui::Vec2) -> Rig {
+    let mut rig = Rig::with_size(2, size);
+    let mut view = sample_view();
+    view.findings.insert(0, reference());
+    rig.diagnostics = Some(view);
+    rig.run(Command::ShowDiagnostics(WINDOW));
+    settled(&mut rig);
+    let line = position(
+        &rig,
+        |row| matches!(row, Row::Finding { title, .. } if title == REFERENCE_TITLE),
+    );
+    move_to(&mut rig, line);
+    settled(&mut rig);
+    rig
+}
+
+/// How many of the `count` rows lie whole inside the list's visible rect in
+/// the last frame.
+fn rows_in_list(rig: &Rig, count: usize) -> usize {
+    let list = list_rect(rig);
+    (0..count)
+        .filter(|index| {
+            rig.ctx
+                .read_response(row_id(WINDOW, *index))
+                .is_some_and(|response| {
+                    response.rect.top() >= list.top() - 0.5
+                        && response.rect.bottom() <= list.bottom() + 0.5
+                })
+        })
+        .count()
+}
+
+#[test]
+fn the_reference_finding_reads_whole_in_the_block_at_700_and_400_wide() {
+    within_limit(|| {
+        for width in [700.0_f32, 400.0] {
+            let rig = reference_focused(egui::Vec2::new(width, 760.0));
+            let block = drawn_at(&rig, detail_id(WINDOW), "the detail block");
+            assert!(
+                read_whole(
+                    &rig,
+                    block,
+                    &[squeezed(REFERENCE_TITLE), squeezed(REFERENCE_DETAIL)]
+                ),
+                "at {width} wide the title and the detail read whole in the block"
+            );
+            assert!(
+                read_whole(&rig, block, &[squeezed(ENGINE_OWNER)]),
+                "at {width} wide the owner reads whole in the block"
+            );
+            let rows = galley_rows(&rig, ENGINE_OWNER).expect("the owner is painted");
+            assert!(no_word_split(&rows), "at {width} wide: {rows:?}");
+        }
+    });
+}
+
+#[test]
+fn at_the_smallest_window_the_owner_is_whole_and_the_head_is_cut_with_an_ellipsis() {
+    within_limit(|| {
+        let size = egui::Vec2::new(400.0, 300.0);
+        let rig = reference_focused(size);
+        let block = drawn_at(&rig, detail_id(WINDOW), "the detail block");
+        let panel = drawn(&rig).expect("the panel is drawn");
+        let window = Rect::from_min_size(Pos2::ZERO, size);
+        assert!(
+            window.contains(panel.min)
+                && window.contains(panel.max)
+                && panel.contains(block.min)
+                && panel.contains(block.max),
+            "the block is inside the panel and the panel inside the window: {block:?} {panel:?}"
+        );
+        let owner = squeezed(ENGINE_OWNER);
+        let owner_whole = painted(&rig).into_iter().any(|(rect, text, cut)| {
+            text == owner && !cut && block.contains(rect.min) && block.contains(rect.max)
+        });
+        assert!(owner_whole, "the owner is whole inside the block");
+        let rows = galley_rows(&rig, ENGINE_OWNER).expect("the owner is painted");
+        assert!(no_word_split(&rows), "the owner splits no word: {rows:?}");
+        assert!(
+            painted(&rig).iter().any(|(rect, text, cut)| {
+                *cut && text.ends_with('\u{2026}')
+                    && block.contains(rect.min)
+                    && block.contains(rect.max)
+            }),
+            "the head is cut with an ellipsis inside the block"
+        );
+        let shown_rows = shown(&rig).len();
+        let visible = rows_in_list(&rig, shown_rows);
+        assert!(visible >= 2, "the list shows at least two rows: {visible}");
+    });
+}
+
+#[test]
+fn every_owner_the_core_builds_fits_the_rows_the_block_is_sized_for() {
+    within_limit(|| {
+        // The narrowest panel: a window of the smallest size the shell allows.
+        let rig = Rig::with_size(2, egui::Vec2::new(400.0, 300.0));
+        let width = panel_width(400.0);
+        let inner = width - 2.0 * 18.0;
+        let palette = Palette::new(rig.browser.settings.chrome_color, false);
+        let measured = measure(&rig.ctx, &palette, inner);
+        for owner in CORE_OWNERS {
+            let rows = rig.ctx.fonts_mut(|f| {
+                f.layout_job(owner_job(owner, &palette, inner, usize::MAX))
+                    .rows
+                    .len()
+            });
+            assert!(
+                rows <= measured.owner_rows,
+                "{owner} takes {rows} rows, more than the {} the block is sized for",
+                measured.owner_rows
+            );
+        }
+    });
+}
+
+#[test]
+fn an_owner_longer_than_any_the_core_builds_is_cut_with_an_ellipsis() {
+    within_limit(|| {
+        // Longer than the block's lines at the narrowest width: no owner the
+        // core builds is, so this is the cut that a fixed owner never needs.
+        let owner: &'static str = Box::leak(
+            "a long list of the files that own this window's state, one after another; "
+                .repeat(12)
+                .into_boxed_str(),
+        );
+        let mut rig = Rig::with_size(2, egui::Vec2::new(400.0, 760.0));
+        let mut view = sample_view();
+        view.findings[0].owner = owner;
+        rig.diagnostics = Some(view);
+        rig.run(Command::ShowDiagnostics(WINDOW));
+        settled(&mut rig);
+        let finding = longest_finding();
+        let line = position(
+            &rig,
+            |row| matches!(row, Row::Finding { title, .. } if *title == finding.title),
+        );
+        move_to(&mut rig, line);
+        settled(&mut rig);
+        let block = drawn_at(&rig, detail_id(WINDOW), "the detail block");
+        assert!(
+            painted(&rig).iter().any(|(rect, text, cut)| {
+                *cut && text.ends_with('\u{2026}')
+                    && text.contains(&squeezed("a long list"))
+                    && block.contains(rect.min)
+                    && block.contains(rect.max)
+            }),
+            "the owner is cut with an ellipsis inside the block"
+        );
+    });
+}
+
+#[test]
+fn at_1100_by_500_the_head_and_the_owner_read_whole_and_the_list_keeps_three_rows() {
+    within_limit(|| {
+        let rig = reference_focused(egui::Vec2::new(1100.0, 500.0));
+        let block = drawn_at(&rig, detail_id(WINDOW), "the detail block");
+        assert!(
+            read_whole(
+                &rig,
+                block,
+                &[squeezed(REFERENCE_TITLE), squeezed(REFERENCE_DETAIL)]
+            ),
+            "the title and the detail read whole in the block"
+        );
+        assert!(
+            read_whole(&rig, block, &[squeezed(ENGINE_OWNER)]),
+            "the owner reads whole in the block"
+        );
+        let visible = rows_in_list(&rig, shown(&rig).len());
+        assert!(
+            visible >= 3,
+            "the list shows at least three rows: {visible}"
+        );
     });
 }
