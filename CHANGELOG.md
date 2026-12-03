@@ -176,6 +176,14 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Added
 
+- `osmena_core::diagnostics`, the vocabulary a browser describes
+  itself in when something goes wrong: `Fact`, `Snapshot`, `Incident`,
+  `Finding`, the bounded `Journal`, `findings` (the rules that read a
+  snapshot for input that is stuck), `render` (one Markdown report per
+  incident) and `page_address` (a page's address without query and
+  fragment, the only form in which one is recorded). Pure, with no
+  file and no window; nothing calls it yet. `Profile::diagnostics_dir`
+  is `<brand data dir>/diagnostics`.
 - Files dragged into a browser window from another application reach
   the page. The shell follows the drag (winit names the files and not
   the place, so the pointer is asked of the system on a short timer
