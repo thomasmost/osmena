@@ -235,6 +235,7 @@ pub fn window_menu(
         MenuEntry::Separator,
         updates.entry(),
         bound(CommandKind::OpenSettings),
+        bound(CommandKind::Diagnostics),
         MenuEntry::Separator,
         bound(CommandKind::Quit),
     ]
@@ -653,6 +654,8 @@ pub fn menu_bar(input: &MenuBarInput<'_>) -> Vec<MenuEntry> {
                 bound(CommandKind::ZoomReset, "Actual Size", true),
                 MenuEntry::Separator,
                 bound(CommandKind::ToggleFullscreen, "Toggle Full Screen", true),
+                MenuEntry::Separator,
+                bound(CommandKind::Diagnostics, "Diagnostics", true),
             ],
         ),
         menu("History", history_menu),
@@ -1642,6 +1645,7 @@ mod tests {
                 "-",
                 "Check for updates…",
                 "Settings",
+                "Diagnostics",
                 "-",
                 "Quit"
             ]
@@ -1651,7 +1655,7 @@ mod tests {
             enabled(&entries),
             vec![
                 true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-                true
+                true, true
             ]
         );
         let MenuEntry::Submenu { entries: zoom, .. } = &entries[8] else {
@@ -1720,8 +1724,14 @@ mod tests {
                 ..
             }
         ));
+        let MenuEntry::Item { chord, command, .. } = &entries[13] else {
+            panic!("Diagnostics is an item");
+        };
+        assert_eq!(*chord, keymap.chord_for(CommandKind::Diagnostics));
+        assert!(chord.is_some());
+        assert_eq!(*command, Command::ShowDiagnostics(WindowId(1)));
         assert!(matches!(
-            &entries[14],
+            &entries[15],
             MenuEntry::Item {
                 command: Command::Quit,
                 ..
@@ -2854,6 +2864,17 @@ mod page_menu_tests {
         let view = submenu(&entries, "View");
         assert!(!is_enabled(view, "Stop Loading"));
         assert!(is_enabled(view, "Reload Page"));
+        assert_eq!(
+            command(view, "Diagnostics"),
+            Command::ShowDiagnostics(WindowId(1))
+        );
+        assert_eq!(
+            chord(view, "Diagnostics"),
+            Some(KeyChord::new(
+                Modifiers::SHIFT | Modifiers::ALT | Modifiers::META,
+                Code::KeyD
+            ))
+        );
 
         // History: nothing to go back to, the recent pages newest first.
         let history_menu = submenu(&entries, "History");
@@ -2925,6 +2946,7 @@ mod page_menu_tests {
             keymap.chord_for(CommandKind::NewTab)
         );
         assert!(!is_enabled(submenu(&entries, "Edit"), "Copy"));
+        assert!(!is_enabled(submenu(&entries, "View"), "Diagnostics"));
         assert!(is_enabled(submenu(&entries, "Test"), "Quit Test"));
         let profiles = submenu(&entries, "Profiles");
         assert!(!is_enabled(profiles, "Edit…"));
