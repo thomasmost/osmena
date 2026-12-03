@@ -6,6 +6,7 @@
 //! and winit state and feeds it in here, so every rule has a unit test.
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
 use egui::{Rect, pos2};
@@ -81,6 +82,8 @@ pub struct PointerCapture {
     target: Option<PointerTarget>,
     /// The view holding a page or panel capture.
     tab: Option<TabId>,
+    /// When the first button of this capture went down.
+    since: Option<Instant>,
 }
 
 impl PointerCapture {
@@ -95,19 +98,70 @@ impl PointerCapture {
         self.tab
     }
 
+    /// The view holding the capture; the same as [`PointerCapture::tab`],
+    /// under the name the diagnostics use (a view is a tab's page or the
+    /// side panel's).
+    pub fn view(&self) -> Option<TabId> {
+        self.tab
+    }
+
+    /// The buttons this capture believes are down, in a stable order.
+    pub fn buttons(&self) -> Vec<MouseButton> {
+        let mut buttons: Vec<MouseButton> = self.pressed.iter().copied().collect();
+        buttons.sort_by_key(|button| format!("{button:?}"));
+        buttons
+    }
+
+    /// How long the capture has stood at `now`; `None` without one.
+    pub fn held_for(&self, now: Instant) -> Option<Duration> {
+        self.since.map(|since| now.saturating_duration_since(since))
+    }
+
+    /// Check the capture against the buttons the system reports down
+    /// (`system_down`): a button held here that is up there had its
+    /// release taken by someone else (a native menu, a dialog, a window
+    /// that came up under the pointer), and no release will ever arrive.
+    /// Each such button is let go of and returned with the side and view
+    /// that got its press, for the window to release it there. A button
+    /// that is down for the system too is left alone. The capture ends
+    /// when no button is left.
+    pub fn reconcile(&mut self, system_down: &[MouseButton]) -> Vec<Released> {
+        let Some(side) = self.target else {
+            return Vec::new();
+        };
+        let view = self.tab;
+        let stale: Vec<MouseButton> = self
+            .buttons()
+            .into_iter()
+            .filter(|button| !system_down.contains(button))
+            .collect();
+        for button in &stale {
+            self.pressed.remove(button);
+        }
+        if self.pressed.is_empty() {
+            self.clear();
+        }
+        stale
+            .into_iter()
+            .map(|button| Released { button, side, view })
+            .collect()
+    }
+
     /// A button went down while `current` was the pointer's side and
     /// `tab` was the view a press there would reach (the pointer's tab
-    /// for the page, the shown panel's view for the panel). Returns the
-    /// side that gets this press.
+    /// for the page, the shown panel's view for the panel), and `now` is
+    /// the time of the press. Returns the side that gets this press.
     pub fn press(
         &mut self,
         button: MouseButton,
         current: PointerTarget,
         tab: Option<TabId>,
+        now: Instant,
     ) -> PointerTarget {
         if self.pressed.is_empty() {
             self.target = Some(current);
             self.tab = (current != PointerTarget::Egui).then_some(tab).flatten();
+            self.since = Some(now);
         }
         self.pressed.insert(button);
         self.target.unwrap_or(current)
@@ -121,6 +175,7 @@ impl PointerCapture {
         if self.pressed.is_empty() {
             self.target = None;
             self.tab = None;
+            self.since = None;
         }
         target
     }
@@ -131,6 +186,7 @@ impl PointerCapture {
         self.pressed.clear();
         self.target = None;
         self.tab = None;
+        self.since = None;
     }
 
     /// End the capture because the window lost focus: the releases will
@@ -143,6 +199,31 @@ impl PointerCapture {
             .map(|tab| (tab, self.pressed.iter().copied().collect()));
         self.clear();
         held
+    }
+}
+
+/// A button [`PointerCapture::reconcile`] let go of: which, and where
+/// its press had gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Released {
+    /// The button the capture let go of.
+    pub button: MouseButton,
+    /// The side that got the button's press.
+    pub side: PointerTarget,
+    /// The view of a page or panel capture; `None` for the chrome's.
+    pub view: Option<TabId>,
+}
+
+/// [`PointerCapture::reconcile`] with the system's answer as the window
+/// has it: `None` where the system is not asked, and then nothing is
+/// touched.
+pub fn reconcile_capture(
+    capture: &mut PointerCapture,
+    system_down: Option<&[MouseButton]>,
+) -> Vec<Released> {
+    match system_down {
+        Some(down) => capture.reconcile(down),
+        None => Vec::new(),
     }
 }
 
@@ -775,7 +856,7 @@ mod tests {
     fn press_and_release_keep_one_side_for_the_whole_click() {
         let mut capture = PointerCapture::default();
         assert_eq!(
-            capture.press(LEFT, PointerTarget::Page, Some(TAB_A)),
+            capture.press(LEFT, PointerTarget::Page, Some(TAB_A), Instant::now()),
             PointerTarget::Page
         );
         assert_eq!(capture.tab(), Some(TAB_A));
@@ -800,10 +881,10 @@ mod tests {
     #[test]
     fn a_page_capture_remembers_the_tab_that_got_the_press() {
         let mut capture = PointerCapture::default();
-        capture.press(LEFT, PointerTarget::Page, Some(TAB_A));
+        capture.press(LEFT, PointerTarget::Page, Some(TAB_A), Instant::now());
         // B is active now; a second button joins A's capture.
         assert_eq!(
-            capture.press(RIGHT, PointerTarget::Page, Some(TAB_B)),
+            capture.press(RIGHT, PointerTarget::Page, Some(TAB_B), Instant::now()),
             PointerTarget::Page
         );
         assert_eq!(capture.tab(), Some(TAB_A));
@@ -812,7 +893,7 @@ mod tests {
         capture.release(LEFT, PointerTarget::Page);
         assert_eq!(capture.tab(), None);
 
-        capture.press(LEFT, PointerTarget::Egui, Some(TAB_A));
+        capture.press(LEFT, PointerTarget::Egui, Some(TAB_A), Instant::now());
         assert_eq!(capture.tab(), None);
     }
 
@@ -824,13 +905,13 @@ mod tests {
     fn releasing_one_button_does_not_end_a_capture_held_by_another() {
         let mut capture = PointerCapture::default();
         assert_eq!(
-            capture.press(LEFT, PointerTarget::Page, Some(TAB_A)),
+            capture.press(LEFT, PointerTarget::Page, Some(TAB_A), Instant::now()),
             PointerTarget::Page
         );
 
         // Right press and release while the pointer is still over the page.
         assert_eq!(
-            capture.press(RIGHT, PointerTarget::Page, Some(TAB_A)),
+            capture.press(RIGHT, PointerTarget::Page, Some(TAB_A), Instant::now()),
             PointerTarget::Page
         );
         assert_eq!(
@@ -863,11 +944,11 @@ mod tests {
     #[test]
     fn a_second_button_pressed_over_the_chrome_joins_the_page_capture() {
         let mut capture = PointerCapture::default();
-        capture.press(LEFT, PointerTarget::Page, Some(TAB_A));
+        capture.press(LEFT, PointerTarget::Page, Some(TAB_A), Instant::now());
         // A right press while the pointer is over the chrome still belongs
         // to the page capture held by the left button.
         assert_eq!(
-            capture.press(RIGHT, PointerTarget::Egui, Some(TAB_A)),
+            capture.press(RIGHT, PointerTarget::Egui, Some(TAB_A), Instant::now()),
             PointerTarget::Page
         );
         assert_eq!(
@@ -894,15 +975,120 @@ mod tests {
     #[test]
     fn clearing_forgets_every_button() {
         let mut capture = PointerCapture::default();
-        capture.press(LEFT, PointerTarget::Page, Some(TAB_A));
+        capture.press(LEFT, PointerTarget::Page, Some(TAB_A), Instant::now());
         capture.clear();
         assert_eq!(capture.captured(), None);
         assert_eq!(capture.tab(), None);
         // A later press starts a fresh capture on whichever side it lands.
         assert_eq!(
-            capture.press(RIGHT, PointerTarget::Egui, Some(TAB_A)),
+            capture.press(RIGHT, PointerTarget::Egui, Some(TAB_A), Instant::now()),
             PointerTarget::Egui
         );
+    }
+
+    /// A native menu took the right button's release: the capture still
+    /// holds it, the system says it is up. It is released on the side and
+    /// in the view that got its press, and the capture ends.
+    #[test]
+    fn a_button_the_system_reports_up_is_released_on_its_own_side() {
+        let mut capture = PointerCapture::default();
+        capture.press(RIGHT, PointerTarget::Page, Some(TAB_A), Instant::now());
+        assert_eq!(
+            capture.reconcile(&[]),
+            vec![Released {
+                button: RIGHT,
+                side: PointerTarget::Page,
+                view: Some(TAB_A),
+            }]
+        );
+        assert_eq!(capture.captured(), None);
+        assert_eq!(capture.view(), None);
+        assert!(capture.buttons().is_empty());
+        // A capture of the chrome's has no view.
+        capture.press(LEFT, PointerTarget::Egui, Some(TAB_A), Instant::now());
+        assert_eq!(
+            capture.reconcile(&[]),
+            vec![Released {
+                button: LEFT,
+                side: PointerTarget::Egui,
+                view: None,
+            }]
+        );
+    }
+
+    /// A drag in progress: the button is down for the system too, and
+    /// nothing is touched. Of two held buttons only the stale one goes,
+    /// and the capture lives on with the other.
+    #[test]
+    fn a_button_truly_down_is_left_alone() {
+        let mut capture = PointerCapture::default();
+        capture.press(LEFT, PointerTarget::Page, Some(TAB_A), Instant::now());
+        assert!(capture.reconcile(&[LEFT]).is_empty());
+        assert_eq!(capture.captured(), Some(PointerTarget::Page));
+        capture.press(RIGHT, PointerTarget::Egui, Some(TAB_B), Instant::now());
+        assert_eq!(
+            capture.reconcile(&[LEFT]),
+            vec![Released {
+                button: RIGHT,
+                side: PointerTarget::Page,
+                view: Some(TAB_A),
+            }]
+        );
+        assert_eq!(capture.captured(), Some(PointerTarget::Page));
+        assert_eq!(capture.buttons(), vec![LEFT]);
+    }
+
+    /// Where the system is not asked (every system but macOS), nothing
+    /// is reconciled.
+    #[test]
+    fn nothing_is_reconciled_without_the_systems_answer() {
+        let mut capture = PointerCapture::default();
+        capture.press(LEFT, PointerTarget::Page, Some(TAB_A), Instant::now());
+        assert!(reconcile_capture(&mut capture, None).is_empty());
+        assert_eq!(capture.captured(), Some(PointerTarget::Page));
+        assert_eq!(reconcile_capture(&mut capture, Some(&[])).len(), 1);
+    }
+
+    #[test]
+    fn a_capture_knows_how_long_it_has_stood() {
+        let mut capture = PointerCapture::default();
+        let base = Instant::now();
+        let later = base + Duration::from_secs(5);
+        assert_eq!(capture.held_for(later), None);
+        capture.press(LEFT, PointerTarget::Page, Some(TAB_A), base);
+        assert_eq!(capture.held_for(later), Some(Duration::from_secs(5)));
+        // A second button does not start the clock again.
+        capture.press(
+            RIGHT,
+            PointerTarget::Page,
+            Some(TAB_A),
+            base + Duration::from_secs(2),
+        );
+        assert_eq!(capture.held_for(later), Some(Duration::from_secs(5)));
+        capture.release(LEFT, PointerTarget::Page);
+        capture.release(RIGHT, PointerTarget::Page);
+        assert_eq!(capture.held_for(later), None);
+        // A new capture starts its own clock.
+        capture.press(
+            LEFT,
+            PointerTarget::Page,
+            Some(TAB_A),
+            base + Duration::from_secs(10),
+        );
+        assert_eq!(
+            capture.held_for(base + Duration::from_secs(12)),
+            Some(Duration::from_secs(2))
+        );
+    }
+
+    /// A capture ended by reconciling has no age left for the next one.
+    #[test]
+    fn a_capture_ended_by_reconciling_has_no_age_left() {
+        let mut capture = PointerCapture::default();
+        let base = Instant::now();
+        capture.press(LEFT, PointerTarget::Page, Some(TAB_A), base);
+        capture.reconcile(&[]);
+        assert_eq!(capture.held_for(base + Duration::from_secs(9)), None);
     }
 
     /// Focus lost with buttons down in the page: the window gets them
@@ -911,15 +1097,15 @@ mod tests {
     #[test]
     fn losing_focus_hands_back_the_buttons_the_page_holds() {
         let mut capture = PointerCapture::default();
-        capture.press(LEFT, PointerTarget::Page, Some(TAB_A));
-        capture.press(RIGHT, PointerTarget::Egui, Some(TAB_B));
+        capture.press(LEFT, PointerTarget::Page, Some(TAB_A), Instant::now());
+        capture.press(RIGHT, PointerTarget::Egui, Some(TAB_B), Instant::now());
         let (tab, mut buttons) = capture.release_all().expect("the page held two buttons");
         buttons.sort_by_key(|b| format!("{b:?}"));
         assert_eq!(tab, TAB_A);
         assert_eq!(buttons, [LEFT, RIGHT]);
         assert_eq!(capture.captured(), None);
 
-        capture.press(LEFT, PointerTarget::Egui, Some(TAB_A));
+        capture.press(LEFT, PointerTarget::Egui, Some(TAB_A), Instant::now());
         assert_eq!(capture.release_all(), None);
         assert_eq!(capture.captured(), None);
     }
@@ -975,7 +1161,7 @@ mod tests {
     fn a_press_in_the_page_dragged_over_the_panel_stays_with_the_page() {
         let mut capture = PointerCapture::default();
         assert_eq!(
-            capture.press(LEFT, PointerTarget::Page, Some(TAB_A)),
+            capture.press(LEFT, PointerTarget::Page, Some(TAB_A), Instant::now()),
             PointerTarget::Page
         );
         let over_panel = PointerContext {
@@ -1000,7 +1186,7 @@ mod tests {
     fn a_press_in_the_panel_dragged_over_the_page_stays_with_the_panel() {
         let mut capture = PointerCapture::default();
         assert_eq!(
-            capture.press(LEFT, PointerTarget::Panel, Some(PANEL)),
+            capture.press(LEFT, PointerTarget::Panel, Some(PANEL), Instant::now()),
             PointerTarget::Panel
         );
         assert_eq!(capture.tab(), Some(PANEL));
@@ -1018,7 +1204,7 @@ mod tests {
         );
         // A second button pressed over the page joins the panel's capture.
         assert_eq!(
-            capture.press(RIGHT, PointerTarget::Page, Some(TAB_A)),
+            capture.press(RIGHT, PointerTarget::Page, Some(TAB_A), Instant::now()),
             PointerTarget::Panel
         );
         assert_eq!(capture.tab(), Some(PANEL));
@@ -1037,7 +1223,7 @@ mod tests {
     #[test]
     fn losing_focus_hands_back_the_buttons_the_panel_holds() {
         let mut capture = PointerCapture::default();
-        capture.press(LEFT, PointerTarget::Panel, Some(PANEL));
+        capture.press(LEFT, PointerTarget::Panel, Some(PANEL), Instant::now());
         assert_eq!(capture.release_all(), Some((PANEL, vec![LEFT])));
         assert_eq!(capture.captured(), None);
     }

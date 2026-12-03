@@ -1264,7 +1264,7 @@ impl<E: Engine> BrowserWindow<E> {
                     ElementState::Released => self.capture_watch.released(&name),
                 }
                 let target = match state {
-                    ElementState::Pressed => self.capture.press(*button, current, view),
+                    ElementState::Pressed => self.capture.press(*button, current, view, now),
                     ElementState::Released => self.capture.release(*button, current),
                 };
                 diagnostics::journal(
