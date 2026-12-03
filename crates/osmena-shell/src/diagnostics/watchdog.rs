@@ -472,15 +472,54 @@ fn keep_if_complete(sample: &Sample, ended: Option<bool>, report: &Path) {
     }
 }
 
-fn hang(stall: Option<&Stall>) {
-    let now_in = super::phase();
+/// The detail and the first stacks of a hang report, both built from `ended`:
+/// the reading of the stall's sample that the caller took once. `samples`:
+/// this system can give the threads' stacks.
+fn hang_parts(
+    stall: Option<&Stall>,
+    now_in: &str,
+    ended: Option<bool>,
+    samples: bool,
+) -> (String, Vec<Stack>) {
     let began_in = stall.map_or(now_in, |stall| stall.phase);
     let sample = stall.and_then(|stall| stall.sample.as_ref());
-    // The sample's state as the report is written; what it quotes is the
-    // same state, or a stack added later by `settle_first_sample`.
-    let ended = ended_of(sample);
     let stacks = sample.map_or_else(Vec::new, |sample| first_stacks(ended, &sample.file));
     let first = sample.map(|sample| file_name(&sample.file));
+    let detail = hang_detail(began_in, now_in, first.as_deref(), ended, samples);
+    (detail, stacks)
+}
+
+/// What follows a hang report being written, if it was: the report is
+/// attached to the stall, the stall's first sample is settled against
+/// `ended`, the reading `hang_parts` was built from, and the second sample
+/// is started through `second` when this system takes one. With no report
+/// there is nothing to attach or settle, and no second sample is asked for.
+fn after_written(
+    stall: Option<&Stall>,
+    ended: Option<bool>,
+    report: Option<&Path>,
+    samples: bool,
+    second: impl FnOnce(&Path),
+) {
+    let Some(report) = report else { return };
+    if let Some(stall) = stall {
+        attach_report(stall.id, report);
+    }
+    if let Some(sample) = stall.and_then(|stall| stall.sample.as_ref()) {
+        settle_first_sample(sample, ended, report);
+    }
+    if samples {
+        second(report);
+    }
+}
+
+fn hang(stall: Option<&Stall>) {
+    let now_in = super::phase();
+    // The sample's state as the report is written: its parts and what is
+    // settled after the report both take this one reading.
+    let ended = ended_of(stall.and_then(|stall| stall.sample.as_ref()));
+    let samples = cfg!(target_os = "macos");
+    let (detail, stacks) = hang_parts(stall, now_in, ended, samples);
     let report = super::report(
         IncidentKind::Hang,
         &format!(
@@ -488,13 +527,7 @@ fn hang(stall: Option<&Stall>) {
             HANG.as_secs()
         ),
         ReportParts {
-            detail: hang_detail(
-                began_in,
-                now_in,
-                first.as_deref(),
-                ended,
-                cfg!(target_os = "macos"),
-            ),
+            detail,
             snapshot: super::last_snapshot(),
             pointer_test: None,
             stacks,
@@ -502,21 +535,15 @@ fn hang(stall: Option<&Stall>) {
             forced: false,
         },
     );
-    let Some(report) = report else { return };
-    if let Some(stall) = stall {
-        attach_report(stall.id, &report);
-    }
-    if let Some(sample) = sample {
-        settle_first_sample(sample, ended, &report);
-    }
-    if cfg!(target_os = "macos") {
-        let into = sample_beside(&report, 2);
+    after_written(stall, ended, report.as_deref(), samples, |report| {
+        let into = sample_beside(report, 2);
+        let report = report.to_path_buf();
         spawn_sample(into, move |_into, main| {
             if let Some(main) = main {
                 append_stack(&report, "The main thread at the hang (sample 2)", &main);
             }
         });
-    }
+    });
 }
 
 /// Records the hang report in the slot, when the stall is still the one
@@ -1248,6 +1275,92 @@ mod tests {
         assert_eq!(text.matches(FIRST_FAILED).count(), 1, "{text}");
         assert!(!sample_beside(&report, 1).exists());
         assert_eq!(lock_state(&sample.state).report, None);
+    }
+
+    #[test]
+    fn the_parts_of_a_hang_say_what_its_first_sample_stood_at_in_each_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("stall-20261202-153114-sample.txt");
+        // Each snapshot with the file it was read from: complete, failed
+        // (a file with no main thread in it), and still being taken.
+        let cases: [(Option<bool>, Option<&str>); 3] = [
+            (Some(true), Some(SAMPLE_FILE)),
+            (Some(false), Some("Call graph:\n")),
+            (None, None),
+        ];
+        for (ended, contents) in cases {
+            if let Some(contents) = contents {
+                std::fs::write(&file, contents).unwrap();
+            }
+            let stall = stall_with(Some(sample_at(&file, None)));
+            let (detail, stacks) = hang_parts(Some(&stall), "frame", ended, true);
+            match ended {
+                Some(true) => {
+                    assert_eq!(stacks.len(), 1, "{ended:?}");
+                    assert_eq!(stacks[0].title, FIRST_SAMPLE);
+                    assert!(stacks[0].text.contains("879 start"));
+                    assert!(detail.contains("under Stacks"), "{detail}");
+                    assert!(!detail.contains("gave no stack"));
+                }
+                Some(false) => {
+                    assert_eq!(stacks.len(), 1, "{ended:?}");
+                    assert_eq!(stacks[0].text, failed_text(&file));
+                    assert!(
+                        detail.contains("gave no stack of the main thread"),
+                        "{detail}"
+                    );
+                    assert!(!detail.contains("under Stacks"), "{detail}");
+                }
+                None => {
+                    assert!(stacks.is_empty(), "{stacks:?}");
+                    assert!(detail.contains("still being taken"), "{detail}");
+                    assert!(!detail.contains("under Stacks"), "{detail}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_hang_whose_first_sample_ends_after_its_report_is_written_adds_one_stack() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = dir.path().join("20261202-153127-hang.md");
+        std::fs::write(&report, "# Hang\n").unwrap();
+        let file = dir.path().join("stall-20261202-153114-sample.txt");
+        let stall = stall_with(Some(sample_at(&file, None)));
+        let (_detail, stacks) = hang_parts(Some(&stall), "frame", None, true);
+        assert!(stacks.is_empty());
+        let mut asked = false;
+        after_written(Some(&stall), None, Some(&report), true, |_| asked = true);
+        assert!(asked, "the second sample is asked for");
+        // The first sample ends after the report is written: its thread adds
+        // the one stack.
+        std::fs::write(&file, SAMPLE_FILE).unwrap();
+        let sample = stall.sample.as_ref().unwrap();
+        finish_sample(&sample.state, &file, main_of(&file));
+        let text = std::fs::read_to_string(&report).unwrap();
+        assert_eq!(text.matches(FIRST_SAMPLE).count(), 1, "{text}");
+        assert!(text.contains("879 start"));
+        assert!(sample_beside(&report, 1).exists());
+    }
+
+    #[test]
+    fn a_hang_without_a_report_attaches_nothing_and_asks_for_no_second_sample() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("stall-20261202-153114-sample.txt");
+        // Stall 9001 is in the slot, so an attach would show in the slot.
+        let stall = Stall {
+            id: 9001,
+            ..stall_with(Some(sample_at(&file, None)))
+        };
+        *stall_slot() = Some(stall.clone());
+        let mut asked = false;
+        after_written(Some(&stall), None, None, true, |_| asked = true);
+        assert!(!asked, "no second sample without a report");
+        let kept = stall_slot().take().expect("stall 9001 is still there");
+        assert_eq!(kept.report, None, "nothing attached");
+        let sample = stall.sample.as_ref().unwrap();
+        assert_eq!(lock_state(&sample.state).ended, None);
+        assert_eq!(lock_state(&sample.state).report, None, "nothing settled");
     }
 
     #[test]
