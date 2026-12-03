@@ -34,13 +34,13 @@ All notable changes to the osmena crates. The crates version together.
 
 - A button's release that a native menu or a dialog the window is told
   of took (its own menus, the page's menu, the shell's file, folder and
-  device dialogs), and that the window then makes itself, is a line of the run log (`release <button>
-  for the <side> was taken by a menu or a dialog (<what>): <done>`) and
-  no longer an `input-wedge` incident with a report. A page's context
-  menu that opens on the press takes the release every time, so each
-  right-click was an incident, and the fifty reports kept could fill with
-  them. A capture released with no such menu or dialog during its hold
-  is an incident as before.
+  device dialogs), and that the window then makes itself, is a line of
+  the run log (`release <button> for the <side> was taken by a menu or a
+  dialog (<what>): <done>`) and no longer an `input-wedge` incident with
+  a report. A page's context menu that opens on the press takes the
+  release every time, so each right-click was an incident, and the fifty
+  reports kept could fill with them. A capture released with no such
+  menu or dialog during its hold is an incident as before.
 - No title text is recorded. `TabFacts` carries a tab's title's length
   in characters (`title_length`), not its text: a dependent that builds
   a `TabFacts` sets the length. The snapshot and the Diagnostics panel
