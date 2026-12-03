@@ -116,8 +116,11 @@ pub(crate) struct Recorder {
     inner: Mutex<Inner>,
     /// A second handle on the part of the run log being written, for the
     /// panic hook without the lock. The run log replaces its contents when
-    /// it rolls over to a second part.
-    spare: Option<Arc<Mutex<File>>>,
+    /// it rolls over to a second part, and empties them when it cannot
+    /// write through one: the slot is then `None`, and a bare report writes
+    /// its file without the run log's line. `None` here means there is no
+    /// run log at all.
+    spare: Option<Arc<Mutex<Option<File>>>>,
     ended: AtomicBool,
 }
 
@@ -247,12 +250,13 @@ impl Recorder {
             panic.place
         );
         if let Some(spare) = &self.spare {
-            let taken = match spare.try_lock() {
-                Ok(file) => Some(file),
+            let mut taken = match spare.try_lock() {
+                Ok(slot) => Some(slot),
                 Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
                 Err(TryLockError::WouldBlock) => None,
             };
-            if let Some(mut file) = taken {
+            // An empty slot (no copy of the part could be taken) skips the line.
+            if let Some(file) = taken.as_mut().and_then(|slot| slot.as_mut()) {
                 let _ = file.write_all(line.as_bytes());
             }
         }
@@ -1510,5 +1514,19 @@ mod tests {
         assert!(second_text.contains("bare after the roll over"));
         let first_text = std::fs::read_to_string(&first).unwrap();
         assert!(!first_text.contains("bare after the roll over"));
+    }
+
+    #[test]
+    fn a_bare_report_with_an_empty_spare_writes_its_file_and_no_run_log_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = recorder(dir.path());
+        *r.spare.as_ref().unwrap().lock().unwrap() = None;
+        let guard = r.inner.lock().unwrap();
+        let path = r.panicked(&panic_of("no spare", "src/g.rs:7:7")).unwrap();
+        drop(guard);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("no spare"));
+        assert!(text.contains("The recorder was busy"));
+        assert!(!run_log_text(&r).contains("no spare"));
     }
 }

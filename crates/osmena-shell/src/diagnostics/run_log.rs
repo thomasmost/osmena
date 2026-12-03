@@ -57,8 +57,9 @@ pub(crate) struct RunLog {
     /// The part being written.
     file: File,
     /// A handle on the same part, shared with the recorder for the panic
-    /// hook. Swapped to the new part on rollover.
-    spare: Arc<Mutex<File>>,
+    /// hook. Its slot is empty when no copy could be taken, and it is
+    /// emptied, not left pointing at a part, when the log stops writing.
+    spare: Arc<Mutex<Option<File>>>,
     written: u64,
     part: u8,
     cap: u64,
@@ -72,14 +73,16 @@ fn open_new(path: &Path) -> std::io::Result<File> {
 }
 
 impl RunLog {
-    /// Make the run's file in `dir` and write its header. Fails when the
-    /// file cannot be made or written, or its second handle cannot be taken.
+    /// Make the run's file in `dir` and write its header. Fails only when
+    /// the file cannot be made or written. A spare handle that cannot be
+    /// taken leaves the spare empty: the log itself is unaffected, and
+    /// the bare reports lose only their line in the run log.
     pub(crate) fn create(dir: &Path, header: &RunHeader, cap: u64) -> std::io::Result<RunLog> {
         let path = dir.join(run_log_name(header.start_unix, header.pid));
         let mut file = open_new(&path)?;
         let head = header.lines();
         file.write_all(head.as_bytes())?;
-        let spare = Arc::new(Mutex::new(file.try_clone()?));
+        let spare = Arc::new(Mutex::new(file.try_clone().ok()));
         Ok(RunLog {
             dir: dir.to_path_buf(),
             header: header.clone(),
@@ -105,17 +108,27 @@ impl RunLog {
 
     /// The shared handle on the part being written, for the one writer that
     /// cannot wait for the recorder's lock (the panic hook). It follows the
-    /// log to its second part.
-    pub(crate) fn spare(&self) -> Arc<Mutex<File>> {
+    /// log to its second part. Its slot is `None` when there is no handle to
+    /// write through: the hook then writes its report and skips the run log's
+    /// line, rather than write past a part's cap.
+    pub(crate) fn spare(&self) -> Arc<Mutex<Option<File>>> {
         self.spare.clone()
     }
 
-    /// Point the spare at `file`, the part now being written. The spare's
-    /// lock is held for the swap alone; the hook only ever `try_lock`s it.
+    /// Point the spare at `file`, the part now being written. When no copy
+    /// can be taken the slot is emptied rather than left on the old part,
+    /// because a line written through the old part would land past its cap.
+    /// The spare's lock is held for the swap alone; the hook only ever
+    /// `try_lock`s it.
     fn replace_spare(&self, file: &File) {
-        if let Ok(copy) = file.try_clone() {
-            *self.spare.lock().unwrap_or_else(PoisonError::into_inner) = copy;
-        }
+        let copy = file.try_clone().ok();
+        *self.spare.lock().unwrap_or_else(PoisonError::into_inner) = copy;
+    }
+
+    /// Empty the spare: the log writes nothing more, so nothing may write
+    /// through the spare either.
+    fn empty_spare(&self) {
+        *self.spare.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// Write `text` as one line, in one `write`. A line break inside it
@@ -144,12 +157,14 @@ impl RunLog {
                     }
                     Err(_) => {
                         self.full = true;
+                        self.empty_spare();
                         return;
                     }
                 }
             } else {
                 let _ = self.file.write_all(format!("{FULL_MARK}\n").as_bytes());
                 self.full = true;
+                self.empty_spare();
                 return;
             }
         }
@@ -274,11 +289,25 @@ mod tests {
         log.line("one");
         let spare = log.spare();
         let mut other = spare.lock().unwrap();
-        other.write_all(b"two\n").unwrap();
+        other.as_mut().unwrap().write_all(b"two\n").unwrap();
         drop(other);
         log.line("three");
         let text = read(&log.path());
         let body: Vec<&str> = text.lines().skip(2).collect();
         assert_eq!(body, vec!["one", "two", "three"]);
+    }
+
+    #[test]
+    fn the_spare_is_empty_once_the_log_stops_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = RunLog::create(dir.path(), &header(), 200).unwrap();
+        for n in 0..100 {
+            log.line(&format!("{n:0>39}x"));
+        }
+        let spare = log.spare();
+        assert!(
+            spare.lock().unwrap().is_none(),
+            "a full log must not leave a handle that writes past its cap"
+        );
     }
 }
