@@ -708,10 +708,10 @@ mod tests {
 
     #[test]
     fn a_data_address_with_spaces_quotes_brackets_and_commas_leaves_nothing_of_itself() {
-        let line = "snapshot tab 2 \"data:text/html,<p>nautilus-data-marker-7c2d</p> a b, c\" at data:text/html,<p>x y</p>";
+        let line = "snapshot tab 2 \"data:text/html,<p>page-data-marker-7c2d</p> a b, c\" at data:text/html,<p>x y</p>";
         let out = scrub(line);
         assert_eq!(out, "snapshot tab 2 \"data:…");
-        for word in ["nautilus", "marker", "<p>", "a b", "c\"", "x y"] {
+        for word in ["page-data", "marker", "<p>", "a b", "c\"", "x y"] {
             assert!(!out.contains(word), "{out}");
         }
     }
