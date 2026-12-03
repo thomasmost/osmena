@@ -1102,8 +1102,12 @@ run ran whole: five launches, exit 0, 91 checks; the snapshot's tab lines read
 `tab 1 file:///… (title: 19 characters)` and `tab 2 data: (title: 47
 characters)`; the titles went to stderr only, and no file in any launch's
 diagnostics folder holds title text. Its edit-keys, pump, side-panel and tabs
-runs each exited 0. Those runs predate the two code commits after `bfcf26e`,
-which unit tests alone hold.
+runs each exited 0. After the two code commits that followed `bfcf26e` (the
+quit lines as one function; the recorder's refusal of the page-text target),
+the diagnostics run was made once more, on a bundle built against `8294c24`:
+exit 0, 91 checks, both quit lines on stderr in their forms, none of its four
+markers in any file of any launch's diagnostics folder, and no `web_page_text`
+line in any run log.
 
 **Not run**: anything by hand; the Diagnostics panel's tab row by eye (no
 sheet shows the Tabs section); the other browser; Windows, which is checked by
