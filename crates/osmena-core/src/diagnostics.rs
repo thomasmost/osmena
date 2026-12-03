@@ -1042,6 +1042,504 @@ fn fact_concerns(facts: &[Fact], place: &str, owner: &'static str, out: &mut Vec
     }
 }
 
+impl IncidentKind {
+    /// The kind as a report's title says it.
+    fn title(self) -> &'static str {
+        match self {
+            IncidentKind::Panic => "Panic",
+            IncidentKind::Hang => "Hang",
+            IncidentKind::Stall => "Stall",
+            IncidentKind::PostMortem => "Post-mortem",
+            IncidentKind::TabCrashed => "Tab crashed",
+            IncidentKind::TabUnresponsive => "Tab not responding",
+            IncidentKind::EngineError => "Engine error",
+            IncidentKind::PointerStarved => "Pointer starved",
+            IncidentKind::InputWedge => "Input wedge",
+            IncidentKind::Requested => "Requested report",
+        }
+    }
+}
+
+/// Writes one line of a snapshot's text, indented two spaces a level.
+fn line(out: &mut String, depth: usize, text: &str) {
+    let _ = writeln!(out, "{}{text}", "  ".repeat(depth));
+}
+
+/// A fact as its line: `label: value`, with `  (!) concern` when it looks wrong.
+fn fact_line(fact: &Fact) -> String {
+    match &fact.concern {
+        Some(why) => format!("{}: {}  (!) {why}", fact.label, fact.value),
+        None => format!("{}: {}", fact.label, fact.value),
+    }
+}
+
+fn facts_at(out: &mut String, depth: usize, facts: &[Fact]) {
+    for fact in facts {
+        line(out, depth, &fact_line(fact));
+    }
+}
+
+/// Writes facts one level under a heading. The heading is written only
+/// when there are facts under it.
+fn facts_under(out: &mut String, depth: usize, heading: &str, facts: &[Fact]) {
+    if !facts.is_empty() {
+        line(out, depth, heading);
+        facts_at(out, depth + 1, facts);
+    }
+}
+
+/// A count and how long ago its last event came: `40, the last 200 ms
+/// ago`, or `0, never`.
+fn count_text(count: &EventCount) -> String {
+    match count.since_last {
+        Some(since) => format!("{}, the last {} ago", count.count, span(since)),
+        None => format!("{}, never", count.count),
+    }
+}
+
+fn yes_no(flag: bool) -> &'static str {
+    if flag { "yes" } else { "no" }
+}
+
+/// A system window's line: its class, title, frame, opacity and level,
+/// then the flags that are true of it.
+fn system_window_line(window: &SystemWindow) -> String {
+    let mut text = format!(
+        "{} {:?} {} alpha {:.2} level {}",
+        window.class,
+        window.title,
+        frame_text(window.frame),
+        window.alpha,
+        window.level
+    );
+    let mut flags: Vec<String> = Vec::new();
+    if !window.visible {
+        flags.push("hidden".into());
+    }
+    if window.ignores_pointer {
+        flags.push("ignores the pointer".into());
+    }
+    if window.key {
+        flags.push("key".into());
+    }
+    if window.has_sheet {
+        flags.push("has a sheet".into());
+    }
+    if window.modal {
+        flags.push("modal".into());
+    }
+    if let Some(id) = window.browser_window {
+        flags.push(format!("browser window {}", id.0));
+    }
+    if window.under_pointer {
+        flags.push("under the pointer".into());
+    }
+    for flag in flags {
+        text.push_str(", ");
+        text.push_str(&flag);
+    }
+    text
+}
+
+/// The capture's line: its side, its view, its buttons, how long it held.
+fn capture_text(capture: Option<&CaptureFacts>) -> String {
+    let Some(capture) = capture else {
+        return "none".to_string();
+    };
+    let side = match capture.side {
+        PointerSide::Panel => side_name(capture.side).to_string(),
+        _ => format!("{} side", side_name(capture.side)),
+    };
+    let mut parts = vec![side];
+    if let Some(view) = capture.view {
+        parts.push(format!("tab {}", view.0));
+    }
+    parts.extend(capture.buttons.iter().cloned());
+    parts.push(format!("held {}", span(capture.held_for)));
+    parts.join(", ")
+}
+
+fn holds_text(holds: &[PointerHold]) -> String {
+    if holds.is_empty() {
+        "none".to_string()
+    } else {
+        holds.iter().map(hold_name).collect::<Vec<_>>().join(", ")
+    }
+}
+
+fn buttons_text(buttons: Option<&[String]>) -> String {
+    match buttons {
+        None => "not asked".to_string(),
+        Some([]) => "none down".to_string(),
+        Some(names) => names.join(", "),
+    }
+}
+
+fn keyboard_text(view: Option<TabId>) -> String {
+    match view {
+        Some(view) => format!("tab {}", view.0),
+        None => "the chrome".to_string(),
+    }
+}
+
+fn cursor_text(cursor: Option<(f32, f32)>) -> String {
+    match cursor {
+        Some((x, y)) => format!("({x:.1}, {y:.1})"),
+        None => "outside".to_string(),
+    }
+}
+
+/// One window: what a press would do and why, the counts, the chrome,
+/// then every tab and every view.
+fn window_section(out: &mut String, window: &WindowFacts) {
+    let focus = if window.focused {
+        "focused"
+    } else {
+        "not focused"
+    };
+    let full = if window.fullscreen {
+        ", full screen"
+    } else {
+        ""
+    };
+    line(
+        out,
+        1,
+        &format!(
+            "window {} ({focus}{full}), active tab {}",
+            window.id.0, window.active.0
+        ),
+    );
+    let input = &window.input;
+    line(
+        out,
+        2,
+        &format!("a press would go to: {}", side_name(input.side)),
+    );
+    line(
+        out,
+        2,
+        &format!("capture: {}", capture_text(input.capture.as_ref())),
+    );
+    line(out, 2, &format!("holds: {}", holds_text(&input.holds)));
+    line(
+        out,
+        2,
+        &format!(
+            "system buttons: {}",
+            buttons_text(input.system_buttons.as_deref())
+        ),
+    );
+    line(
+        out,
+        2,
+        &format!("pointer events: {}", count_text(&input.pointer_events)),
+    );
+    line(
+        out,
+        2,
+        &format!("key events: {}", count_text(&input.key_events)),
+    );
+    line(
+        out,
+        2,
+        &format!(
+            "chrome draws the page area: {}",
+            yes_no(input.chrome_draws_page)
+        ),
+    );
+    line(
+        out,
+        2,
+        &format!("keyboard: {}", keyboard_text(input.keyboard_view)),
+    );
+    line(out, 2, &format!("cursor: {}", cursor_text(input.cursor)));
+    facts_under(out, 2, "chrome", &input.chrome);
+    for tab in &window.tabs {
+        line(
+            out,
+            2,
+            &format!("tab {} {:?} {}", tab.id.0, tab.title, tab.address),
+        );
+        facts_at(out, 3, &tab.state);
+    }
+    for (view, facts) in &window.views {
+        line(out, 2, &format!("view {}", view.0));
+        facts_at(out, 3, facts);
+    }
+}
+
+/// One open profile: its name, its engine's facts, its windows.
+fn profile_section(out: &mut String, profile: &ProfileFacts) {
+    line(out, 0, &format!("profile {:?}", profile.name));
+    facts_under(out, 1, "engine", &profile.engine);
+    for window in &profile.windows {
+        window_section(out, window);
+    }
+}
+
+fn system_windows_section(out: &mut String, windows: &[SystemWindow]) {
+    if !windows.is_empty() {
+        line(out, 0, "system windows");
+        for window in windows {
+            line(out, 1, &system_window_line(window));
+        }
+    }
+}
+
+/// The snapshot as plain text, two spaces to a level. A heading is written
+/// only where something is under it, so an empty snapshot is its uptime.
+pub fn render_snapshot(snapshot: &Snapshot) -> String {
+    let mut out = String::new();
+    line(&mut out, 0, &format!("uptime {}", span(snapshot.uptime)));
+    facts_under(&mut out, 0, "process", &snapshot.process);
+    facts_under(&mut out, 0, "system", &snapshot.system);
+    system_windows_section(&mut out, &snapshot.system_windows);
+    for profile in &snapshot.profiles {
+        profile_section(&mut out, profile);
+    }
+    out
+}
+
+/// A text in a block of four-backtick fences, so a line of three
+/// backticks inside it stays text.
+fn fenced(text: &str) -> String {
+    let mut out = String::from("````text\n");
+    out.push_str(text);
+    if !text.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str("````\n");
+    out
+}
+
+/// A section: its `## ` heading, a blank line, the body, and a blank line
+/// before the next section.
+fn section(out: &mut String, heading: &str, body: &str) {
+    let _ = write!(out, "\n## {heading}\n\n{}\n", body.trim_end());
+}
+
+fn render_header(out: &mut String, report: &Report<'_>) {
+    let incident = report.incident;
+    let _ = write!(out, "# {}: {}\n\n", incident.kind.title(), incident.summary);
+    let _ = write!(
+        out,
+        "- Kind: `{}`\n- When: {} UTC, {} after the browser started\n- Healed by the browser: {}\n",
+        incident.kind.slug(),
+        stamp(incident.at_unix),
+        span(incident.uptime),
+        yes_no(incident.healed)
+    );
+}
+
+fn severity_name(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Error => "Error",
+        Severity::Warning => "Warning",
+        Severity::Note => "Note",
+    }
+}
+
+fn finding_text(number: usize, finding: &Finding) -> String {
+    format!(
+        "{number}. **{}.** {}\n   {}\n   Owner: `{}`",
+        severity_name(finding.severity),
+        finding.title,
+        finding.detail,
+        finding.owner
+    )
+}
+
+fn findings_body(snapshot: Option<&Snapshot>) -> String {
+    let Some(snapshot) = snapshot else {
+        return "No snapshot was taken, so there is nothing to read findings from.".to_string();
+    };
+    let found = findings(snapshot);
+    if found.is_empty() {
+        return "None: nothing in the snapshot looks wrong.".to_string();
+    }
+    found
+        .iter()
+        .enumerate()
+        .map(|(index, finding)| finding_text(index + 1, finding))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn earlier_line(incident: &Incident) -> String {
+    let healed = if incident.healed { " (healed)" } else { "" };
+    let report = match incident
+        .report
+        .as_ref()
+        .and_then(|path| path.file_name())
+        .and_then(|name| name.to_str())
+    {
+        Some(name) => format!(", report `{name}`"),
+        None => String::new(),
+    };
+    format!(
+        "- {}: `{}` {}{healed}{report}",
+        span(incident.uptime),
+        incident.kind.slug(),
+        incident.summary
+    )
+}
+
+fn earlier_body(earlier: &[Incident]) -> String {
+    if earlier.is_empty() {
+        return "Nothing before this.".to_string();
+    }
+    earlier
+        .iter()
+        .map(earlier_line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn pointer_test_text(pointer: &PointerTest) -> String {
+    let mut text = format!(
+        "### Pointer test\n\n- Moves: {}, presses: {}, wheel steps: {}\n",
+        pointer.moves, pointer.presses, pointer.wheel
+    );
+    for fact in &pointer.system {
+        let _ = writeln!(text, "- {}", fact_line(fact));
+    }
+    text
+}
+
+fn snapshot_body(report: &Report<'_>) -> String {
+    let mut body = String::new();
+    if let Some(pointer) = report.pointer_test {
+        body.push_str(&pointer_test_text(pointer));
+        body.push('\n');
+    }
+    match report.snapshot {
+        Some(snapshot) => body.push_str(&fenced(&render_snapshot(snapshot))),
+        None => body.push_str(
+            "No snapshot had been taken when this was written. The journal and the log below are what there is.",
+        ),
+    }
+    body
+}
+
+fn lines_body(lines: &[JournalLine]) -> String {
+    if lines.is_empty() {
+        return "Nothing recorded.".to_string();
+    }
+    let text: String = lines
+        .iter()
+        .map(|entry| format!("{}\n", entry.to_log_line()))
+        .collect();
+    fenced(&text)
+}
+
+fn stacks_body(stacks: &[Stack]) -> String {
+    let mut body = String::new();
+    for stack in stacks {
+        let _ = write!(body, "### {}\n\n{}\n", stack.title, fenced(&stack.text));
+    }
+    body
+}
+
+fn paths_body(paths: &[PathBuf]) -> String {
+    if paths.is_empty() {
+        return "None written during this run.".to_string();
+    }
+    paths
+        .iter()
+        .map(|path| format!("- `{}`", path.display()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// One incident's report as one Markdown text: the header, then the
+/// sections in the order AC2.1 gives, then exactly one final newline.
+pub fn render(report: &Report<'_>) -> String {
+    let mut out = String::new();
+    render_header(&mut out, report);
+    let what = if report.detail.is_empty() {
+        report.incident.summary.as_str()
+    } else {
+        report.detail
+    };
+    section(&mut out, "What happened", what);
+    section(&mut out, "Findings", &findings_body(report.snapshot));
+    section(
+        &mut out,
+        "Earlier in this run",
+        &earlier_body(report.earlier),
+    );
+    section(&mut out, "Snapshot", &snapshot_body(report));
+    section(&mut out, "Journal", &lines_body(report.journal));
+    section(&mut out, "Log", &lines_body(report.log));
+    if !report.stacks.is_empty() {
+        section(&mut out, "Stacks", &stacks_body(report.stacks));
+    }
+    section(
+        &mut out,
+        "The system's reports",
+        &paths_body(report.system_reports),
+    );
+    format!("{}\n", out.trim_end())
+}
+
+/// The README written into the diagnostics directory: what each file is
+/// and where a reader starts.
+pub const README_TEXT: &str = r#"# Diagnostics
+
+These files are written by the browser about itself. Nothing here is sent anywhere. Page addresses are recorded without their query and fragment, and typed text is never recorded.
+
+## Where to start
+
+Read the newest `*.md` file: names sort by time, in UTC. Its **Findings** section names the state that looks wrong and the source file that owns it, and **What happened** says why the report was written. If the browser died and there is no report, look for `run-*-post-mortem.md`. If there is no report at all, read the tail of the newest `run-*.log`.
+
+## The files
+
+| File | What it is |
+| --- | --- |
+| `README.md` | This file. |
+| `run-<YYYYMMDD-HHMMSS>-<pid>.log` | The run log: every line the run recorded, in order. A second part, `...-2.log`, starts after 16 MB. Five runs are kept. |
+| `<YYYYMMDD-HHMMSS>-<kind>.md` | A report, one per incident that has one. Fifty are kept. The kinds are listed below. |
+| `<report name>-sample-<n>.txt`, `stall-<time>-sample.txt` | Every thread's stack, sampled while the main thread was stuck (macOS). |
+| `run-<...>-post-mortem.md` | Written at the start of a run for an earlier run that died without a report. |
+
+The report kinds, one line each:
+
+- `panic`: a panic in the browser's own code.
+- `hang`: the main thread stopped answering.
+- `tab-crashed`: a tab's page crashed.
+- `tab-unresponsive`: a tab's page stopped answering.
+- `engine-error`: the engine reported an error.
+- `pointer-starved`: the pointer was held back from the page for too long.
+- `input-wedge`: input was held by the chrome and nothing released it.
+- `requested`: the user asked for a report.
+
+A stall writes no report: it is a line in the run log and a sample.
+
+## Reading a run log
+
+Each line is `<milliseconds since start> <source> <text>`. The sources are `shell`, `profile:<name>`, `window:<id>`, `engine`, `log` and `incident`. Lines beginning with `#` are not events: the header, copies of the snapshot, and `# clean exit` as the last line of a run that ended on purpose. A run log without `# clean exit` belongs to a run that died, or to the run still going. Pointer moves and plain keys appear only as counts, such as `moves x37`.
+
+## Reading a report
+
+The sections come in this order, one line each:
+
+- **What happened**: why the report was written.
+- **Findings**: what looks wrong in the snapshot, worst first, each with the file that owns it.
+- **Earlier in this run**: the incidents before this one.
+- **Snapshot**: the pointer test, when one ran, then the browser's state at the moment.
+- **Journal**: the newest recorded lines.
+- **Log**: the newest log lines.
+- **Stacks**: the stacks taken for the incident, when there are any.
+- **The system's reports**: the system's own crash reports written during the run.
+
+## When the pointer is dead
+
+- The events did not arrive: `pointer-starved`. Read the system's windows in the snapshot.
+- They arrived and went to the wrong place: `input-wedge`, or a finding about the pointer capture or a hold.
+- They reached the view and the page ignored them: read the view's facts in the snapshot.
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1810,6 +2308,432 @@ mod tests {
                 finding.owner
             );
             assert!(finding.owner.contains(".rs"), "{}", finding.owner);
+        }
+    }
+
+    fn incident(kind: IncidentKind) -> Incident {
+        Incident {
+            kind,
+            at_unix: 1_796_225_487,
+            uptime: Duration::from_secs(724),
+            summary: "the summary".into(),
+            healed: false,
+            report: None,
+        }
+    }
+
+    fn report<'a>(incident: &'a Incident, snapshot: Option<&'a Snapshot>) -> Report<'a> {
+        Report {
+            incident,
+            detail: "",
+            earlier: &[],
+            snapshot,
+            pointer_test: None,
+            journal: &[],
+            log: &[],
+            stacks: &[],
+            system_reports: &[],
+        }
+    }
+
+    fn headings(text: &str) -> Vec<&str> {
+        text.lines().filter(|l| l.starts_with("## ")).collect()
+    }
+
+    fn has_line(text: &str, line: &str) -> bool {
+        text.lines().any(|l| l.trim() == line)
+    }
+
+    #[test]
+    fn a_report_has_its_sections_in_order() {
+        let wedge = incident(IncidentKind::InputWedge);
+        let snap = snapshot(window());
+        let journal = [JournalLine {
+            at: ms(4567),
+            source: "window:1".into(),
+            text: "press Left".into(),
+        }];
+        let log = [JournalLine {
+            at: ms(4570),
+            source: "log".into(),
+            text: "DEBUG tab 7: focus = true".into(),
+        }];
+        let stacks = [Stack {
+            title: "Main thread".into(),
+            text: "frame one\nframe two\n".into(),
+        }];
+        let system = [PathBuf::from("/d/x.ips")];
+        let mut r = report(&wedge, Some(&snap));
+        r.journal = &journal[..];
+        r.log = &log[..];
+        r.stacks = &stacks[..];
+        r.system_reports = &system[..];
+        let text = render(&r);
+        assert_eq!(
+            headings(&text),
+            [
+                "## What happened",
+                "## Findings",
+                "## Earlier in this run",
+                "## Snapshot",
+                "## Journal",
+                "## Log",
+                "## Stacks",
+                "## The system's reports",
+            ]
+        );
+        assert_eq!(text.lines().next(), Some("# Input wedge: the summary"));
+        assert!(text.ends_with('\n'));
+        assert!(!text.ends_with("\n\n"));
+    }
+
+    #[test]
+    fn a_report_without_stacks_has_no_stacks_section() {
+        let wedge = incident(IncidentKind::InputWedge);
+        let snap = snapshot(window());
+        let text = render(&report(&wedge, Some(&snap)));
+        assert_eq!(
+            headings(&text),
+            [
+                "## What happened",
+                "## Findings",
+                "## Earlier in this run",
+                "## Snapshot",
+                "## Journal",
+                "## Log",
+                "## The system's reports",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_report_written_before_any_snapshot_says_so_and_keeps_the_journal_and_the_log() {
+        let wedge = incident(IncidentKind::InputWedge);
+        let journal = [JournalLine {
+            at: ms(1),
+            source: "window:1".into(),
+            text: "press Left".into(),
+        }];
+        let log = [JournalLine {
+            at: ms(2),
+            source: "log".into(),
+            text: "DEBUG x".into(),
+        }];
+        let mut r = report(&wedge, None);
+        r.journal = &journal[..];
+        r.log = &log[..];
+        let text = render(&r);
+        assert!(text.contains("No snapshot had been taken"), "{text}");
+        assert!(
+            text.contains("No snapshot was taken, so there is nothing to read findings from."),
+            "{text}"
+        );
+        assert!(text.contains(&journal[0].to_log_line()), "{text}");
+        assert!(text.contains(&log[0].to_log_line()), "{text}");
+    }
+
+    #[test]
+    fn the_header_says_the_kind_the_time_and_whether_it_was_healed() {
+        let wedge = incident(IncidentKind::InputWedge);
+        let text = render(&report(&wedge, None));
+        assert!(text.contains("- Kind: `input-wedge`"), "{text}");
+        assert!(text.contains("20261202-153127 UTC"), "{text}");
+        assert!(
+            text.contains("12 min 4 s after the browser started"),
+            "{text}"
+        );
+        assert!(text.contains("Healed by the browser: no"), "{text}");
+        let mut healed = wedge.clone();
+        healed.healed = true;
+        assert!(
+            render(&report(&healed, None)).contains("Healed by the browser: yes"),
+            "healed"
+        );
+    }
+
+    #[test]
+    fn what_happened_is_the_detail_or_else_the_summary() {
+        let wedge = incident(IncidentKind::InputWedge);
+        let mut r = report(&wedge, None);
+        r.detail = "panicked at src/x.rs:3";
+        assert!(
+            render(&r).contains("## What happened\n\npanicked at src/x.rs:3\n"),
+            "detail"
+        );
+        assert!(
+            render(&report(&wedge, None)).contains("## What happened\n\nthe summary\n"),
+            "summary"
+        );
+    }
+
+    #[test]
+    fn findings_are_numbered_worst_first_with_their_owners() {
+        let wedge = incident(IncidentKind::InputWedge);
+        let snap = mixed_snapshot();
+        let text = render(&report(&wedge, Some(&snap)));
+        let error = text.find("1. **Error.**").expect("the error comes first");
+        let warning = text.find("**Warning.**").expect("a warning follows");
+        let note = text.find("**Note.**").expect("a note comes last");
+        assert!(error < warning && warning < note, "{text}");
+        assert!(
+            text.contains("Owner: `crates/osmena-chrome/src/routing.rs`"),
+            "{text}"
+        );
+        let healthy = snapshot(window());
+        assert!(
+            render(&report(&wedge, Some(&healthy)))
+                .contains("None: nothing in the snapshot looks wrong."),
+            "healthy"
+        );
+    }
+
+    #[test]
+    fn earlier_incidents_are_listed_with_their_reports() {
+        let wedge = incident(IncidentKind::InputWedge);
+        let earlier = [
+            Incident {
+                kind: IncidentKind::Stall,
+                at_unix: 1_796_225_400,
+                uptime: Duration::from_secs(31),
+                summary: "stall 2.4 s in pump/engine.spin".into(),
+                healed: false,
+                report: None,
+            },
+            Incident {
+                kind: IncidentKind::InputWedge,
+                at_unix: 1_796_225_000,
+                uptime: Duration::from_secs(542),
+                summary: "capture held Right for 3.1 s".into(),
+                healed: true,
+                report: Some(PathBuf::from("/d/20261202-152825-input-wedge.md")),
+            },
+        ];
+        let mut r = report(&wedge, None);
+        r.earlier = &earlier[..];
+        let text = render(&r);
+        assert!(
+            text.contains("- 31.0 s: `stall` stall 2.4 s in pump/engine.spin"),
+            "{text}"
+        );
+        assert!(
+            text.contains("(healed), report `20261202-152825-input-wedge.md`"),
+            "{text}"
+        );
+        assert!(!text.contains("/d/"), "{text}");
+        assert!(
+            render(&report(&wedge, None))
+                .contains("## Earlier in this run\n\nNothing before this.\n")
+        );
+    }
+
+    #[test]
+    fn the_pointer_test_stands_at_the_head_of_the_snapshot() {
+        let wedge = incident(IncidentKind::InputWedge);
+        let pointer = PointerTest {
+            moves: 12,
+            presses: 2,
+            wheel: 0,
+            system: vec![Fact::new("pointer", "(455, 402)")],
+        };
+        let snap = snapshot(window());
+        let mut r = report(&wedge, Some(&snap));
+        r.pointer_test = Some(&pointer);
+        let text = render(&r);
+        assert!(text.contains("### Pointer test"), "{text}");
+        assert!(
+            text.contains("Moves: 12, presses: 2, wheel steps: 0"),
+            "{text}"
+        );
+        assert!(text.contains("- pointer: (455, 402)"), "{text}");
+        let at = |heading: &str| text.find(heading).expect(heading);
+        assert!(at("## Snapshot") < at("### Pointer test"));
+        assert!(at("### Pointer test") < at("## Journal"));
+        let mut without = report(&wedge, None);
+        without.pointer_test = Some(&pointer);
+        assert!(render(&without).contains("### Pointer test"));
+    }
+
+    #[test]
+    fn stacks_are_printed_whole_under_their_titles() {
+        let wedge = incident(IncidentKind::InputWedge);
+        let stacks = [Stack {
+            title: "Main thread, sample at 2 s".into(),
+            text: "one\n```\ntwo\n".into(),
+        }];
+        let mut r = report(&wedge, None);
+        r.stacks = &stacks[..];
+        let text = render(&r);
+        assert!(text.contains("### Main thread, sample at 2 s"), "{text}");
+        let stack_text = "one\n```\ntwo\n";
+        let end = text.find(stack_text).expect("the stack is printed whole") + stack_text.len();
+        let heading = text
+            .find("## The system's reports")
+            .expect("the heading follows");
+        assert!(heading > end, "{text}");
+    }
+
+    #[test]
+    fn empty_tails_and_no_system_reports_say_so() {
+        let wedge = incident(IncidentKind::InputWedge);
+        let text = render(&report(&wedge, None));
+        assert_eq!(text.matches("Nothing recorded.").count(), 2, "{text}");
+        assert_eq!(
+            text.matches("None written during this run.").count(),
+            1,
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_snapshot_prints_where_a_press_would_go_and_why() {
+        let mut w = window();
+        w.fullscreen = true;
+        w.input.capture = Some(capture(PointerSide::Page, Some(1), &["Left"]));
+        w.input.holds = vec![PointerHold::FolderList(FolderId(4)), PointerHold::Prompt];
+        w.input.system_buttons = Some(vec![]);
+        w.input.chrome = vec![Fact::new("dragged", "nothing")];
+        w.tabs[0].state = vec![Fact::new(FOLDER_FACT, "4")];
+        w.views = vec![(TabId(1), vec![Fact::new("focused", "true")])];
+        let text = render_snapshot(&snapshot(w));
+        for expected in [
+            "window 1 (focused, full screen), active tab 1",
+            "a press would go to: page",
+            "capture: page side, tab 1, Left, held 42.0 s",
+            "holds: the folder list (folder 4), a prompt",
+            "system buttons: none down",
+            "pointer events: 40, the last 200 ms ago",
+            "key events: 12, the last 900 ms ago",
+            "chrome draws the page area: no",
+            "keyboard: tab 1",
+            "cursor: (10.0, 10.0)",
+            "chrome",
+            "dragged: nothing",
+            "tab 1 \"Page 1\" https://site1.example/",
+            "folder: 4",
+            "tab 2 \"Page 2\" https://site2.example/",
+            "view 1",
+            "focused: true",
+        ] {
+            assert!(
+                has_line(&text, expected),
+                "missing {expected:?} in:\n{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_snapshot_says_what_was_not_asked_and_what_is_not_there() {
+        let text = render_snapshot(&snapshot(window()));
+        assert!(has_line(&text, "capture: none"), "{text}");
+        assert!(has_line(&text, "holds: none"), "{text}");
+        assert!(has_line(&text, "system buttons: not asked"), "{text}");
+        let mut w = window();
+        w.input.cursor = None;
+        w.input.keyboard_view = None;
+        w.input.pointer_events = EventCount::default();
+        let text = render_snapshot(&snapshot(w));
+        assert!(has_line(&text, "cursor: outside"), "{text}");
+        assert!(has_line(&text, "keyboard: the chrome"), "{text}");
+        assert!(has_line(&text, "pointer events: 0, never"), "{text}");
+    }
+
+    #[test]
+    fn a_concerning_fact_is_marked_in_the_snapshot() {
+        let mut snap = snapshot(window());
+        snap.process = vec![Fact::new("spinning", "true").concerning("left set")];
+        assert!(
+            render_snapshot(&snap).contains("  spinning: true  (!) left set\n"),
+            "marked"
+        );
+    }
+
+    #[test]
+    fn the_systems_windows_are_listed_with_what_is_true_of_them() {
+        let mut browser = system_window("NSWindow");
+        browser.title = "Example Domain".into();
+        browser.key = true;
+        browser.under_pointer = true;
+        browser.browser_window = Some(WindowId(1));
+        let mut hidden = system_window("NSPanel");
+        hidden.visible = false;
+        let mut snap = snapshot(window());
+        snap.system_windows = vec![browser, hidden];
+        let text = render_snapshot(&snap);
+        let first = text
+            .lines()
+            .find(|l| l.contains("Example Domain"))
+            .expect("the browser window is listed");
+        assert!(first.contains("alpha 1.00"), "{first}");
+        assert!(first.contains("key"), "{first}");
+        assert!(first.contains("browser window 1"), "{first}");
+        assert!(first.contains("under the pointer"), "{first}");
+        assert!(!first.contains("modal"), "{first}");
+        let second = text
+            .lines()
+            .find(|l| l.contains("NSPanel"))
+            .expect("the hidden window is listed");
+        assert!(second.contains("hidden"), "{second}");
+    }
+
+    #[test]
+    fn an_empty_snapshot_is_its_uptime_alone() {
+        assert_eq!(render_snapshot(&Snapshot::default()), "uptime 0 ms\n");
+    }
+
+    #[test]
+    fn a_rendered_report_carries_no_query_and_no_fragment() {
+        let mut snap = snapshot(window());
+        snap.profiles[0].windows[0].tabs[0].address =
+            page_address(&url("https://mail.example/inbox?token=abc#msg-9"));
+        let wedge = incident(IncidentKind::InputWedge);
+        let text = render(&report(&wedge, Some(&snap)));
+        assert!(text.contains("https://mail.example/inbox"), "{text}");
+        assert!(!text.contains("token"), "{text}");
+        assert!(!text.contains("msg-9"), "{text}");
+    }
+
+    #[test]
+    fn the_readme_says_what_the_files_are_and_where_to_start() {
+        for needle in [
+            "## Where to start",
+            "## The files",
+            "run-",
+            "post-mortem",
+            "# clean exit",
+        ] {
+            assert!(README_TEXT.contains(needle), "missing {needle}");
+        }
+        for slug in [
+            "panic",
+            "hang",
+            "tab-crashed",
+            "tab-unresponsive",
+            "engine-error",
+            "pointer-starved",
+            "input-wedge",
+            "requested",
+        ] {
+            assert!(README_TEXT.contains(&format!("`{slug}`")), "missing {slug}");
+        }
+        for section in [
+            "What happened",
+            "Findings",
+            "Earlier in this run",
+            "Snapshot",
+            "Journal",
+            "Log",
+            "Stacks",
+            "The system's reports",
+        ] {
+            assert!(README_TEXT.contains(section), "missing {section}");
+        }
+        for name in [
+            concat!("Pal", "adin"),
+            concat!("Naut", "ilus"),
+            concat!("Ser", "vo"),
+            concat!("Chrom", "ium"),
+        ] {
+            assert!(!README_TEXT.contains(name), "names {name}");
         }
     }
 }
