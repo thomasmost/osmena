@@ -1090,6 +1090,17 @@ fn the_hint_reads_whole_down_to_the_smallest_window() {
                 read_whole(&rig, hint, &[squeezed(HINT)]),
                 "in {width} by {height} every word of the hint is painted, uncut: {hint:?}"
             );
+            // At each of these widths the hint takes more than one row, so
+            // where its rows break is on show.
+            let rows = galley_rows(&rig, HINT).expect("the hint's galley is painted");
+            assert!(
+                rows.len() >= 2,
+                "in {width} by {height} the hint wraps: {rows:?}"
+            );
+            assert!(
+                no_word_split(&rows),
+                "in {width} by {height} no word of the hint is split between rows: {rows:?}"
+            );
             let visible = rows_in_list(&rig, shown(&rig).len());
             assert!(
                 visible >= 2,
