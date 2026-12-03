@@ -824,7 +824,13 @@ mod tests {
     fn the_first_fault_reopens_and_a_second_within_a_minute_stays_closed() {
         let mut faults = Faults::default();
         let start = Instant::now();
-        faults.record("work", "first".to_string(), PanicNote::Nothing, false, start);
+        faults.record(
+            "work",
+            "first".to_string(),
+            PanicNote::Nothing,
+            false,
+            start,
+        );
         assert_eq!(faults.take()[0].verdict, Verdict::Reopen);
         faults.reopening("work", start);
         faults.record(

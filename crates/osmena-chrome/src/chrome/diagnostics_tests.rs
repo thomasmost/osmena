@@ -1510,7 +1510,11 @@ fn status_fits_the_window(rig: &mut Rig, size: Vec2, text: &str, dismiss: &Comma
         status.contains(rect.min) && status.contains(rect.max),
         "every part of the text is inside the status area: {rect:?} in {status:?}"
     );
-    let button = drawn_at(rig, Id::new(("status-dismiss", WINDOW)), "the dismiss button");
+    let button = drawn_at(
+        rig,
+        Id::new(("status-dismiss", WINDOW)),
+        "the dismiss button",
+    );
     assert!(
         window.contains(button.min) && window.contains(button.max),
         "the dismiss button {button:?} lies inside the window {window:?}"
@@ -1537,7 +1541,10 @@ fn a_long_notice_wraps_inside_the_window_at_the_default_size() {
             &Command::DismissNotice,
         );
         let rows = galley_rows(&rig, &long_notice()).expect("the notice is painted");
-        assert!(rows.len() >= 2, "the notice wraps onto further lines: {rows:?}");
+        assert!(
+            rows.len() >= 2,
+            "the notice wraps onto further lines: {rows:?}"
+        );
     });
 }
 

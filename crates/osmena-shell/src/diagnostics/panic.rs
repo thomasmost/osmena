@@ -207,9 +207,7 @@ mod tests {
         let for_hook = recorder.clone();
         std::panic::set_hook(hook_over(
             Box::new(move |info| (beneath.as_ref())(info)),
-            move || {
-                (std::thread::current().name() == Some("hook-test")).then(|| for_hook.clone())
-            },
+            move || (std::thread::current().name() == Some("hook-test")).then(|| for_hook.clone()),
         ));
         let notes = std::thread::Builder::new()
             .name("hook-test".into())
