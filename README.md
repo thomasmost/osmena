@@ -160,7 +160,9 @@ The engine contract, in `osmena-engine`:
   (`StripSnapshot::of(&browser, browser.focused)`, `lend`), for an
   engine that keeps the last strip to compare the next against. The
   shell keeps `Browser::focused`: the browser window with the focus,
-  `None` while none has it.
+  `None` while none has it. `diagnose` (defaulted to nothing) gives what
+  the engine holds for itself, as `Fact`s, for a diagnostic report's
+  snapshot.
 - `TabHost`: create, adopt, close, navigate, history, show and hide,
   focus, resize, input (every pointer event carries the keyboard modifiers
   held at that moment, from the window's own state; an engine never infers
@@ -181,6 +183,8 @@ The engine contract, in `osmena-engine`:
   `EngineEvent::MediaAccessRequested` and holds open meanwhile: the
   shell asks the user in a dialog of the system's, and an origin
   allowed once is answered without asking for the rest of the run.
+  `diagnose` (defaulted to nothing) gives what the engine holds for one
+  view, as `Fact`s, for a diagnostic report's snapshot.
   `replace_with_blank` replaces the tab's current history entry with
   `about:blank` when the page it shows has just been blocked, so Back
   skips it (defaulted to a plain navigation, which adds an entry instead,

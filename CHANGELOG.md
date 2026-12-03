@@ -287,6 +287,23 @@ All notable changes to the osmena crates. The crates version together.
   browser with its own profiles and its own process. Scripted runs
   should pass it: without it a launch is handed to the browser the
   user has open.
+- Diagnostics, first part: every run is recorded under
+  `<data dir>/diagnostics/`. A run log (`run-<start>-<pid>.log`) gets a
+  line, written at once, for every command, engine action and engine
+  event by name, every pointer press and release with the side and view
+  it was routed to, focus changes, native menus and dialogs, and any
+  turn of the event loop over 250 ms with the phase that took the time;
+  pointer moves and plain keys are counted, never named. A panic on any
+  thread, a crashed tab and an engine error each leave a Markdown
+  report there (one per panic site; one a minute per kind otherwise).
+  Five runs and fifty reports are kept.
+- `osmena_shell::diagnostics::install_logger(inner, shown)`: a browser
+  that hands its logger over gets the shell's and its engine's `log`
+  lines at debug level in the run log, whatever its own logger shows.
+  A browser that does not is recorded without them.
+- `Engine::diagnose` and `TabHost::diagnose`, both defaulted to nothing:
+  what an engine holds for itself and for a view, shown in a report's
+  snapshot.
 
 ### Fixed
 
