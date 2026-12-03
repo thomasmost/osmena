@@ -223,7 +223,7 @@ fn hint_row(ui: &mut Ui, palette: &Palette, inner: f32) {
         Align2::LEFT_CENTER,
         HINT,
         FontId::proportional(12.0),
-        palette.ink.gamma_multiply(0.6),
+        palette.hint,
     );
 }
 
@@ -301,7 +301,7 @@ fn detail_job(detail: &Detail, palette: &Palette, width: f32, body: Color32) -> 
 fn detail_block(ui: &mut Ui, palette: &Palette, inner: f32, height: f32, detail: Option<&Detail>) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(inner, height), Sense::hover());
     if let Some(detail) = detail {
-        let body = tone_colour(ui, palette, detail.tone);
+        let body = tone_colour(palette, detail.tone);
         let galley = ui
             .painter()
             .layout_job(detail_job(detail, palette, inner, body));
@@ -309,12 +309,12 @@ fn detail_block(ui: &mut Ui, palette: &Palette, inner: f32, height: f32, detail:
     }
 }
 
-/// The colour a tone draws its text in.
-fn tone_colour(ui: &Ui, palette: &Palette, tone: Tone) -> Color32 {
+/// The colour a tone draws its text in, from the palette.
+fn tone_colour(palette: &Palette, tone: Tone) -> Color32 {
     match tone {
         Tone::Plain => palette.ink,
-        Tone::Warning => ui.visuals().warn_fg_color,
-        Tone::Error => ui.visuals().error_fg_color,
+        Tone::Warning => palette.warning,
+        Tone::Error => palette.error,
     }
 }
 
@@ -357,7 +357,7 @@ fn draw_row(
     } else if response.hovered() {
         painter.rect_filled(rect, theme::CORNER, palette.hover);
     }
-    let tone_color = |tone: &Tone| tone_colour(ui, palette, *tone);
+    let tone_color = |tone: &Tone| tone_colour(palette, *tone);
     let centre = rect.center().y;
     match row {
         Row::Action(action) => {
@@ -409,7 +409,7 @@ fn draw_row(
                 Align2::RIGHT_CENTER,
                 hint,
                 FontId::proportional(12.0),
-                palette.ink.gamma_multiply(0.6),
+                palette.hint,
             );
             painter.hline(
                 rect.x_range(),

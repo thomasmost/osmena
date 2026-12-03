@@ -225,6 +225,15 @@ pub struct Palette {
     pub hover: Color32,
     /// The text colour on the surface and the cards.
     pub ink: Color32,
+    /// The text of an error line of the Diagnostics panel: a red, which
+    /// reads on the surface and on the selection at AA.
+    pub error: Color32,
+    /// The text of a warning line of the Diagnostics panel: an amber, which
+    /// reads on the surface and on the selection at AA.
+    pub warning: Color32,
+    /// The key hint of the Diagnostics panel and its headings' hints: the
+    /// ink moved towards the surface, short of the ink's full strength.
+    pub hint: Color32,
 }
 
 impl Palette {
@@ -268,6 +277,27 @@ impl Palette {
                 blend(page, accent, 0.26),
             )
         };
+        let ink = if dark_mode {
+            Color32::from_gray(222)
+        } else {
+            Color32::from_gray(40)
+        };
+        // The tones are hues moved towards the ink: the contrast test holds
+        // each on the surface and the selection of every swatch.
+        let (error, warning) = if dark_mode {
+            // Pale: the selection is dark, so a tone reads on it only at
+            // a high luminance.
+            (
+                Color32::from_rgb(255, 214, 206),
+                Color32::from_rgb(255, 226, 150),
+            )
+        } else {
+            (
+                Color32::from_rgb(150, 20, 20),
+                Color32::from_rgb(120, 62, 0),
+            )
+        };
+        let hint = blend(ink, surface, 0.2);
         Palette {
             strip,
             toolbar,
@@ -284,11 +314,10 @@ impl Palette {
             field,
             field_focus,
             hover,
-            ink: if dark_mode {
-                Color32::from_gray(222)
-            } else {
-                Color32::from_gray(40)
-            },
+            ink,
+            error,
+            warning,
+            hint,
             // The edge sits where the strip has faded to the toolbar's
             // fill, so it contrasts with that, not with the swatch.
             strip_edge: if dark_mode {
@@ -6714,6 +6743,32 @@ mod tests {
             state.takes_every_key(),
             "the downloads popover takes every key"
         );
+    }
+
+    #[test]
+    fn the_diagnostics_tones_and_hint_keep_aa_on_every_swatch() {
+        // The error and warning text of the Diagnostics panel on the
+        // surface and on the focused row's selection, and its hint on the
+        // surface: 4.5:1 in both modes, for every swatch.
+        for dark_mode in [false, true] {
+            for color in ChromeColor::ALL {
+                let p = Palette::new(color, dark_mode);
+                for (tone, ink) in [("error", p.error), ("warning", p.warning)] {
+                    for (name, fill) in [("surface", p.surface), ("selection", p.selection)] {
+                        let ratio = wcag_contrast(ink, fill);
+                        assert!(
+                            ratio >= 4.5,
+                            "{tone} on {name} of {color:?} (dark: {dark_mode}): {ratio:.2}"
+                        );
+                    }
+                }
+                let ratio = wcag_contrast(p.hint, p.surface);
+                assert!(
+                    ratio >= 4.5,
+                    "the hint on the surface of {color:?} (dark: {dark_mode}): {ratio:.2}"
+                );
+            }
+        }
     }
 
     #[test]
