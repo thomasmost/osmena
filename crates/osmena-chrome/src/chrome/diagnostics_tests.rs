@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use egui::{Event, Key};
+use egui::{Event, Key, Modifiers};
 
 use super::drag_tests::{Rig, within_limit};
 use super::*;
@@ -265,21 +265,128 @@ fn the_open_panel_takes_every_key_and_the_pointer_from_the_page() {
 fn a_field_under_the_panel_gets_none_of_its_keys() {
     within_limit(|| {
         let mut rig = Rig::new(2);
+        // The field has the keyboard and the typing is in it, before the
+        // panel opens.
         rig.state.focus_address = true;
-        rig.frame(Vec::new());
         rig.frame(Vec::new());
         rig.frame(vec![Event::Text("abc".into())]);
         let typed = rig.state.address_text.clone();
+        assert!(
+            typed.contains("abc"),
+            "the typing is in the field before the panel opens: {typed:?}"
+        );
+        // The panel opens, and the text, a paste and an IME commit arrive on
+        // the frame it opens: the field still has the keyboard then. Its own
+        // events are taken out of the frame's input before it reads them.
         rig.diagnostics = Some(sample_view());
-        rig.run(Command::ShowDiagnostics(WINDOW));
-        rig.frame(vec![Event::Text("s".into())]);
-        rig.key(Key::S);
-        assert_eq!(rig.state.address_text, typed);
-        let saves = answers(&rig)
-            .into_iter()
-            .filter(|c| *c == Command::SaveDiagnosticReport(WINDOW))
-            .count();
-        assert_eq!(saves, 1);
+        rig.state.open_diagnostics();
+        rig.frame(vec![
+            Event::Text("s".into()),
+            Event::Paste("p".into()),
+            Event::Ime(egui::ImeEvent::Commit("i".into())),
+        ]);
+        let left = rig.ctx.input(|input| input.events.clone());
+        assert!(
+            left.iter()
+                .all(|e| !matches!(e, Event::Text(_) | Event::Paste(_) | Event::Ime(_))),
+            "no text event is left in the frame for the field: {left:?}"
+        );
+        assert_eq!(rig.state.address_text, typed, "the field is unchanged");
+        assert!(rig.state.diagnostics_open());
+    });
+}
+
+#[test]
+fn enter_on_the_frame_the_panel_opens_is_the_panels_alone() {
+    within_limit(|| {
+        let mut rig = Rig::new(2);
+        rig.state.focus_address = true;
+        rig.frame(Vec::new());
+        rig.frame(vec![Event::Text("abc".into())]);
+        rig.diagnostics = Some(sample_view());
+        rig.state.open_diagnostics();
+        // The field has the keyboard on this frame, and an Enter arrives:
+        // the field's own Enter would navigate, so the panel's Enter (its
+        // first row, Save) must be the only answer.
+        let answered = rig.frame(vec![Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        assert_eq!(answered, vec![Command::SaveDiagnosticReport(WINDOW)]);
+    });
+}
+
+#[test]
+fn tab_with_the_panel_open_leaves_no_widget_focused() {
+    within_limit(|| {
+        let mut rig = open();
+        settled(&mut rig);
+        rig.key(Key::Tab);
+        assert_eq!(
+            rig.ctx.memory(|m| m.focused()),
+            None,
+            "Tab with the panel open focuses no widget under it"
+        );
+    });
+}
+
+#[test]
+fn a_press_beside_the_panel_reaches_nothing_under_it() {
+    within_limit(|| {
+        let mut rig = open();
+        settled(&mut rig);
+        let panel = drawn(&rig).expect("the panel is drawn");
+        let text = rig.state.address_text.clone();
+        let reload = rig
+            .ctx
+            .read_response(Id::new(("nav", Icon::Reload, WINDOW)))
+            .expect("the reload button is drawn")
+            .rect;
+        let beside = reload.center();
+        assert!(
+            beside.x < panel.left(),
+            "the reload button is beside the panel: {beside:?} against {panel:?}"
+        );
+        rig.press(beside);
+        rig.release(beside);
+        assert!(
+            answers(&rig).is_empty(),
+            "no command comes back: {:?}",
+            answers(&rig)
+        );
+        assert!(rig.state.diagnostics_open(), "the panel stays open");
+        assert_eq!(rig.state.address_text, text);
+    });
+}
+
+#[test]
+fn a_launch_panel_opened_under_the_panel_is_drawn_beneath_it_and_escape_closes_only_the_panel() {
+    within_limit(|| {
+        let mut rig = open();
+        settled(&mut rig);
+        // A tab opened while the panel is up: the Launch Panel is an area of
+        // the foreground order, so it is above the panel unless the panel
+        // is moved up over it.
+        rig.state.open_launcher();
+        settled(&mut rig);
+        let launcher = rig
+            .ctx
+            .memory(|m| m.area_rect(Id::new(("launcher", WINDOW))))
+            .expect("the Launch Panel is drawn");
+        assert_eq!(
+            rig.ctx.layer_id_at(launcher.center()),
+            Some(egui::LayerId::new(
+                egui::Order::Foreground,
+                Id::new(("diagnostics", WINDOW))
+            )),
+            "the panel is above the Launch Panel opened after it"
+        );
+        rig.key(Key::Escape);
+        assert!(!rig.state.diagnostics_open());
+        assert!(rig.state.has_launcher(), "Escape leaves the Launch Panel");
     });
 }
 

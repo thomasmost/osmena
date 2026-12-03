@@ -344,6 +344,12 @@ impl Palette {
         }
     }
 
+    /// The veil over the window under an open overlay, `t` of the way in
+    /// (0 when it starts, 1 when it is in full).
+    pub fn scrim(&self, t: f32) -> Color32 {
+        Color32::from_black_alpha((96.0 * t).round() as u8)
+    }
+
     /// A field's fill: at rest, or while it has the keyboard.
     pub fn field_at(&self, focused: bool) -> Color32 {
         if focused {

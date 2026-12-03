@@ -64,7 +64,11 @@ pub(crate) fn take_keys(ctx: &egui::Context, state: &ChromeState) -> Vec<PanelKe
                 }
                 false
             }
-            egui::Event::Text(_) => false,
+            egui::Event::Text(_)
+            | egui::Event::Paste(_)
+            | egui::Event::Copy
+            | egui::Event::Cut
+            | egui::Event::Ime(_) => false,
             _ => true,
         });
         keys
@@ -93,20 +97,18 @@ pub(crate) fn draw_panel(
 
     let area_id = Id::new(("diagnostics", window.id));
     let layer = egui::LayerId::new(egui::Order::Foreground, area_id);
+    let backdrop_id = area_id.with("backdrop");
+    let backdrop = egui::LayerId::new(egui::Order::Foreground, backdrop_id);
     let entrance = area_id.with("entrance");
     if panel.fresh {
         ctx.animate_value_with_time(entrance, 0.0, 0.0);
-        // The keyboard is the panel's: a field of the chrome that had it
-        // would otherwise keep its caret and its selection.
-        ctx.memory_mut(|memory| {
-            if let Some(id) = memory.focused() {
-                memory.surrender_focus(id);
-            }
-        });
-        // Over a question or the Launch Panel that is open already.
-        ctx.move_to_top(layer);
         panel.fresh = false;
     }
+    // Over whatever is open under it, on every frame: a question or the
+    // Launch Panel opened after the panel is under it too. The backdrop goes
+    // up first, so it is above all of that and the panel above the backdrop.
+    ctx.move_to_top(backdrop);
+    ctx.move_to_top(layer);
     let t = ctx.animate_value_with_time(entrance, 1.0, ENTRANCE_SECS);
     let t = 1.0 - (1.0 - t).powi(3);
 
@@ -132,11 +134,16 @@ pub(crate) fn draw_panel(
     let detail_height =
         DETAIL_LINES as f32 * ctx.fonts_mut(|f| f.row_height(&FontId::proportional(13.0)));
 
-    ctx.layer_painter(layer).rect_filled(
-        content,
-        0.0,
-        Color32::from_black_alpha((96.0 * t).round() as u8),
-    );
+    // The backdrop dims the window and takes its presses: a press beside the
+    // panel reaches nothing under it, and closes nothing (the pointer test
+    // counts it from the window's events).
+    egui::Area::new(backdrop_id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(content.min)
+        .show(&ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(content.size(), Sense::click_and_drag());
+            ui.painter().rect_filled(rect, 0.0, palette.scrim(t));
+        });
     let width = (content.width() - 48.0).clamp(280.0, PANEL_WIDTH);
     let top = content.top() + content.height() * 0.06;
     let top_left = Pos2::new(
@@ -189,6 +196,15 @@ pub(crate) fn draw_panel(
                     hint_row(ui, &palette, inner);
                 });
         });
+    // The keyboard is the panel's on every frame. A field of the chrome that
+    // had it keeps its caret and selection otherwise, and one that asked for
+    // it this frame would keep it into the next. This runs after everything
+    // under the panel is drawn, so no field keeps the focus.
+    ctx.memory_mut(|memory| {
+        if let Some(id) = memory.focused() {
+            memory.surrender_focus(id);
+        }
+    });
     panel.reveal = false;
     // A click on a row is the focus moved there and Enter: the pointer
     // may work the panel, and nothing in it needs one.
@@ -593,8 +609,7 @@ pub struct DiagnosticsPanel {
     pub(crate) open: Vec<Section>,
     /// The focused row is scrolled into sight by the next frame.
     pub(crate) reveal: bool,
-    /// The first frame: the entrance starts and the keyboard is taken
-    /// from whatever field of the chrome had it.
+    /// The first frame: the entrance starts from nothing.
     pub(crate) fresh: bool,
 }
 
