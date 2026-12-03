@@ -84,7 +84,19 @@ pub struct PointerCapture {
     tab: Option<TabId>,
     /// When the first button of this capture went down.
     since: Option<Instant>,
+    /// The held buttons the system reported up at a check, each with the
+    /// time of that first check. A button is released only by a check
+    /// [`CONFIRM_AFTER`] or more later that still finds it up.
+    suspected: HashMap<MouseButton, Instant>,
 }
+
+/// How long after a check first found a held button up the system must
+/// still find it up before the capture lets it go. A button that went up
+/// a moment ago has its release on its way from the window server; the
+/// margin lets a release that is merely late arrive first, so that a heal
+/// does not release a button a second time. It is a margin, not a
+/// guarantee: a release later than this is healed and then arrives too.
+pub const CONFIRM_AFTER: Duration = Duration::from_millis(150);
 
 impl PointerCapture {
     /// The side holding the capture, if any.
@@ -118,33 +130,53 @@ impl PointerCapture {
     }
 
     /// Check the capture against the buttons the system reports down
-    /// (`system_down`): a button held here that is up there had its
-    /// release taken by someone else (a native menu, a dialog, a window
-    /// that came up under the pointer), and no release will ever arrive.
-    /// Each such button is let go of and returned with the side and view
-    /// that got its press, for the window to release it there. A button
-    /// that is down for the system too is left alone. The capture ends
-    /// when no button is left.
-    pub fn reconcile(&mut self, system_down: &[MouseButton]) -> Vec<Released> {
+    /// (`system_down`) at `now`. A button held here that is up there had
+    /// its release taken by someone else (a native menu, a dialog, a
+    /// window that came up under the pointer), or its release is still on
+    /// its way; so the first check only suspects it. A check at least
+    /// [`CONFIRM_AFTER`] after the suspicion that still finds it up lets it
+    /// go, and it is returned with the side and view that got its press,
+    /// for the window to release it there. A button that the system reports
+    /// down again loses its suspicion, and a real release (`release`) ends
+    /// it. A button that is down for the system is left alone. The capture
+    /// ends when no button is left.
+    pub fn reconcile(&mut self, system_down: &[MouseButton], now: Instant) -> Vec<Released> {
         let Some(side) = self.target else {
             return Vec::new();
         };
         let view = self.tab;
-        let stale: Vec<MouseButton> = self
-            .buttons()
-            .into_iter()
-            .filter(|button| !system_down.contains(button))
-            .collect();
-        for button in &stale {
-            self.pressed.remove(button);
+        let mut released = Vec::new();
+        for button in self.buttons() {
+            if system_down.contains(&button) {
+                self.suspected.remove(&button);
+                continue;
+            }
+            match self.suspected.get(&button) {
+                None => {
+                    self.suspected.insert(button, now);
+                }
+                Some(&seen_up) if now.saturating_duration_since(seen_up) >= CONFIRM_AFTER => {
+                    self.suspected.remove(&button);
+                    self.pressed.remove(&button);
+                    released.push(Released { button, side, view });
+                }
+                Some(_) => {}
+            }
         }
         if self.pressed.is_empty() {
             self.clear();
         }
-        stale
-            .into_iter()
-            .map(|button| Released { button, side, view })
-            .collect()
+        released
+    }
+
+    /// The earliest time a check should run again to confirm a suspicion
+    /// ([`CONFIRM_AFTER`] after the earliest one); `None` while no button
+    /// is suspected.
+    pub fn recheck_at(&self) -> Option<Instant> {
+        self.suspected
+            .values()
+            .map(|&seen_up| seen_up + CONFIRM_AFTER)
+            .min()
     }
 
     /// A button went down while `current` was the pointer's side and
@@ -164,18 +196,23 @@ impl PointerCapture {
             self.since = Some(now);
         }
         self.pressed.insert(button);
+        self.suspected.remove(&button);
         self.target.unwrap_or(current)
     }
 
     /// A button went up while `current` was the pointer's side. Returns the
     /// side that gets this release. The capture ends with the last button.
+    /// The release also ends any suspicion of that button, so a check that
+    /// runs later releases nothing for it.
     pub fn release(&mut self, button: MouseButton, current: PointerTarget) -> PointerTarget {
         let target = self.target.unwrap_or(current);
         self.pressed.remove(&button);
+        self.suspected.remove(&button);
         if self.pressed.is_empty() {
             self.target = None;
             self.tab = None;
             self.since = None;
+            self.suspected.clear();
         }
         target
     }
@@ -187,6 +224,7 @@ impl PointerCapture {
         self.target = None;
         self.tab = None;
         self.since = None;
+        self.suspected.clear();
     }
 
     /// End the capture because the window lost focus: the releases will
@@ -215,14 +253,15 @@ pub struct Released {
 }
 
 /// [`PointerCapture::reconcile`] with the system's answer as the window
-/// has it: `None` where the system is not asked, and then nothing is
-/// touched.
+/// has it, checked at `now`: `None` where the system is not asked, and
+/// then nothing is suspected or released.
 pub fn reconcile_capture(
     capture: &mut PointerCapture,
     system_down: Option<&[MouseButton]>,
+    now: Instant,
 ) -> Vec<Released> {
     match system_down {
-        Some(down) => capture.reconcile(down),
+        Some(down) => capture.reconcile(down, now),
         None => Vec::new(),
     }
 }
@@ -987,14 +1026,20 @@ mod tests {
     }
 
     /// A native menu took the right button's release: the capture still
-    /// holds it, the system says it is up. It is released on the side and
-    /// in the view that got its press, and the capture ends.
+    /// holds it, the system says it is up. The first check only suspects
+    /// it; a check [`CONFIRM_AFTER`] later that still finds it up releases
+    /// it on the side and in the view that got its press, and the capture
+    /// ends.
     #[test]
-    fn a_button_the_system_reports_up_is_released_on_its_own_side() {
+    fn a_button_the_system_reports_up_is_released_only_at_a_second_check() {
         let mut capture = PointerCapture::default();
-        capture.press(RIGHT, PointerTarget::Page, Some(TAB_A), Instant::now());
+        let base = Instant::now();
+        capture.press(RIGHT, PointerTarget::Page, Some(TAB_A), base);
+        assert!(capture.reconcile(&[], base).is_empty());
+        assert_eq!(capture.captured(), Some(PointerTarget::Page));
+        assert_eq!(capture.recheck_at(), Some(base + CONFIRM_AFTER));
         assert_eq!(
-            capture.reconcile(&[]),
+            capture.reconcile(&[], base + CONFIRM_AFTER),
             vec![Released {
                 button: RIGHT,
                 side: PointerTarget::Page,
@@ -1004,10 +1049,12 @@ mod tests {
         assert_eq!(capture.captured(), None);
         assert_eq!(capture.view(), None);
         assert!(capture.buttons().is_empty());
+        assert_eq!(capture.recheck_at(), None);
         // A capture of the chrome's has no view.
-        capture.press(LEFT, PointerTarget::Egui, Some(TAB_A), Instant::now());
+        capture.press(LEFT, PointerTarget::Egui, Some(TAB_A), base);
+        assert!(capture.reconcile(&[], base).is_empty());
         assert_eq!(
-            capture.reconcile(&[]),
+            capture.reconcile(&[], base + CONFIRM_AFTER),
             vec![Released {
                 button: LEFT,
                 side: PointerTarget::Egui,
@@ -1016,18 +1063,85 @@ mod tests {
         );
     }
 
+    /// A second check less than [`CONFIRM_AFTER`] after the first is not
+    /// yet a confirmation: the button stays held.
+    #[test]
+    fn a_check_too_soon_after_the_first_releases_nothing() {
+        let mut capture = PointerCapture::default();
+        let base = Instant::now();
+        capture.press(LEFT, PointerTarget::Page, Some(TAB_A), base);
+        capture.reconcile(&[], base);
+        assert!(
+            capture
+                .reconcile(&[], base + CONFIRM_AFTER - Duration::from_millis(1))
+                .is_empty()
+        );
+        assert_eq!(capture.captured(), Some(PointerTarget::Page));
+        assert_eq!(capture.buttons(), vec![LEFT]);
+    }
+
+    /// The real release arrives between the two checks: it ends the
+    /// matter, and the later check releases nothing and suspects nothing.
+    #[test]
+    fn a_release_that_arrives_in_between_ends_the_suspicion() {
+        let mut capture = PointerCapture::default();
+        let base = Instant::now();
+        capture.press(LEFT, PointerTarget::Page, Some(TAB_A), base);
+        assert!(capture.reconcile(&[], base).is_empty());
+        assert_eq!(
+            capture.release(LEFT, PointerTarget::Page),
+            PointerTarget::Page
+        );
+        assert_eq!(capture.recheck_at(), None);
+        assert!(capture.reconcile(&[], base + CONFIRM_AFTER).is_empty());
+        assert_eq!(capture.recheck_at(), None);
+        assert_eq!(capture.captured(), None);
+    }
+
+    /// The system reports the button down again between the checks: the
+    /// suspicion is forgotten, and a later "up" starts a new one from its
+    /// own time.
+    #[test]
+    fn a_button_down_again_forgets_its_suspicion() {
+        let mut capture = PointerCapture::default();
+        let base = Instant::now();
+        capture.press(RIGHT, PointerTarget::Page, Some(TAB_A), base);
+        capture.reconcile(&[], base);
+        let down_again = base + Duration::from_millis(50);
+        assert!(capture.reconcile(&[RIGHT], down_again).is_empty());
+        assert_eq!(capture.recheck_at(), None);
+        let up_again = base + Duration::from_millis(200);
+        assert!(capture.reconcile(&[], up_again).is_empty());
+        assert_eq!(capture.recheck_at(), Some(up_again + CONFIRM_AFTER));
+        // Not released at the time of the first suspicion plus the constant.
+        assert!(capture.reconcile(&[], base + CONFIRM_AFTER).is_empty());
+        assert_eq!(
+            capture.reconcile(&[], up_again + CONFIRM_AFTER),
+            vec![Released {
+                button: RIGHT,
+                side: PointerTarget::Page,
+                view: Some(TAB_A),
+            }]
+        );
+    }
+
     /// A drag in progress: the button is down for the system too, and
-    /// nothing is touched. Of two held buttons only the stale one goes,
-    /// and the capture lives on with the other.
+    /// nothing is touched. Of two held buttons only the stuck one goes,
+    /// at its second check, and the capture lives on with the other.
     #[test]
     fn a_button_truly_down_is_left_alone() {
         let mut capture = PointerCapture::default();
-        capture.press(LEFT, PointerTarget::Page, Some(TAB_A), Instant::now());
-        assert!(capture.reconcile(&[LEFT]).is_empty());
+        let base = Instant::now();
+        capture.press(LEFT, PointerTarget::Page, Some(TAB_A), base);
+        assert!(capture.reconcile(&[LEFT], base).is_empty());
+        assert!(capture.reconcile(&[LEFT], base + CONFIRM_AFTER).is_empty());
         assert_eq!(capture.captured(), Some(PointerTarget::Page));
-        capture.press(RIGHT, PointerTarget::Egui, Some(TAB_B), Instant::now());
+        assert_eq!(capture.recheck_at(), None);
+        capture.press(RIGHT, PointerTarget::Egui, Some(TAB_B), base);
+        // The first check suspects RIGHT only, and LEFT is left alone.
+        assert!(capture.reconcile(&[LEFT], base).is_empty());
         assert_eq!(
-            capture.reconcile(&[LEFT]),
+            capture.reconcile(&[LEFT], base + CONFIRM_AFTER),
             vec![Released {
                 button: RIGHT,
                 side: PointerTarget::Page,
@@ -1038,15 +1152,40 @@ mod tests {
         assert_eq!(capture.buttons(), vec![LEFT]);
     }
 
+    /// The window's next check is asked for at the earliest suspicion plus
+    /// [`CONFIRM_AFTER`], and at no time while nothing is suspected.
+    #[test]
+    fn the_recheck_is_due_a_confirmation_after_the_earliest_suspicion() {
+        let mut capture = PointerCapture::default();
+        let base = Instant::now();
+        assert_eq!(capture.recheck_at(), None);
+        capture.press(LEFT, PointerTarget::Page, Some(TAB_A), base);
+        capture.press(RIGHT, PointerTarget::Page, Some(TAB_A), base);
+        assert_eq!(capture.recheck_at(), None);
+        capture.reconcile(&[RIGHT], base);
+        assert_eq!(capture.recheck_at(), Some(base + CONFIRM_AFTER));
+        // A later suspicion of the other button does not move the wake-up.
+        capture.reconcile(&[], base + Duration::from_millis(40));
+        assert_eq!(capture.recheck_at(), Some(base + CONFIRM_AFTER));
+    }
+
     /// Where the system is not asked (every system but macOS), nothing
-    /// is reconciled.
+    /// is reconciled, suspected or released.
     #[test]
     fn nothing_is_reconciled_without_the_systems_answer() {
         let mut capture = PointerCapture::default();
-        capture.press(LEFT, PointerTarget::Page, Some(TAB_A), Instant::now());
-        assert!(reconcile_capture(&mut capture, None).is_empty());
+        let base = Instant::now();
+        capture.press(LEFT, PointerTarget::Page, Some(TAB_A), base);
+        assert!(reconcile_capture(&mut capture, None, base).is_empty());
+        assert!(reconcile_capture(&mut capture, None, base + CONFIRM_AFTER).is_empty());
         assert_eq!(capture.captured(), Some(PointerTarget::Page));
-        assert_eq!(reconcile_capture(&mut capture, Some(&[])).len(), 1);
+        assert_eq!(capture.recheck_at(), None);
+        // Asked, the first check only suspects, and the second releases.
+        assert!(reconcile_capture(&mut capture, Some(&[]), base).is_empty());
+        assert_eq!(
+            reconcile_capture(&mut capture, Some(&[]), base + CONFIRM_AFTER).len(),
+            1
+        );
     }
 
     #[test]
@@ -1087,7 +1226,8 @@ mod tests {
         let mut capture = PointerCapture::default();
         let base = Instant::now();
         capture.press(LEFT, PointerTarget::Page, Some(TAB_A), base);
-        capture.reconcile(&[]);
+        capture.reconcile(&[], base);
+        capture.reconcile(&[], base + CONFIRM_AFTER);
         assert_eq!(capture.held_for(base + Duration::from_secs(9)), None);
     }
 

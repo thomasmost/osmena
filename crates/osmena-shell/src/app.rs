@@ -2636,6 +2636,7 @@ impl<E: Engine> ProfileApp<E> {
         self.sync_strip();
         for w in self.windows.values_mut() {
             w.settle(&self.browser);
+            next = repaint::earliest(next, w.capture_deadline());
             next = repaint::earliest(next, w.tick_file_drag(&self.browser));
             next = repaint::earliest(next, w.redraw_deadline());
         }

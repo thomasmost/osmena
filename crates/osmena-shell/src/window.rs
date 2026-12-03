@@ -82,15 +82,33 @@ const FILE_DRAG_TICK: Duration = Duration::from_millis(16);
 pub(crate) enum Noted {
     /// An incident with a report.
     Report {
+        /// The kind of incident the report is filed under.
         kind: IncidentKind,
+        /// The one line the journal and the report's title carry.
         summary: String,
+        /// The text of the report: what was found and what was done.
         detail: String,
+        /// Whether the window put the input right itself (a heal), as
+        /// opposed to only recording what it saw.
         healed: bool,
         /// Outside the one-a-minute limit ("Reset input").
         forced: bool,
     },
     /// A journal line and no more.
     Line(String),
+}
+
+/// egui's name for a mouse button, as egui-winit names it. `None` for a
+/// button egui has no name for, which egui never received a press of.
+fn egui_button(button: MouseButton) -> Option<egui::PointerButton> {
+    match button {
+        MouseButton::Left => Some(egui::PointerButton::Primary),
+        MouseButton::Right => Some(egui::PointerButton::Secondary),
+        MouseButton::Middle => Some(egui::PointerButton::Middle),
+        MouseButton::Back => Some(egui::PointerButton::Extra1),
+        MouseButton::Forward => Some(egui::PointerButton::Extra2),
+        MouseButton::Other(_) => None,
+    }
 }
 
 pub struct BrowserWindow<E: Engine> {
@@ -295,16 +313,19 @@ impl<E: Engine> BrowserWindow<E> {
     }
 
     /// Check the capture against the buttons the system reports down
-    /// and release, where its press went, each button that is up for
-    /// the system: its release was taken by a native menu or a dialog
-    /// and will never arrive. `cause` says what prompted the check.
-    /// Nothing where the system is not asked.
+    /// and release, where its press went, each button that the system
+    /// has reported up at two checks at least `CONFIRM_AFTER` apart: its
+    /// release was taken by a native menu or a dialog and will never
+    /// arrive. `cause` says what prompted the check. Nothing where the
+    /// system is not asked. A check that only suspects a button asks for
+    /// its confirming check (`capture_deadline`).
     fn reconcile_capture(&mut self, browser: &Browser, cause: &str) {
         let down = crate::diagnostics::system::buttons_down();
         if down.is_none() || self.capture.captured().is_none() {
             return;
         }
-        let held_for = self.capture.held_for(Instant::now()).unwrap_or_default();
+        let now = Instant::now();
+        let held_for = self.capture.held_for(now).unwrap_or_default();
         // The point is read while the capture still says whose pixels
         // it is in.
         let point = self
@@ -313,19 +334,22 @@ impl<E: Engine> BrowserWindow<E> {
             .and_then(|side| self.view_point(side))
             .unwrap_or((0.0, 0.0));
         let released =
-            osmena_chrome::routing::reconcile_capture(&mut self.capture, down.as_deref());
+            osmena_chrome::routing::reconcile_capture(&mut self.capture, down.as_deref(), now);
         let modifiers = self.modifiers();
         for Released { button, side, view } in released {
             let side_said = side_name(lines::side_of(side));
             let place = match (side, view) {
                 (PointerTarget::Egui, _) => {
-                    let release = WindowEvent::MouseInput {
-                        device_id: DeviceId::dummy(),
-                        state: ElementState::Released,
-                        button,
-                    };
-                    let _ = self.egui.on_window_event(&self.window, &release);
-                    "released in the chrome".to_string()
+                    // The chrome's drags end with no drop before egui is
+                    // given the release, which must not become one.
+                    let ended = self.chrome.end_drags(&self.egui.egui_ctx);
+                    self.release_in_chrome(button);
+                    if ended {
+                        "a drag ended with no drop, and the button released in the chrome"
+                            .to_string()
+                    } else {
+                        "released in the chrome".to_string()
+                    }
                 }
                 (_, Some(view)) if view_is_live(browser, self.id, view) => {
                     self.host.input(
@@ -366,19 +390,66 @@ impl<E: Engine> BrowserWindow<E> {
     }
 
     /// A native menu or a system dialog has just returned: whatever it did
-    /// with the pointer, the capture is put right now, since no release
-    /// is on its way from the events of a modal loop.
+    /// with the pointer, the first check of the capture runs now, since no
+    /// release is on its way from the events of a modal loop. A button it
+    /// leaves suspected is released by the confirming check, which
+    /// `about_to_wait` runs `CONFIRM_AFTER` later (`capture_deadline`).
     pub(crate) fn after_modal(&mut self, browser: &Browser, what: &str) {
         self.modal_since_beat = true;
         self.reconcile_capture(browser, what);
     }
 
     /// Once the turn's events are delivered (`ProfileApp::about_to_wait`):
-    /// the check of the capture a beat asked for.
+    /// the check of the capture a beat asked for, and the confirming check
+    /// of a button suspected earlier, once its time has come. Does nothing
+    /// before then.
     pub(crate) fn settle(&mut self, browser: &Browser) {
-        if std::mem::take(&mut self.check_capture) {
+        let beat = std::mem::take(&mut self.check_capture);
+        let confirming = self
+            .capture
+            .recheck_at()
+            .is_some_and(|at| at <= Instant::now());
+        if beat {
             self.reconcile_capture(browser, "on a beat");
+        } else if confirming {
+            self.reconcile_capture(browser, "on the confirming check");
         }
+    }
+
+    /// When the capture next needs a check to confirm a suspected button,
+    /// for `about_to_wait` to wake the event loop at; `None` while no
+    /// button is suspected.
+    pub(crate) fn capture_deadline(&self) -> Option<Instant> {
+        self.capture.recheck_at()
+    }
+
+    /// Gives egui the release of `button` at the window's last cursor
+    /// position, in egui's points, so that egui stops holding the button:
+    /// egui-winit sends nothing for a release it has no pointer position
+    /// for. With no cursor position known, the release is beside the
+    /// window, where no widget is, and egui is told the pointer is gone.
+    fn release_in_chrome(&mut self, button: MouseButton) {
+        let Some(button) = egui_button(button) else {
+            return;
+        };
+        let per_point = self.egui.egui_ctx.pixels_per_point();
+        let (pos, known) = match self.cursor {
+            Some(p) => (
+                egui::pos2(p.x as f32 / per_point, p.y as f32 / per_point),
+                true,
+            ),
+            None => (egui::pos2(-1.0, -1.0), false),
+        };
+        let mut events = vec![egui::Event::PointerButton {
+            pos,
+            button,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        if !known {
+            events.push(egui::Event::PointerGone);
+        }
+        self.inject_egui_events(events);
     }
 
     /// A pointer event reached the window: the end of a starvation, if
@@ -1054,15 +1125,30 @@ impl<E: Engine> BrowserWindow<E> {
             .collect::<Vec<_>>()
             .join(", ");
         let keys = self.page_presses.len();
+        // What the chrome holds, read before anything is let go of.
+        let dragging = self.chrome.dragging_tabs();
+        let files = self.file_drag.active();
+
+        // Keys and buttons, each released in the view that got its press.
+        self.release_held(browser);
+        // egui's own idea of the buttons.
+        self.release_in_chrome(MouseButton::Left);
+        // The chrome's holds: the drag of tabs called off and the
+        // overlays closed. What it let go of is in the report.
+        let let_go = self.chrome.reset_input(&self.egui.egui_ctx);
+        let let_go = if let_go.is_empty() {
+            "nothing, since no launcher, folder list or suggestions was open".to_string()
+        } else {
+            let_go.iter().map(hold_name).collect::<Vec<_>>().join(", ")
+        };
         let detail = format!(
-            "Before \"Reset input\":\nCapture: {capture}\nHolds: {holds}\nKeys down in a page: {keys}\n\
-             Buttons the system reports down: {}\nA drag of tabs: {}\nFiles dragged in: {}",
+            "Before \"Reset input\":\nCapture: {capture}\nHolds: {holds}\nLet go of: {let_go}\n\
+             Keys down in a page: {keys}\n\
+             Buttons the system reports down: {}\nA drag of tabs: {dragging}\nFiles dragged in: {files}",
             facts
                 .system_buttons
                 .as_ref()
                 .map_or("not asked".to_string(), |down| format!("{down:?}")),
-            self.chrome.dragging_tabs(),
-            self.file_drag.active(),
         );
         self.noted.push(Noted::Report {
             kind: IncidentKind::InputWedge,
@@ -1071,19 +1157,6 @@ impl<E: Engine> BrowserWindow<E> {
             healed: true,
             forced: true,
         });
-
-        // Keys and buttons, each released in the view that got its press.
-        self.release_held(browser);
-        // egui's own idea of the buttons.
-        let release = WindowEvent::MouseInput {
-            device_id: DeviceId::dummy(),
-            state: ElementState::Released,
-            button: MouseButton::Left,
-        };
-        let _ = self.egui.on_window_event(&self.window, &release);
-        // The chrome's holds: the drag of tabs called off and the
-        // overlays closed.
-        self.chrome.reset_input(&self.egui.egui_ctx);
         // The engine's: its extension popups over this window, then
         // what it holds for each view of this window.
         self.host.close_extension_popups();
@@ -1110,7 +1183,14 @@ impl<E: Engine> BrowserWindow<E> {
     #[cfg(feature = "test-hooks")]
     pub(crate) fn induce_wedge(&mut self, browser: &Browser) {
         let active = browser.window(self.id).map(|w| w.active);
-        log::warn!("TEST HOOK: a left press recorded in the capture with no release");
+        // Where the system is not asked, no check can see the button up,
+        // so nothing heals the wedge.
+        let heal = if crate::diagnostics::system::buttons_down().is_some() {
+            ""
+        } else {
+            "; the system is not asked on this platform, so the wedge will not be healed"
+        };
+        log::warn!("TEST HOOK: a left press recorded in the capture with no release{heal}");
         self.capture.press(
             MouseButton::Left,
             PointerTarget::Page,

@@ -1290,10 +1290,18 @@ fn reset_input_lets_go_of_every_hold_but_a_question() {
         // (`open_diagnostics`), and it lies over the strip, so the list
         // that is to be found open under it is put there directly.
         rig.state.open_diagnostics();
+        // A question still to be answered: a prompt, which stays. Opening
+        // it closes a folder's list, so the list is put there after it.
+        rig.state.open_prompt(osmena_core::Prompt::MoveToFolder {
+            tabs: vec![TabId(4)],
+            suggested: "Reading".to_string(),
+            folders: Vec::new(),
+        });
         rig.state.open_folder = Some(FolderId(1));
         assert_eq!(
             rig.state.pointer_holds(false),
             vec![
+                PointerHold::Prompt,
                 PointerHold::Diagnostics,
                 PointerHold::FolderList(FolderId(1))
             ]
@@ -1307,9 +1315,11 @@ fn reset_input_lets_go_of_every_hold_but_a_question() {
         assert!(rig.state.diagnostics_open(), "the panel stays open");
         assert_eq!(
             rig.state.pointer_holds(false),
-            vec![PointerHold::Diagnostics],
-            "the panel the reset was asked from stays"
+            vec![PointerHold::Prompt, PointerHold::Diagnostics],
+            "the question and the panel the reset was asked from stay"
         );
+        rig.frame(Vec::new());
+        assert!(rig.state.has_prompt(), "the prompt is still drawn");
         // The hanging drag drops nothing at the next release.
         rig.release(Pos2::new(from.x - 60.0, from.y));
         assert!(rig.moves().is_empty());
@@ -1328,5 +1338,92 @@ fn reset_input_closes_the_launch_panel_and_the_suggestions() {
             vec![PointerHold::Launcher, PointerHold::Suggestions]
         );
         assert!(!rig.state.popup_open());
+    });
+}
+
+/// The window's heal of a release the system took ends every drag with no
+/// drop (`end_drags`), and then gives egui the release. Egui's drag is
+/// over, so that release drops nothing: no move and no tab drop comes of
+/// it, wherever the pointer is.
+#[test]
+fn a_tab_drag_ended_with_no_drop_drops_nothing_when_the_release_comes() {
+    within_limit(|| {
+        let mut rig = Rig::new(4);
+        let from = rig.tab_rect(4).center();
+        let part_way = Pos2::new(from.x - 60.0, from.y);
+        rig.press(from);
+        rig.drag(from, part_way);
+        assert!(rig.state.tab_drag.is_some(), "the tab is being dragged");
+        let ctx = rig.ctx.clone();
+        assert!(rig.state.end_drags(&ctx), "a drag was on");
+        assert!(rig.state.tab_drag.is_none());
+        // The release, at the last pointer position, as the window gives it.
+        rig.frame(vec![Event::PointerButton {
+            pos: part_way,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        for _ in 0..30 {
+            rig.frame(Vec::new());
+        }
+        assert!(rig.moves().is_empty(), "no move comes of it");
+        assert!(
+            rig.state.take_tab_drop().is_none(),
+            "no tab drop comes of it"
+        );
+    });
+}
+
+/// The same for a bookmark chip's drag on the bar: ended with no drop, its
+/// release moves nothing.
+#[test]
+fn a_bookmark_chip_drag_ended_with_no_drop_moves_nothing_when_the_release_comes() {
+    within_limit(|| {
+        let mut rig = Rig::new(2);
+        rig.bookmarks_bar = true;
+        for n in 0..3 {
+            rig.browser.bookmarks.add(
+                osmena_core::Bookmarks::BAR,
+                vec![osmena_core::Bookmark {
+                    title: format!("Bar {n}"),
+                    url: url::Url::parse(&format!("https://bar{n}.example/"))
+                        .expect("a test address"),
+                }],
+            );
+        }
+        for _ in 0..5 {
+            rig.frame(Vec::new());
+        }
+        let chip = |n: usize| {
+            let url = format!("https://bar{n}.example/");
+            rig.ctx
+                .read_response(egui::Id::new(("bookmark-chip", WindowId(1), url.as_str())))
+                .unwrap_or_else(|| panic!("the chip of bar page {n} is drawn"))
+                .rect
+        };
+        let from = chip(0).center();
+        let part_way = Pos2::new(chip(1).center().x, from.y);
+        rig.press(from);
+        rig.drag(from, part_way);
+        assert_eq!(rig.state.bar_drag, Some(0), "the chip is being dragged");
+        let ctx = rig.ctx.clone();
+        assert!(rig.state.end_drags(&ctx), "a drag was on");
+        assert_eq!(rig.state.bar_drag, None);
+        rig.frame(vec![Event::PointerButton {
+            pos: part_way,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        for _ in 0..30 {
+            rig.frame(Vec::new());
+        }
+        assert!(
+            !rig.answered
+                .iter()
+                .any(|c| matches!(c, Command::MoveBookmark { .. })),
+            "the chip's release moves nothing"
+        );
     });
 }
