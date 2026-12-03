@@ -5,7 +5,7 @@ model, the egui chrome, and the winit application, generic over an engine
 trait. The browsers are separate repositories that depend on these crates by
 git revision. `README.md` has the crate table and the engine contract.
 
-_Last updated: 2026-12-03 (diagnostics: `osmena_core::diagnostics` (the
+_Last updated: 2026-12-03 (diagnostics, released in Nautilus build 109: the test plan `docs/test-plans/2026-12-02-diagnostics.md`; the hand checks not yet performed; `osmena_core::diagnostics` (the
 facts, the findings, the journal and a report's text), `osmena_shell::diagnostics`
 (the recorder, the run log, the watchdog, the exit watcher, the test hooks),
 the Diagnostics panel (`CommandKind::Diagnostics`, `osmena-chrome/src/diagnostics.rs`),
@@ -1074,7 +1074,7 @@ no minimum height). A notice names the report's path in full
 through the installed hook (`diagnostics/panic.rs`).
 
 Titles, by the owner's decision of 2026-12-03: no title text is recorded.
-The address rule of `d49a92f`, which was never pushed, is removed with its
+The address rule of `d49a92f` is removed with its
 constants and tests, since it missed forms and hid ordinary titles. The
 snapshot, the run log, the reports and the panel hold a tab's title as its
 length (`tab <id> <address> (title: <n> characters)`); a window of the process
@@ -1094,7 +1094,7 @@ osmena-xtask 6; with `osmena-shell/test-hooks`, osmena-shell 332 passed and 3
 ignored; `cargo test -p osmena-chrome sheet -- --ignored`: 7 passed. The two
 code commits after `bfcf26e` are `3dbf47b` (the quit lines as one tested
 function) and `a219247` (the recorder's refusal of the page-text target below
-warn); they, and the commits from `d49a92f` on, are not pushed.
+warn); they, and the commits from `d49a92f` on, are on `main` below `a98be7b`, which was pushed on 2026-12-03 (CI run 47146449406).
 
 **Run** (titles, 2026-12-03, on the Mac): Nautilus, the browser on Chromium,
 ran its scripted runs against a bundle built against `bfcf26e`. Its diagnostics
@@ -1109,9 +1109,9 @@ exit 0, 91 checks, both quit lines on stderr in their forms, none of its four
 markers in any file of any launch's diagnostics folder, and no `web_page_text`
 line in any run log.
 
-**Not run**: anything by hand; the Diagnostics panel's tab row by eye (no
+**Not run**: anything by hand (the checklist given on 2026-12-03 is not yet performed; see **Not verified**); the Diagnostics panel's tab row by eye (no
 sheet shows the Tabs section); the other browser; Windows, which is checked by
-CI only and was not pushed at the time of writing.
+CI only (osmena run 47146449406; Nautilus run 47155479140), and no browser has been run there.
 
 **Verified**: at `0dca1fa` (the code commits before it are `6765133` for the
 chrome and `c965fab` for the shell; the commits after it change only these
@@ -1143,16 +1143,53 @@ post-mortem 10.3 s after a `kill -9`, with no restart; an induced wedge
 healed 153 ms after it formed, by the confirming check woken through
 `capture_deadline`.
 
-**Not verified**: anything by hand. A panic in an engine's own callback has
-not been run. The status area's geometry was measured in the test rig
-(egui's layout), not on a display, and the closing rule has not been seen
-by forcing a fault in a real window's teardown. A real wedge healed after a
-real menu or dialog, and a pointer-starved report on a real pointer, have
-not been seen: the scripted runs have no pointer. Windows code (the
-watcher's job-object breakaway, the stubs in `diagnostics/system.rs`, the
-Windows chord) is checked by CI only: CI passed on both systems at
-`ce967e7`, and the commits after it were not pushed at the time of writing.
-The other browser on its engine is not built.
+**Verified at `a98be7b`** (2026-12-03, on the Mac: Apple silicon, macOS 15.5,
+CEF 156; the test plan `docs/test-plans/2026-12-02-diagnostics.md` gives each
+criterion's check): `cargo fmt --all --check` and clippy with `-D warnings`
+clean; `cargo test --workspace --features osmena-engine/glutin`: osmena-core
+383 passed, osmena-chrome 345 passed and 7 ignored, osmena-shell 327 passed and
+3 ignored (332 passed with `osmena-shell/test-hooks`), osmena-engine 7,
+osmena-xtask 6. osmena's CI is green on macOS and Windows at `a98be7b` (run
+47146449406). Nautilus at `e10c884`, pinned to `a98be7b`, was pushed on the
+owner's word and released as build 109 (CI run 47155479140: macos-15,
+macos-15-intel and windows-2025 green, with the three package jobs and the
+release); from that build on, the installed browser has its `diagnostics/`
+directory. The scripted run (`nautilus/ci/diagnostics/run.sh` on the
+`test-hooks` bundle built at Nautilus `f970354`: exit 0, `RESULT PASS`, 91
+checks, no failure) left, per launch: `wedge` (show at 8 s, save at 10 s) an
+input-wedge incident healed within the run and a saved report that lists it;
+`panic` a panic report with its backtrace and phase, the browser going on to
+its `--exit-after` and the profile reopened; `block` (20 s) a hang report on
+disk before the block ended, with both samples by the exit; `kill` (`kill -9`)
+a post-mortem 10.2 s after the kill, with no restart; `stall` (a 5 s block that
+ends) a stall incident with its length, its phase and its sample. Measured
+with no one at the keyboard: the plain bundle for 90 s on four busy sites,
+with no extension and the default `RUST_LOG`, wrote 15,864 bytes in 306 lines,
+none of them in the 80 s between its first 10 s and the quit; a test extension
+hammering the bridge for 160 s wrote 64,512 bytes in 694 lines, about 4.3 lines
+a second and about 1.45 MB an hour, 84% of it from the `log` source. One
+unbuffered append of 160 bytes took a median of 0.96 µs (99.9th percentile
+15.9 µs, worst of 200,000 3.4 ms).
+
+**Not verified**: by hand, nothing. The checklist of twelve steps given to the
+owner on 2026-12-03 has not been performed: (1) the chord on a page that takes
+every key; (2) the chord in the keymap editor; (3) the panel worked by keys
+alone; (4) its four actions (the pointer test, Save, Copy, Show folder); (5)
+Reset input; (6) full screen; (7) the View and window menus; (8) a real
+right-click menu and the release after it; (9) a page that stops responding,
+Wait; (10) the same page, Stop; (11) a clean quit by Cmd+Q; (12) a profile
+reopened after an induced panic, by eye. Also not seen: the run log's size in a
+run with a person at the keyboard (the figures above are from runs with no
+one at it). A panic in an engine's own callback has not been run. The status
+area's geometry was measured in the test rig (egui's layout), not on a
+display, and the closing rule has not been seen by forcing a fault in a real
+window's teardown. A real wedge healed after a real menu or dialog, and a
+pointer-starved report on a real pointer, have not been seen: the scripted
+runs have no pointer. Windows code (the watcher's job-object breakaway, the
+stubs in `diagnostics/system.rs`, the Windows chord) is checked by CI only:
+CI built, tested and packaged it on both systems at `a98be7b` and for Nautilus
+at `e10c884` (run 47155479140), and no browser has been run there. Paladin,
+the other browser, is not built against this osmena.
 
 **Left, and known**:
 
@@ -1196,9 +1233,28 @@ The other browser on its engine is not built.
   nothing is healed and no starvation is recorded.
 - A stall's sample is taken only when one is due, so not every stall has
   a sample file.
+- The run log grows by about 1.45 MB an hour while an extension talks
+  constantly (a test extension, 160 s); ordinary browsing wrote 15,864 bytes
+  in a 90 s run, and a long day of the extension's rate would be 10 to 15 MB,
+  against the design's "a few megabytes a day". The place to change it is the
+  recorder's rule for the bridge's two debug targets
+  (`osmena-shell/src/diagnostics/logger.rs`, `records`); no real extension
+  has been measured.
 
 When the owner reports a freeze or a dead mouse, read the newest file in
-`<data dir>/diagnostics/` first.
+`diagnostics/` in the brand's data directory (beside `profiles/` and
+`updates/`) first: `~/Library/Application Support/Nautilus/diagnostics/` for
+the installed browser. That is a `<time>-<kind>.md` report if the browser wrote
+one (`panic`, `hang`, `pointer-starved`, `input-wedge`, `tab-crashed`,
+`tab-unresponsive`, `engine-error` or `requested`), else the newest
+`run-*-post-mortem.md`, else the tail of the newest `run-*.log`. The
+directory's `README.md` says what each file is. The design's "Reading the
+first report of the dead mouse" (`docs/design-plans/2026-12-02-diagnostics.md`)
+says how to tell the three cases apart: events that never arrived, events
+routed to the wrong place, events the page ignored.
+
+The test plan, `docs/test-plans/2026-12-02-diagnostics.md`, records each
+criterion's check; the hand steps it names are not yet performed.
 
 ## Status and handoff (2026-12-01, the bookmark popover's hang)
 
