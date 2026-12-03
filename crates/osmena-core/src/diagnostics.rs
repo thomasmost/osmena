@@ -8,8 +8,11 @@
 //! fragment ([`page_address`]), and typed text is never recorded at all
 //! (no type below has a place for it).
 
+use std::fmt::{self, Write as _};
 use std::path::PathBuf;
 use std::time::Duration;
+
+use url::Url;
 
 use crate::model::{FolderId, TabId, WindowId};
 
@@ -357,3 +360,270 @@ pub const LOG_TAIL: usize = 400;
 /// The label of the fact, in `TabFacts::state`, that names a tab's
 /// folder by its id's number. The stale-folder-list rule reads it.
 pub const FOLDER_FACT: &str = "folder";
+
+impl IncidentKind {
+    /// The kind as a file name and a journal line spell it.
+    pub fn slug(self) -> &'static str {
+        match self {
+            IncidentKind::Panic => "panic",
+            IncidentKind::Hang => "hang",
+            IncidentKind::Stall => "stall",
+            IncidentKind::PostMortem => "post-mortem",
+            IncidentKind::TabCrashed => "tab-crashed",
+            IncidentKind::TabUnresponsive => "tab-unresponsive",
+            IncidentKind::EngineError => "engine-error",
+            IncidentKind::PointerStarved => "pointer-starved",
+            IncidentKind::InputWedge => "input-wedge",
+            IncidentKind::Requested => "requested",
+        }
+    }
+
+    /// Whether an incident of this kind is written up. A stall is a
+    /// journal line and a sample only.
+    pub fn has_report(self) -> bool {
+        self != IncidentKind::Stall
+    }
+}
+
+/// `YYYYMMDD-HHMMSS` in UTC for a Unix time: how run logs and reports
+/// are named, so that names sort by time.
+pub fn stamp(unix: u64) -> String {
+    let days = unix / 86_400;
+    let rest = unix % 86_400;
+    // Civil date from days since 1970-01-01 (Howard Hinnant's
+    // `civil_from_days`), on years that begin in March.
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    )
+}
+
+/// `<stamp>-<kind>.md`.
+pub fn report_file_name(kind: IncidentKind, at_unix: u64) -> String {
+    format!("{}-{}.md", stamp(at_unix), kind.slug())
+}
+
+/// `run-<stamp>-<pid>.log`.
+pub fn run_log_name(start_unix: u64, pid: u32) -> String {
+    format!("run-{}-{pid}.log", stamp(start_unix))
+}
+
+/// A page's address as it may be recorded: without query, fragment and
+/// credentials. An address that is its own content (`data:`,
+/// `javascript:`) keeps only its scheme.
+pub fn page_address(url: &Url) -> String {
+    if matches!(url.scheme(), "data" | "javascript") {
+        return format!("{}:", url.scheme());
+    }
+    let mut bare = url.clone();
+    bare.set_query(None);
+    bare.set_fragment(None);
+    // Refused for an address with no host, which has none to drop.
+    let _ = bare.set_username("");
+    let _ = bare.set_password(None);
+    bare.to_string()
+}
+
+/// The name of a value's variant (or of its type, for a struct), from
+/// its `Debug` form, without formatting anything the value carries: a
+/// command or an event is journaled by name, never with its payload.
+pub fn variant_name(value: &impl fmt::Debug) -> String {
+    /// Takes the leading identifier and refuses the rest, which ends
+    /// the formatting there.
+    struct Name(String);
+    impl fmt::Write for Name {
+        fn write_str(&mut self, text: &str) -> fmt::Result {
+            for character in text.chars() {
+                if character.is_alphanumeric() || character == '_' {
+                    self.0.push(character);
+                } else {
+                    return Err(fmt::Error);
+                }
+            }
+            Ok(())
+        }
+    }
+    let mut name = Name(String::new());
+    let _ = write!(name, "{value:?}");
+    name.0
+}
+
+/// A length of time for a reader: `340 ms`, `2.4 s`, `3 min 12 s`,
+/// `2 h 1 min`.
+pub fn span(length: Duration) -> String {
+    let millis = length.as_millis();
+    let secs = length.as_secs();
+    if millis < 1_000 {
+        format!("{millis} ms")
+    } else if secs < 60 {
+        format!("{:.1} s", length.as_secs_f64())
+    } else if secs < 3_600 {
+        format!("{} min {} s", secs / 60, secs % 60)
+    } else {
+        format!("{} h {} min", secs / 3_600, secs % 3_600 / 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url(s: &str) -> Url {
+        Url::parse(s).expect("test URL parses")
+    }
+
+    #[test]
+    fn a_page_address_loses_its_query_its_fragment_and_its_credentials() {
+        assert_eq!(
+            page_address(&url("https://user:secret@docs.example/a/b?token=abc#frag")),
+            "https://docs.example/a/b"
+        );
+        assert_eq!(
+            page_address(&url("http://127.0.0.1:8080/x?y")),
+            "http://127.0.0.1:8080/x"
+        );
+    }
+
+    #[test]
+    fn an_address_without_a_host_keeps_what_names_the_page() {
+        assert_eq!(page_address(&url("about:blank")), "about:blank");
+        assert_eq!(
+            page_address(&url("file:///Users/me/page.html?x#y")),
+            "file:///Users/me/page.html"
+        );
+        assert_eq!(
+            page_address(&url("view-source:https://a.example/p?q=1")),
+            "view-source:https://a.example/p"
+        );
+    }
+
+    #[test]
+    fn an_address_that_is_its_own_content_keeps_only_its_scheme() {
+        assert_eq!(page_address(&url("data:text/html,<p>secret</p>")), "data:");
+        assert_eq!(page_address(&url("javascript:alert(1)")), "javascript:");
+    }
+
+    #[test]
+    fn a_variant_is_named_without_what_it_carries() {
+        #[derive(Debug)]
+        #[allow(dead_code)]
+        enum Sample {
+            Unit,
+            Tuple(u32, String),
+            Named { tab: u32, text: String },
+        }
+        #[derive(Debug)]
+        #[allow(dead_code)]
+        struct Plain {
+            a: u32,
+        }
+        assert_eq!(variant_name(&Sample::Unit), "Unit");
+        assert_eq!(variant_name(&Sample::Tuple(7, "typed".into())), "Tuple");
+        assert_eq!(
+            variant_name(&Sample::Named {
+                tab: 1,
+                text: "typed".into()
+            }),
+            "Named"
+        );
+        assert_eq!(variant_name(&Plain { a: 1 }), "Plain");
+    }
+
+    #[test]
+    fn naming_a_variant_formats_nothing_it_carries() {
+        struct Loud;
+        impl std::fmt::Debug for Loud {
+            fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                panic!("formatted")
+            }
+        }
+        #[derive(Debug)]
+        #[allow(dead_code)]
+        enum Holder {
+            With(Loud),
+        }
+        assert_eq!(variant_name(&Holder::With(Loud)), "With");
+    }
+
+    #[test]
+    fn a_stamp_is_the_utc_date_and_time_in_digits() {
+        assert_eq!(stamp(0), "19700101-000000");
+        assert_eq!(stamp(951_782_400), "20000229-000000");
+        assert_eq!(stamp(1_796_225_487), "20261202-153127");
+    }
+
+    #[test]
+    fn files_are_named_after_their_time_and_kind() {
+        assert_eq!(
+            report_file_name(IncidentKind::InputWedge, 0),
+            "19700101-000000-input-wedge.md"
+        );
+        assert_eq!(run_log_name(0, 64021), "run-19700101-000000-64021.log");
+    }
+
+    #[test]
+    fn every_kind_has_its_own_slug_and_only_a_stall_has_no_report() {
+        const ALL_KINDS: [IncidentKind; 10] = [
+            IncidentKind::Panic,
+            IncidentKind::Hang,
+            IncidentKind::Stall,
+            IncidentKind::PostMortem,
+            IncidentKind::TabCrashed,
+            IncidentKind::TabUnresponsive,
+            IncidentKind::EngineError,
+            IncidentKind::PointerStarved,
+            IncidentKind::InputWedge,
+            IncidentKind::Requested,
+        ];
+        let slugs: Vec<&str> = ALL_KINDS.iter().map(|kind| kind.slug()).collect();
+        assert_eq!(
+            slugs,
+            [
+                "panic",
+                "hang",
+                "stall",
+                "post-mortem",
+                "tab-crashed",
+                "tab-unresponsive",
+                "engine-error",
+                "pointer-starved",
+                "input-wedge",
+                "requested",
+            ]
+        );
+        let mut distinct = slugs.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), slugs.len());
+        let without_report: Vec<IncidentKind> = ALL_KINDS
+            .into_iter()
+            .filter(|kind| !kind.has_report())
+            .collect();
+        assert_eq!(without_report, [IncidentKind::Stall]);
+    }
+
+    #[test]
+    fn a_span_reads_in_the_unit_that_fits() {
+        assert_eq!(span(Duration::from_millis(340)), "340 ms");
+        assert_eq!(span(Duration::from_millis(2400)), "2.4 s");
+        assert_eq!(span(Duration::from_secs(59)), "59.0 s");
+        assert_eq!(span(Duration::from_secs(192)), "3 min 12 s");
+        assert_eq!(span(Duration::from_secs(7260)), "2 h 1 min");
+    }
+}
