@@ -1430,6 +1430,13 @@ fn a_bookmark_chip_drag_ended_with_no_drop_moves_nothing_when_the_release_comes(
     });
 }
 
+/// The status area's height for one line of text, with or without its
+/// dismiss button: 36 points, the row a label and the glyph button made at
+/// commit 77d6656. Measured there with the same rig (a notice "Restarted."
+/// and a plain status "Done." both gave an area of 36 points, from y 264 to
+/// 300 in a 300-point window, with the text centred at y 282).
+const STATUS_ONE_LINE_HEIGHT: f32 = 36.0;
+
 /// Where the status area was drawn this frame, if it was.
 fn status_area(rig: &Rig) -> Option<Rect> {
     rig.ctx
@@ -1455,8 +1462,8 @@ fn a_notice_is_drawn_in_the_status_area_until_dismissed() {
                 .any(|(_, text, _)| *text == squeezed(notice)),
             "the notice's words are painted"
         );
-        // The model's side of the dismissal (the button's click is the same
-        // `popup_glyph_button` every dismissible status has), then a frame
+        // The model's side of the dismissal (the button's click sends the
+        // command `dismiss_button` was given), then a frame
         // whose notice is what the model holds: the words are gone.
         rig.browser.notice = rig.notice.clone();
         dispatch(&mut rig.browser, &Command::DismissNotice);
@@ -1580,6 +1587,58 @@ fn a_long_engine_error_wraps_inside_the_window_at_the_smallest_window() {
 }
 
 #[test]
+fn a_long_engine_error_of_ordinary_words_wraps_only_at_spaces() {
+    within_limit(|| {
+        let words = "the page could not be shown because the connection to the server was reset while the document was still arriving from the network, so the browser stopped loading it and kept the address of the page in the tab until the next attempt, which the user may make by hand at any time after reading this message";
+        let error = format!("Engine error: {words}");
+        for size in [Vec2::new(400.0, 300.0), Vec2::new(900.0, 600.0)] {
+            let mut rig = Rig::with_size(2, size);
+            rig.engine_error = Some(words.to_string());
+            settled(&mut rig);
+            let rows = galley_rows(&rig, &error).expect("the error is painted");
+            assert!(rows.len() >= 2, "at {size:?} the error wraps: {rows:?}");
+            assert!(
+                no_word_split(&rows),
+                "at {size:?} no row breaks inside a word: {rows:?}"
+            );
+            status_fits_the_window(&mut rig, size, &error, &Command::DismissEngineError);
+        }
+    });
+}
+
+#[test]
+fn a_word_with_no_space_is_broken_inside_the_status_area() {
+    within_limit(|| {
+        let word = "x".repeat(150);
+        let mut rig = Rig::with_size(2, Vec2::new(400.0, 300.0));
+        rig.engine_error = Some(word.clone());
+        status_fits_the_window(
+            &mut rig,
+            Vec2::new(400.0, 300.0),
+            &format!("Engine error: {word}"),
+            &Command::DismissEngineError,
+        );
+    });
+}
+
+/// The box of the painted text `text`: where its galley is, and its size.
+fn text_box(rig: &Rig, text: &str) -> Option<Rect> {
+    rig.shapes.iter().find_map(|clipped| match &clipped.shape {
+        egui::Shape::Text(shape) => {
+            let shown: String = shape
+                .galley
+                .rows
+                .iter()
+                .map(|placed| placed.row.text())
+                .collect();
+            (squeezed(&shown) == squeezed(text))
+                .then(|| Rect::from_min_size(shape.pos, shape.galley.size()))
+        }
+        _ => None,
+    })
+}
+
+#[test]
 fn a_short_notice_stays_on_one_line() {
     within_limit(|| {
         let mut rig = Rig::with_size(2, Vec2::new(400.0, 300.0));
@@ -1587,6 +1646,55 @@ fn a_short_notice_stays_on_one_line() {
         settled(&mut rig);
         let rows = galley_rows(&rig, "Restarted.").expect("the notice is painted");
         assert_eq!(rows.len(), 1, "a short notice is one line: {rows:?}");
+        let text = text_box(&rig, "Restarted.").expect("the notice's box is painted");
+        let button = drawn_at(
+            &rig,
+            Id::new(("status-dismiss", WINDOW)),
+            "the dismiss button",
+        );
+        assert!(
+            (text.center().y - button.center().y).abs() <= 0.5,
+            "the text {text:?} is centred beside the button {button:?}"
+        );
+        let area = status_area(&rig).expect("the status area is drawn");
+        assert_eq!(area.height(), STATUS_ONE_LINE_HEIGHT, "{area:?}");
+    });
+}
+
+#[test]
+fn a_short_engine_error_stays_on_one_line() {
+    within_limit(|| {
+        let mut rig = Rig::with_size(2, Vec2::new(400.0, 300.0));
+        rig.engine_error = Some("Oops.".to_string());
+        settled(&mut rig);
+        let text = text_box(&rig, "Engine error: Oops.").expect("the error's box is painted");
+        let button = drawn_at(
+            &rig,
+            Id::new(("status-dismiss", WINDOW)),
+            "the dismiss button",
+        );
+        assert!(
+            (text.center().y - button.center().y).abs() <= 0.5,
+            "the text {text:?} is centred beside the button {button:?}"
+        );
+        let area = status_area(&rig).expect("the status area is drawn");
+        assert_eq!(area.height(), STATUS_ONE_LINE_HEIGHT, "{area:?}");
+    });
+}
+
+#[test]
+fn a_plain_status_with_no_button_keeps_its_one_line_height() {
+    within_limit(|| {
+        let mut rig = Rig::with_size(2, Vec2::new(400.0, 300.0));
+        rig.browser.windows[0].tabs[0].status = "Done.".to_string();
+        settled(&mut rig);
+        let text = text_box(&rig, "Done.").expect("the status's box is painted");
+        let area = status_area(&rig).expect("the status area is drawn");
+        assert!(
+            (text.center().y - area.center().y).abs() <= 0.5,
+            "the text {text:?} is centred in the area {area:?}"
+        );
+        assert_eq!(area.height(), STATUS_ONE_LINE_HEIGHT, "{area:?}");
     });
 }
 

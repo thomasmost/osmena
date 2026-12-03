@@ -1914,14 +1914,19 @@ pub fn draw(
             .interactable(dismiss.is_some())
             .show(ui.ctx(), |ui| {
                 frame.show(ui, |ui| {
-                    ui.horizontal_top(|ui| {
-                        let beside = if dismiss.is_some() {
-                            POPUP_SMALL_ACTION + ui.spacing().item_spacing.x
-                        } else {
-                            0.0
-                        };
-                        let width = (screen.width() - frame_side - beside).max(1.0);
-                        status_text(ui, &text, width, screen.height());
+                    let beside = if dismiss.is_some() {
+                        POPUP_SMALL_ACTION + ui.spacing().item_spacing.x
+                    } else {
+                        0.0
+                    };
+                    let width = (screen.width() - frame_side - beside).max(1.0);
+                    let galley = status_galley(ui, &text, width);
+                    // One line sits centred beside the dismiss button, as
+                    // a label did; a wrapped text keeps the button at the
+                    // top of its first row.
+                    let wrapped = galley.rows.len() > 1;
+                    let row = |ui: &mut Ui| {
+                        status_text(ui, galley, width, screen.height());
                         if let Some(dismiss) = dismiss
                             && dismiss_button(ui, window.id)
                                 .on_hover_text("Dismiss")
@@ -1929,7 +1934,12 @@ pub fn draw(
                         {
                             commands.push(dismiss);
                         }
-                    });
+                    };
+                    if wrapped {
+                        ui.horizontal_top(row);
+                    } else {
+                        ui.horizontal(row);
+                    }
                 });
             });
     }
@@ -5526,19 +5536,27 @@ fn paint_glyph_button(
     response
 }
 
-/// The status text: wrapped to `width` points, broken inside a word where
-/// no space allows it (a path has none), so that no part of it is cut. At
-/// most half the window's height is shown; past that it scrolls, and its
-/// scroll bar is hidden so that the text keeps the width it was given.
-fn status_text(ui: &mut Ui, text: &str, width: f32, window_height: f32) {
+/// The status text laid out to `width` points: it wraps at word boundaries,
+/// and a word too long for a line (a path) is broken where it must be, so
+/// that no part of it is cut.
+fn status_galley(ui: &Ui, text: &str, width: f32) -> std::sync::Arc<egui::Galley> {
     let font = egui::TextStyle::Small.resolve(ui.style());
     let color = ui.visuals().text_color();
-    let mut job = egui::text::LayoutJob::simple(text.to_string(), font, color, width);
-    job.wrap.break_anywhere = true;
-    let galley = ui.painter().layout_job(job);
+    let job = egui::text::LayoutJob::simple(text.to_string(), font, color, width);
+    ui.painter().layout_job(job)
+}
+
+/// Shows `galley` (see [`status_galley`]). At most half the window's height
+/// is shown; past that it scrolls, and its scroll bar is hidden so that the
+/// text keeps the width it was given.
+fn status_text(ui: &mut Ui, galley: std::sync::Arc<egui::Galley>, width: f32, window_height: f32) {
+    let color = ui.visuals().text_color();
     egui::ScrollArea::vertical()
         .max_width(width)
         .max_height(window_height / 2.0)
+        // A scroll area is at least 64 points high by default, which made
+        // one line of text a taller row than the label it replaced.
+        .min_scrolled_height(0.0)
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .show(ui, |ui| {
             let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
