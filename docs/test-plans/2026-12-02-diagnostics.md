@@ -1,7 +1,7 @@
 # Diagnostics: test plan and results
 
 Written on 2026-12-03 against osmena `a98be7b` and nautilus `e10c884` (pushed as build 109).
-Design: `docs/design-plans/2026-12-02-diagnostics.md`. Plan: `docs/implementation-plans/2026-12-02-diagnostics/`.
+Design: `docs/design-plans/2026-12-02-diagnostics.md`. The implementation plan is not in the repository; the hand checklist it held is reproduced in "The hand checklist" below.
 
 Coverage: 49 criteria. 44 held by an automated test (10 of them also by a scripted launch); 4 by the scripted run only (AC7.1 to AC7.4); 0 seen by hand; 1 not checked at all (AC6.7). Nineteen criteria also name a hand step that is not yet performed, and their hand part is not checked. Five criteria have a part that no test holds (AC3.10's event-to-report wiring for its three kinds, AC4.4's copy to the clipboard and opening of the folder in the shell, AC5.1's one-second figure, AC5.2's reconciliation after a menu, AC6.2's exit code); see "Not checked, and why".
 
@@ -9,7 +9,7 @@ Coverage: 49 criteria. 44 held by an automated test (10 of them also by a script
 
 - **Automated:** osmena `cargo test --workspace --features osmena-engine/glutin`: osmena-core 383 passed; osmena-chrome 345 passed, 7 ignored; osmena-shell 327 passed, 3 ignored (332 with `osmena-shell/test-hooks`); osmena-engine 7; osmena-xtask 6. Clippy with `-D warnings` and `cargo fmt --all --check` clean. osmena's CI green on macOS and Windows at `a98be7b` (run 47146449406). Nautilus at `e10c884`: `cargo test --workspace` 463 passed (nautilus-engine) and 3 (xtask); `cargo test --workspace --all-features` 477 passed (nautilus-engine) and 3 (xtask); clippy clean with and without `--all-features`. Nautilus's CI green on macos-15, macos-15-intel and windows-2025, with its packaging and release (run 47155479140).
 - **Scripted run:** `nautilus/ci/diagnostics/run.sh` on the `test-hooks` bundle built at Nautilus `f970354` against osmena `a98be7b` (`e10c884`, the released revision, fixed the Windows test that failed in the run of `f970354`), Apple silicon, macOS 15.5, CEF 156, five launches on scratch `--data-dir`s: `wedge` (fault `wedge@4,show@8,save@10`), `panic`, `block` (a 20 s block), `kill` (`kill -9`) and `stall` (a 5 s block that ends). Result: exit 0, `RESULT PASS`, 91 PASS lines and no FAIL.
-- **By hand:** not yet performed. The checklist of `docs/implementation-plans/2026-12-02-diagnostics/phase_08.md`, Task 3, was given to the owner on 2026-12-03; the release was pushed before it. No step has been performed, so no hand check passes.
+- **By hand:** not yet performed. The hand checklist below was given to the owner on 2026-12-03; the release was pushed before it. No step has been performed, so no hand check passes.
 - **Not run anywhere:** Windows beyond CI's build, tests and packaging (no browser was run there); Linux; Paladin (not built against this osmena).
 
 ## Prerequisites to repeat it
@@ -20,7 +20,7 @@ Coverage: 49 criteria. 44 held by an automated test (10 of them also by a script
 
 ## The criteria
 
-"Test" is a unit test or a test in the chrome's rig. "Scripted" is a launch of `ci/diagnostics/run.sh`. "Hand" is a step of `phase_08.md`, Task 3. Test names are the paths cargo prints, prefixed with their crate (`osmena_shell`, `osmena_chrome`, `osmena_core`, `nautilus_engine`).
+"Test" is a unit test or a test in the chrome's rig. "Scripted" is a launch of `ci/diagnostics/run.sh`. "Hand" is a step of the hand checklist below. Test names are the paths cargo prints, prefixed with their crate (`osmena_shell`, `osmena_chrome`, `osmena_core`, `nautilus_engine`).
 
 ### diagnostics.AC1: The recording
 
@@ -106,9 +106,126 @@ Coverage: 49 criteria. 44 held by an automated test (10 of them also by a script
 | AC7.3 | A 20 s block: a hang report before it ends, both samples by the exit | Scripted `block` | scripted `block`: "block: the hang report is written before the block can end", "block: both samples are on disk by the exit", "block: the report has the phase and both samples' stacks" | pass (scripted) |
 | AC7.4 | `kill -9`: a post-mortem within 30 s with no new start | Scripted `kill` | scripted `kill`: "kill: a post-mortem was written within 30 s" (it appeared 10.2 s after the kill), "kill: the browser was not started again" | pass (scripted) |
 
+## The hand checklist
+
+The checks a person makes by hand, in the Mac's real windows. Each step says what to do, what to see, and what to read afterwards. Steps 1 to 11 are one session with the plain bundle, which stays open between them. Step 12 is a second session with the bundle built with test hooks.
+
+Setup. `<scratch>` is a scratch directory the person chooses; write its absolute path out in every command. From the Nautilus checkout:
+
+```bash
+mkdir -p "<scratch>/diag-hand/data"
+```
+
+Save this as `<scratch>/diag-hand/keys.html`, a page that takes every key:
+
+```html
+<!doctype html>
+<meta charset="utf-8">
+<title>Takes every key</title>
+<body style="font: 16px system-ui; margin: 3em">
+<h1>This page cancels every key</h1>
+<p>Click here first so the page has the keyboard. Keys seen: <b id="n">0</b></p>
+<p id="last"></p>
+<textarea rows="4" cols="50" placeholder="a field, for the focus"></textarea>
+<script>
+  let n = 0;
+  addEventListener("keydown", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    n += 1;
+    document.getElementById("n").textContent = n;
+    document.getElementById("last").textContent =
+      "last: " + (e.metaKey ? "Cmd+" : "") + (e.ctrlKey ? "Ctrl+" : "") +
+      (e.altKey ? "Opt+" : "") + (e.shiftKey ? "Shift+" : "") + e.code;
+  }, true);
+</script>
+```
+
+The plain bundle, `target/release/Nautilus.app/Contents/MacOS/Nautilus` (steps 1 to 11), built with `cargo xtask bundle-mac`:
+
+```bash
+RUST_LOG=info,nautilus_engine=debug \
+  target/release/Nautilus.app/Contents/MacOS/Nautilus \
+  --data-dir "<scratch>/diag-hand/data" --profile hand \
+  "file://<scratch>/diag-hand/keys.html" https://example.com/ https://example.org/
+```
+
+The test-hooks bundle, `target/release/Nautilus-hooks.app/Contents/MacOS/Nautilus` (step 12), built with `cargo xtask bundle-mac --features test-hooks` and kept apart from the plain one:
+
+```bash
+RUST_LOG=info OSMENA_TEST_FAULT=panic@12 \
+  target/release/Nautilus-hooks.app/Contents/MacOS/Nautilus \
+  --data-dir "<scratch>/diag-hand/data" --profile hand
+```
+
+In every step, `D` is `<scratch>/diag-hand/data/Nautilus/diagnostics`, and "the run log" is the newest `D/run-*.log`. Find lines with grep; do not read the whole log.
+
+**Session A: the plain bundle (steps 1 to 11)**
+
+1. **The chord on a page that takes every key (AC4.1, AC4.2).**
+   Do: on the "Takes every key" tab, click the page and type a few letters (the counter rises). Press Shift+Opt+Cmd+D.
+   See: the Diagnostics panel opens over the window. The page's counter did not rise for the D, and its "last:" line does not read `Cmd+Opt+Shift+KeyD`. Press the chord again: the panel closes.
+   Then read: the run log has the line `command ShowDiagnostics` twice under the source `profile:hand`. Commands are logged by the profile that ran them; on macOS this chord arrives through the menu bar, so no key line precedes it. The log has no line that names an unmodified key (AC1.4): `grep -n "command ShowDiagnostics" <run log>`.
+
+2. **The chord can be changed (AC4.1).**
+   Do: Cmd+, for the settings window; in the shortcut editor, find the row "Diagnostics".
+   See: the row exists and shows Shift+Opt+Cmd+D. Changing it is optional; if it is changed, change it back.
+
+3. **The panel without the pointer (AC4.3, AC4.8).**
+   Do: move the pointer off the window and leave it there for this step. Open the panel with the chord. Press Down several times, End, Home, Page Down and Page Up; press Enter on a section heading, then again; type a letter that is no action (X).
+   See: the focused row moves and stays visible; Enter opens and closes a section. Nothing reaches the page behind: its counter did not rise while the panel was open. Escape closes the panel.
+
+4. **The four actions (AC4.4, AC4.5).**
+   Do: with the panel open, move the pointer over the window, click twice anywhere and scroll a little (the pointer test). Press S, then C, then O.
+   See: the pointer test's counts of moves, presses and wheel steps rose, with what the system reports of the pointer beside them. After S the panel shows a path ending in `-requested.md`. After C nothing visible is required. After O a Finder window opens on the `diagnostics` folder.
+   Then read: `ls D` shows a `<stamp>-requested.md`. Its sections are in the order of AC2.1 (what happened, findings, earlier incidents, snapshot, journal tail, log tail, system reports), and its snapshot carries the pointer test's counts. Run `pbpaste | head -5` in a terminal straight after S (it shows the path) and after C (it shows the report's first lines).
+
+5. **Reset input (AC5.7).**
+   Do: with the panel open, press R.
+   See: the panel stays open (the reset leaves it and any prompt alone) and still answers its keys. The window answers the pointer and the keys afterwards.
+   Then read: `ls D` shows a `<stamp>-input-wedge.md` written by R, outside the limit of one a minute. The run log has `command ResetInput` and `action ResetInput` under `profile:hand`, and the incident line `input-wedge input reset on request`: `grep -n -E "ResetInput|input reset on request" <run log>`.
+
+6. **Full screen (AC4.6, AC5.4).**
+   Do: enter full screen (Ctrl+Cmd+F or the green button); press the chord; press Escape; press Cmd+T.
+   See: the panel is drawn in full screen and answers its keys. The Launch Panel is drawn in full screen, takes typing and closes on Escape. Leave full screen.
+
+7. **The two menus (AC4.7).**
+   Do: open the View menu in the menu bar, then the window menu (the "☰" button at the toolbar's right end).
+   See: each has "Diagnostics" with Shift+Opt+Cmd+D beside it. Picking it from either opens the panel.
+
+8. **A right-click menu, then a tab switch (AC5.1, AC5.2, AC1.1).**
+   Do: on the example.com tab, right-click the page. When the menu shows, press Escape (or click away) to dismiss it without a pick. Click the example.org tab, then click a link or a blank spot on that page, then click back on the first tab. Do it a second time, this time picking "Reload" from the menu.
+   See: after the menu, the first click anywhere does what a click should: the tab switches on the first click, and the page takes the click. Nothing is stuck.
+   Then read: in the run log under the window's source (`window:1`), for each of the two right clicks, in order: the press (`press Right (x, y) -> page tab <n>`), `menu open (page)`, `menu closed (page): nothing picked` (the second time it names the command picked), and then either `release Right (x, y) -> page tab <n>` or the incident line `input-wedge capture kept Right for the page after the system saw it go up (after the page's menu): released in view <n> (healed)`, with a `<stamp>-input-wedge.md` in `D`. Record which of the two it was. On macOS the page's menu opens on the press and the menu takes the release, so the incident is the expected one; a second one within the minute is an incident line with no second file. If neither follows the menu's closing, stop and report it: the capture was not healed (AC5.1). Grep: `grep -n -E "press Right|release Right|menu (open|closed)|capture kept" <run log>`.
+
+9. **A page that stops responding: Wait (AC6.6).**
+   Do: on the example.org tab, open the developer tools' console (right-click, Inspect) and run `while(true){}`. Wait about 20 seconds, clicking once on the page meanwhile (Chromium counts from input it cannot deliver).
+   See: a bar under the toolbar on that tab reading "This page isn't responding.", with Wait and Stop. The other tabs and the toolbar still answer. Click Wait: the bar goes and comes back about 15 seconds later while the loop still runs.
+   Then read: the run log has the incident line `tab-unresponsive tab <n> (https://example.org/) has stopped responding`, and `D` has a `<stamp>-tab-unresponsive.md`. A second bar within the minute adds an incident line and no second file.
+
+10. **A page that stops responding: Stop (AC6.6, AC3.10).**
+    Do: with the bar showing, click Stop.
+    See: the crash panel with Reload replaces the page. Reload brings the page back, and no bar remains.
+    Then read: `command EndUnresponsive` under `profile:hand`, then an incident line beginning `tab-crashed` in the run log, and a `<stamp>-tab-crashed.md` in `D`.
+
+11. **A clean quit (AC3.9, AC1.1).**
+    Do: Cmd+Q.
+    See: the browser quits at once.
+    Then read: the run log's last line is `# clean exit`; `ls D | grep post-mortem` prints nothing; `pgrep -fl diagnostics-watcher` prints nothing (the watcher went with the browser).
+
+**Session B: the test-hooks bundle (step 12)**
+
+12. **A profile reopened after a panic, with its tabs (AC6.1).**
+    Do: start the test-hooks launch line above and watch the window. Do nothing for 15 seconds; then use the window (switch tabs, type an address); then Cmd+Q. Run `echo $?` straight after the browser exits.
+    See: about 12 seconds in, the window closes and opens again by itself with the same three tabs (the session of steps 1 to 11, restored). The status area reads "This profile was restarted after a fault. A report was saved: <path>". The browser goes on working and quits cleanly.
+    Then read: `D` has a `<stamp>-panic.md` with the message (`TEST HOOK: an induced panic`), the place, a backtrace, and the line `Phase of the main thread: <phase>`. The run log has, in order, `test fault Panic` under `shell`, the `panic` incident line naming that file, and `profile "hand" faulted: …` and `profile "hand" reopened` under `shell`; it ends with `# clean exit`. The `TEST HOOK` lines are in the terminal's output and in the run log's `log` lines. The exit status is 0.
+    If the profile does not reopen, record exactly what happened and what the panic report and the run log say. That is a defect to fix, not one to note and pass over: Chromium may refuse the request context so soon after its close.
+
+After the steps, the owner is asked whether anything odd happened that the list did not ask about; the answer is recorded verbatim.
+
 ## By hand: what the owner saw
 
-One row per step of `phase_08.md`, Task 3, in order. The checklist was given to the owner on 2026-12-03. No step has been performed.
+One row per step of the hand checklist, in order. It was given to the owner on 2026-12-03. No step has been performed.
 
 | Step | Performed | What the owner saw | What the files show |
 |---|---|---|---|
@@ -152,6 +269,6 @@ Against "a few megabytes a day": ordinary browsing is far under it; an extension
 - AC3.10's event-to-report wiring for its three kinds: the recorder's tests cover the tab-crashed and engine-error reports and the per-minute limit, the unresponsive incident's line is tested, and no test holds the shell's turning of a crashed tab, an engine error or an unresponsive page into a report (`app.rs`, `trouble` and the `TabUnresponsive` arm): not checked.
 - A real `pointer-starved` wedge: the cause is unknown and cannot be induced; the check is held by its unit tests.
 - A native crash with an `.ips` file from the system: the reader is tested against a recorded file; no crash was induced.
-- Hand steps not yet performed, by number: 1 to 12 (the twelve steps of `phase_08.md`, Task 3). The criteria whose hand part waits on them: AC1.1, AC1.4, AC2.1, AC3.9, AC3.10, AC4.1 to AC4.8, AC5.1, AC5.2, AC5.4, AC5.7, AC6.1, AC6.6.
+- Hand steps not yet performed, by number: 1 to 12 (the twelve steps of the hand checklist). The criteria whose hand part waits on them: AC1.1, AC1.4, AC2.1, AC3.9, AC3.10, AC4.1 to AC4.8, AC5.1, AC5.2, AC5.4, AC5.7, AC6.1, AC6.6.
 - Criteria with a part that no test holds: AC3.10's event-to-report wiring for its three kinds, AC4.4's copy to the clipboard and opening of the folder, AC5.1's one-second figure, AC5.2's reconciliation after a menu and AC6.2's exit code (each a part of its criterion, listed above); AC6.7 (not checked at all).
 - From earlier scripted runs of 2026-12-03 (osmena `CLAUDE.md`, "Seen in a browser since"): a profile reopened 34 ms after an induced panic; an induced wedge healed after 153 ms. From this run: the hang report was on disk before the 20 s block ended (`block: the hang report is written before the block can end`); the post-mortem appeared 10.2 s after `kill -9` (`kill: the post-mortem appeared 10.2 s after the kill`).
