@@ -40,7 +40,7 @@ use crate::tab_drop::{
     DropTarget, Screen, WindowFrame, note_focus, tab_drop_target, torn_off_place, torn_off_screen,
 };
 use crate::update::{self, Updater};
-use crate::window::{BrowserWindow, DroppedTabs};
+use crate::window::{BrowserWindow, DroppedTabs, Noted};
 
 /// How long after a history change the file is written, so a run of
 /// page loads is saved once.
@@ -346,11 +346,12 @@ impl<E: Engine> ProfileApp<E> {
         format!("profile:{}", self.browser.profile.name)
     }
 
-    /// The last snapshot published, with this profile's part taken now:
-    /// the snapshot that a report written on the main thread carries. It
-    /// is the one snapshot the shell takes for a report on the main
-    /// thread, so a caller that needs one calls it, and a fact added to
-    /// it reaches every report.
+    /// The last snapshot published, with this profile's part taken now and
+    /// the system's list of the process's windows (macOS): the snapshot
+    /// that a report written on the main thread carries. It is the one
+    /// snapshot the shell takes for a report on the main thread, so a
+    /// caller that needs one calls it, and a fact added to it reaches
+    /// every report.
     pub(crate) fn fresh_snapshot(&self) -> Snapshot {
         let mut snapshot = diagnostics::last_snapshot().unwrap_or(Snapshot {
             uptime: diagnostics::uptime(),
@@ -365,7 +366,57 @@ impl<E: Engine> ProfileApp<E> {
             Some(place) => *place = mine,
             None => snapshot.profiles.push(mine),
         }
+        // The system's own list of this process's windows, with this
+        // profile's browser windows named. Main thread only, which every
+        // caller of this function is; asked for a report and for an open
+        // panel, never for the snapshot published every second.
+        let numbered: Vec<(isize, WindowId)> = self
+            .windows
+            .values()
+            .filter_map(|w| w.system_number().map(|n| (n, w.core_id())))
+            .collect();
+        snapshot.system_windows =
+            diagnostics::system::listed(diagnostics::system::pointer(), &numbered);
         snapshot
+    }
+
+    /// Record what the windows noted about their input: a report with a
+    /// fresh snapshot, or a journal line.
+    fn file_noted(&mut self) {
+        let mut noted = Vec::new();
+        for w in self.windows.values_mut() {
+            let source = format!("window:{}", w.core_id().0);
+            noted.extend(w.take_noted().into_iter().map(|n| (source.clone(), n)));
+        }
+        if noted.is_empty() {
+            return;
+        }
+        for (source, note) in noted {
+            match note {
+                Noted::Line(text) => diagnostics::journal(&source, text),
+                Noted::Report {
+                    kind,
+                    summary,
+                    detail,
+                    healed,
+                    forced,
+                } => {
+                    diagnostics::journal(&source, &summary);
+                    diagnostics::report(
+                        kind,
+                        &summary,
+                        ReportParts {
+                            detail,
+                            snapshot: Some(self.fresh_snapshot()),
+                            pointer_test: None,
+                            stacks: Vec::new(),
+                            healed,
+                            forced,
+                        },
+                    );
+                }
+            }
+        }
     }
 
     /// Something went wrong that deserves a report: an incident, and a
@@ -2552,6 +2603,7 @@ impl<E: Engine> ProfileApp<E> {
             next = repaint::earliest(next, w.tick_file_drag(&self.browser));
             next = repaint::earliest(next, w.redraw_deadline());
         }
+        self.file_noted();
         if let Some(sw) = self.settings_window.as_mut() {
             next = repaint::earliest(next, sw.redraw_deadline());
         }

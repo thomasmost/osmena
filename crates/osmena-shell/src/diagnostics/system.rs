@@ -172,10 +172,14 @@ fn pressed_mask() -> Option<usize> {
     None
 }
 
+/// The name a mouse button goes by in a snapshot and in a capture: its
+/// `Debug` spelling (`Left`, `Other(7)`), which the findings compare.
+pub(crate) fn button_name(button: MouseButton) -> String {
+    format!("{button:?}")
+}
+
 /// The mouse buttons the system reports down right now, whatever the
 /// event stream says. `None` where the system is not asked.
-// Called once a capture is reconciled with the system's buttons.
-#[allow(dead_code)]
 pub(crate) fn buttons_down() -> Option<Vec<MouseButton>> {
     pressed_mask().map(buttons_from_mask)
 }
@@ -183,8 +187,6 @@ pub(crate) fn buttons_down() -> Option<Vec<MouseButton>> {
 /// Where the system says the pointer is, in screen points from the
 /// bottom left of the main screen. Callable from any thread.
 #[cfg(target_os = "macos")]
-// Called once the pointer is asked for under a window.
-#[allow(dead_code)]
 pub(crate) fn pointer() -> Option<(f64, f64)> {
     use objc2::{class, msg_send};
     use objc2_foundation::NSPoint;
@@ -195,8 +197,6 @@ pub(crate) fn pointer() -> Option<(f64, f64)> {
 
 /// Elsewhere the system is not asked where the pointer is.
 #[cfg(not(target_os = "macos"))]
-// Called once the pointer is asked for under a window.
-#[allow(dead_code)]
 pub(crate) fn pointer() -> Option<(f64, f64)> {
     None
 }
@@ -235,8 +235,6 @@ pub(crate) fn window_under(_point: (f64, f64)) -> Option<isize> {
 
 /// The system's number for `window`. Main thread only.
 #[cfg(target_os = "macos")]
-// Called by the browser windows that name themselves to the system.
-#[allow(dead_code)]
 pub(crate) fn window_number(window: &winit::window::Window) -> Option<isize> {
     use objc2::msg_send;
     use objc2::runtime::AnyObject;
@@ -258,8 +256,6 @@ pub(crate) fn window_number(window: &winit::window::Window) -> Option<isize> {
 
 /// Elsewhere the system's window numbers are not asked for.
 #[cfg(not(target_os = "macos"))]
-// Called by the browser windows that name themselves to the system.
-#[allow(dead_code)]
 pub(crate) fn window_number(_window: &winit::window::Window) -> Option<isize> {
     None
 }
@@ -271,8 +267,6 @@ pub(crate) fn window_number(_window: &winit::window::Window) -> Option<isize> {
 /// id in its profile's model. Main thread only: it reads `NSApp` and its
 /// windows. Empty where the system is not asked.
 #[cfg(target_os = "macos")]
-// Called by the browser windows and the profile's snapshot.
-#[allow(dead_code)]
 pub(crate) fn listed(
     under: Option<(f64, f64)>,
     browser: &[(isize, WindowId)],
@@ -356,8 +350,6 @@ pub(crate) fn listed(
 
 /// Elsewhere the system lists no windows.
 #[cfg(not(target_os = "macos"))]
-// Called by the browser windows and the profile's snapshot.
-#[allow(dead_code)]
 pub(crate) fn listed(
     _under: Option<(f64, f64)>,
     _browser: &[(isize, WindowId)],
@@ -461,6 +453,28 @@ Total number in stack (recursive counted multiple, when >=5):
         // The test harness's main thread is waiting for this test.
         let main = main.expect("the main thread's part");
         assert!(main.contains("com.apple.main-thread"), "{main}");
+    }
+
+    /// The system's buttons and a capture's are one spelling: both are
+    /// named by `button_name`, and the mask's five are its first five.
+    #[test]
+    fn the_system_and_the_capture_spell_a_button_alike() {
+        let buttons = [
+            MouseButton::Left,
+            MouseButton::Right,
+            MouseButton::Middle,
+            MouseButton::Back,
+            MouseButton::Forward,
+            MouseButton::Other(7),
+        ];
+        for button in buttons {
+            assert_eq!(button_name(button), format!("{button:?}"));
+        }
+        let from_mask: Vec<String> = buttons_from_mask(0b11111)
+            .into_iter()
+            .map(button_name)
+            .collect();
+        assert_eq!(from_mask, ["Left", "Right", "Middle", "Back", "Forward"]);
     }
 
     #[test]

@@ -21,8 +21,8 @@ use osmena_chrome::routing::{
 };
 use osmena_chrome::{icon, input, keyutils, menus, native_menu, theme};
 use osmena_core::diagnostics::{
-    CaptureFacts, DiagnosticsView, Fact, InputFacts, PointerHold, PointerTest, TabFacts,
-    WindowFacts, page_address, variant_name,
+    CaptureFacts, DiagnosticsView, Fact, IncidentKind, InputFacts, PointerHold, PointerTest,
+    TabFacts, WindowFacts, page_address, variant_name,
 };
 use osmena_core::{
     Brand, Browser, Command, Cursor, EngineInfo, EngineInput, Favicon, KeyInput, Keymap,
@@ -76,6 +76,24 @@ pub struct DroppedTabs {
 /// application hover over a window: about a frame.
 const FILE_DRAG_TICK: Duration = Duration::from_millis(16);
 
+/// Something a window saw or put right about its input, for its profile
+/// to record (`ProfileApp::file_noted`).
+#[derive(Clone, Debug, PartialEq)]
+#[allow(dead_code)]
+pub(crate) enum Noted {
+    /// An incident with a report.
+    Report {
+        kind: IncidentKind,
+        summary: String,
+        detail: String,
+        healed: bool,
+        /// Outside the one-a-minute limit ("Reset input").
+        forced: bool,
+    },
+    /// A journal line and no more.
+    Line(String),
+}
+
 pub struct BrowserWindow<E: Engine> {
     id: WindowId,
     brand: &'static Brand,
@@ -103,6 +121,8 @@ pub struct BrowserWindow<E: Engine> {
     content_is_egui: bool,
     /// Files being dragged over the window from another application.
     file_drag: crate::file_drop::FileDrag,
+    /// What this window noted about its input, for its profile to file.
+    noted: Vec<Noted>,
     /// The side panel drawn in the last frame, if one was: `None` while
     /// the window shows no panel, is full screen, or is too narrow for
     /// one. The view in it is the one the engine was last told to show.
@@ -124,11 +144,9 @@ pub struct BrowserWindow<E: Engine> {
     /// [`PointerCapture`].
     capture: PointerCapture,
     /// The pointer events this window got (presses, releases, moves,
-    /// wheel), the key events, and what the capture holds: for the
-    /// snapshot.
+    /// wheel) and the key events: for the snapshot.
     pointer_tally: lines::Tally,
     key_tally: lines::Tally,
-    capture_watch: lines::CaptureWatch,
     /// Which side each held key went to, and which presses are keymap
     /// commands. See [`KeyRouter`].
     keys: KeyRouter,
@@ -227,6 +245,7 @@ impl<E: Engine> BrowserWindow<E> {
             content_top_px: 0.0,
             content_is_egui: false,
             file_drag: crate::file_drop::FileDrag::default(),
+            noted: Vec::new(),
             panel: None,
             keyboard_in_panel: None,
             pointer_in_content: false,
@@ -236,7 +255,6 @@ impl<E: Engine> BrowserWindow<E> {
             capture: PointerCapture::default(),
             pointer_tally: lines::Tally::default(),
             key_tally: lines::Tally::default(),
-            capture_watch: lines::CaptureWatch::default(),
             keys: KeyRouter::default(),
             page_presses: HashMap::new(),
             textures: HashMap::new(),
@@ -250,6 +268,17 @@ impl<E: Engine> BrowserWindow<E> {
 
     pub fn core_id(&self) -> WindowId {
         self.id
+    }
+
+    /// What this window noted about its input since the last call.
+    pub(crate) fn take_noted(&mut self) -> Vec<Noted> {
+        std::mem::take(&mut self.noted)
+    }
+
+    /// The system's number for this window (macOS), to find it in the
+    /// system's list.
+    pub(crate) fn system_number(&self) -> Option<isize> {
+        crate::diagnostics::system::window_number(&self.window)
     }
 
     /// The native window, as the parent of a dialog of the system's.
@@ -311,18 +340,23 @@ impl<E: Engine> BrowserWindow<E> {
         InputFacts {
             cursor: self.cursor.map(|p| (p.x as f32, p.y as f32)),
             side: lines::side_of(target),
-            capture: self
-                .capture_watch
-                .held(self.capture.captured().is_some(), now)
-                .zip(self.capture.captured())
-                .map(|((buttons, held_for), side)| CaptureFacts {
-                    side: lines::side_of(side),
-                    view: self.capture.tab(),
-                    buttons,
-                    held_for,
-                }),
+            capture: self.capture.captured().map(|side| CaptureFacts {
+                side: lines::side_of(side),
+                view: self.capture.view(),
+                buttons: self
+                    .capture
+                    .buttons()
+                    .iter()
+                    .map(|button| diagnostics::system::button_name(*button))
+                    .collect(),
+                held_for: self.capture.held_for(now).unwrap_or_default(),
+            }),
             holds: self.pointer_holds(),
-            system_buttons: None,
+            system_buttons: diagnostics::system::buttons_down().map(|down| {
+                down.iter()
+                    .map(|button| diagnostics::system::button_name(*button))
+                    .collect()
+            }),
             pointer_events: self.pointer_tally.facts(now),
             key_events: self.key_tally.facts(now),
             chrome_draws_page: self.content_is_egui,
@@ -1256,13 +1290,6 @@ impl<E: Engine> BrowserWindow<E> {
                 let now = Instant::now();
                 self.pointer_tally.note(now);
                 let name = format!("{button:?}");
-                match state {
-                    ElementState::Pressed => {
-                        self.capture_watch
-                            .pressed(&name, self.capture.captured().is_none(), now);
-                    }
-                    ElementState::Released => self.capture_watch.released(&name),
-                }
                 let target = match state {
                     ElementState::Pressed => self.capture.press(*button, current, view, now),
                     ElementState::Released => self.capture.release(*button, current),

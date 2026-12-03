@@ -4,7 +4,7 @@
 //! key pressed with no command modifier, never a page address's query
 //! or fragment.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use keyboard_types::{Code, Modifiers};
 use osmena_chrome::routing::PointerTarget;
@@ -99,43 +99,6 @@ impl Tally {
     }
 }
 
-/// Which buttons a window's pointer capture holds, and since when. The
-/// capture itself (`routing::PointerCapture`) does not say.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct CaptureWatch {
-    since: Option<Instant>,
-    buttons: Vec<String>,
-}
-
-impl CaptureWatch {
-    /// `button` went down. `capture_was_empty`: the capture held nothing
-    /// before this press, so whatever the watch still lists is stale (a
-    /// capture cleared without a release).
-    pub(crate) fn pressed(&mut self, button: &str, capture_was_empty: bool, now: Instant) {
-        if capture_was_empty {
-            self.buttons.clear();
-            self.since = None;
-        }
-        if !self.buttons.iter().any(|b| b == button) {
-            self.buttons.push(button.to_string());
-        }
-        self.since.get_or_insert(now);
-    }
-    /// `button` went up.
-    pub(crate) fn released(&mut self, button: &str) {
-        self.buttons.retain(|b| b != button);
-        if self.buttons.is_empty() {
-            self.since = None;
-        }
-    }
-    /// The buttons and the age, while the capture holds anything
-    /// (`captured`); nothing otherwise, whatever the watch remembers.
-    pub(crate) fn held(&self, captured: bool, now: Instant) -> Option<(Vec<String>, Duration)> {
-        let since = self.since.filter(|_| captured)?;
-        Some((self.buttons.clone(), now.saturating_duration_since(since)))
-    }
-}
-
 /// What the model says of a tab, for the snapshot. Nothing of its
 /// address beyond what `TabFacts::address` already gives.
 pub(crate) fn tab_state(tab: &Tab) -> Vec<Fact> {
@@ -191,6 +154,7 @@ fn fact(label: &str, value: impl Into<String>) -> Fact {
 mod tests {
     use super::*;
     use osmena_core::FolderId;
+    use std::time::Duration;
     use url::Url;
 
     fn at(ms: u64) -> Duration {
@@ -277,43 +241,6 @@ mod tests {
                 count: 0,
                 since_last: None,
             }
-        );
-    }
-
-    #[test]
-    fn the_watch_lists_what_is_held_and_since_when() {
-        let t0 = Instant::now();
-        let t1 = t0 + at(10);
-        let t2 = t0 + at(50);
-        let mut watch = CaptureWatch::default();
-        watch.pressed("Left", true, t0);
-        watch.pressed("Right", false, t1);
-        assert_eq!(
-            watch.held(true, t2),
-            Some((vec!["Left".to_string(), "Right".to_string()], at(50)))
-        );
-        watch.released("Left");
-        assert_eq!(
-            watch.held(true, t2),
-            Some((vec!["Right".to_string()], at(50)))
-        );
-        watch.released("Right");
-        assert_eq!(watch.held(true, t2), None);
-    }
-
-    #[test]
-    fn a_capture_cleared_without_a_release_leaves_nothing_in_the_watch() {
-        let t0 = Instant::now();
-        let t1 = t0 + at(20);
-        let t2 = t0 + at(40);
-        let t3 = t0 + at(70);
-        let mut watch = CaptureWatch::default();
-        watch.pressed("Left", true, t0);
-        assert_eq!(watch.held(false, t1), None);
-        watch.pressed("Right", true, t2);
-        assert_eq!(
-            watch.held(true, t3),
-            Some((vec!["Right".to_string()], at(30)))
         );
     }
 
