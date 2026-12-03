@@ -18,6 +18,10 @@ use osmena_core::diagnostics::{
     run_log_name,
 };
 
+// Until the wiring of Tasks 8-10 calls every helper; remove this line in the
+// commit of the last of them.
+#[allow(dead_code)]
+pub(crate) mod lines;
 mod logger;
 mod retention;
 mod run_log;
