@@ -1462,8 +1462,9 @@ fn a_notice_is_drawn_in_the_status_area_until_dismissed() {
                 .any(|(_, text, _)| *text == squeezed(notice)),
             "the notice's words are painted"
         );
-        // The model's side of the dismissal (the button's click sends the
-        // command `dismiss_button` was given), then a frame
+        // The model's side of the dismissal: the button's click pushes the
+        // command `status_line` gave the status, which `dispatch` answers by
+        // clearing the notice; then a frame
         // whose notice is what the model holds: the words are gone.
         rig.browser.notice = rig.notice.clone();
         dispatch(&mut rig.browser, &Command::DismissNotice);
