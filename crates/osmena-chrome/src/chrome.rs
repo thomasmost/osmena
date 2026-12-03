@@ -654,6 +654,8 @@ pub struct ChromeState {
     prompt: Option<PromptState>,
     /// The Launch Panel, while it is open (`crate::launch`).
     pub(crate) launcher: Option<crate::launch::Launcher>,
+    /// The Diagnostics panel, while it is open (`crate::diagnostics`).
+    pub(crate) diagnostics: Option<crate::diagnostics::DiagnosticsPanel>,
     /// The history's matches under the address bar.
     suggest: Suggest,
     /// Where the toolbar's star was in the last frame: the bookmark
@@ -823,26 +825,73 @@ impl ChromeState {
         self.launcher = None;
     }
 
+    /// Open the Diagnostics panel over the window
+    /// (`EngineAction::ShowDiagnostics`). A folder's list is closed, as
+    /// a prompt and the Launch Panel close it.
+    pub fn open_diagnostics(&mut self) {
+        self.diagnostics = Some(crate::diagnostics::DiagnosticsPanel::new());
+        self.open_folder = None;
+    }
+
+    /// Close the Diagnostics panel.
+    pub fn close_diagnostics(&mut self) {
+        self.diagnostics = None;
+    }
+
+    /// Whether the Diagnostics panel is open.
+    pub fn diagnostics_open(&self) -> bool {
+        self.diagnostics.is_some()
+    }
+
+    /// The command's own doing: open the panel, or close it when it is
+    /// open.
+    pub fn toggle_diagnostics(&mut self) {
+        if self.diagnostics_open() {
+            self.close_diagnostics();
+        } else {
+            self.open_diagnostics();
+        }
+    }
+
+    /// Close what the chrome has open over the page other than a
+    /// question and the Diagnostics panel: the Launch Panel, a folder's
+    /// list, the address suggestions, the downloads popover
+    /// (`Command::ResetInput`).
+    pub fn close_overlays(&mut self) {
+        self.launcher = None;
+        self.open_folder = None;
+        self.suggest.open = false;
+        self.suggest.picked = None;
+        self.downloads_open = false;
+    }
+
     /// Something the chrome drew over the page wants every click: a
     /// folder's drop-down list (a click anywhere else closes it, which
-    /// it can only see if egui gets the click) or a prompt (modal: the
-    /// page waits for the answer). egui's own popups report themselves
-    /// through `egui::Popup::is_any_open`; this covers the rest.
+    /// it can only see if egui gets the click), a prompt (modal: the
+    /// page waits for the answer), the Launch Panel or the Diagnostics
+    /// panel. egui's own popups report themselves through
+    /// `egui::Popup::is_any_open`; this covers the rest.
     pub fn popup_open(&self) -> bool {
         self.open_folder.is_some()
             || self.prompt.is_some()
             || self.launcher.is_some()
+            || self.diagnostics.is_some()
             || self.suggest.open
     }
 
     /// Whether something the chrome has open takes every key while it is
-    /// open, focused or not: the downloads popover, the Launch Panel and a
-    /// prompt. A prompt of buttons alone gives egui no focused widget, so
-    /// the shell must send it the keys itself or its Escape never arrives.
-    /// A drag of tabs counts too: Escape calls it off, and no key is the
-    /// page's while the pointer holds its tab.
+    /// open, focused or not: the downloads popover, the Launch Panel, the
+    /// Diagnostics panel, which is worked by keys alone, and a prompt. A
+    /// prompt of buttons alone gives egui no focused widget, so the shell
+    /// must send it the keys itself or its Escape never arrives. A drag of
+    /// tabs counts too: Escape calls it off, and no key is the page's
+    /// while the pointer holds its tab.
     pub fn takes_every_key(&self) -> bool {
-        self.downloads_open || self.has_launcher() || self.has_prompt() || self.tab_drag.is_some()
+        self.downloads_open
+            || self.has_launcher()
+            || self.has_prompt()
+            || self.diagnostics_open()
+            || self.tab_drag.is_some()
     }
 
     /// Calls off a drag of tabs without dropping it, for when its release
@@ -1068,6 +1117,10 @@ pub struct ChromeContext<'a> {
     pub launch_settings: &'a LaunchSettings,
     /// The address bar's search engine, for the Launch Settings.
     pub search: &'a UrlTemplate,
+    /// What the Diagnostics panel shows, built by the shell for a window
+    /// whose panel is open; `None` otherwise, and for the panel's first
+    /// frame.
+    pub diagnostics: Option<&'a osmena_core::diagnostics::DiagnosticsView>,
 }
 
 /// Something the chrome asks of the native window, recorded while drawing
@@ -1109,6 +1162,10 @@ pub fn draw(
         show_bookmarks_bar,
         ..
     } = *context;
+    // The open Diagnostics panel has the keyboard: its keys, and every
+    // other key and text event of this frame, leave egui's input here,
+    // before the strip, the toolbar, a bar or a question reads one.
+    let panel_keys = crate::diagnostics::take_keys(ui.ctx(), state);
     let mut commands = Vec::new();
     let active = window.active_tab();
     sync_address_text(state, active.id, &active.url);
@@ -1128,12 +1185,16 @@ pub fn draw(
     theme::tint(ui.ctx(), color);
     let palette = Palette::new(color, ui.visuals().dark_mode);
 
-    // Full screen shows the page alone; every shortcut still works.
+    // Full screen shows the page alone; every shortcut still works, and
+    // what a shortcut opens over the page is drawn here too. A question or
+    // a panel that was opened and never drawn would hold the pointer and
+    // every key with nothing on screen to answer.
     if window.fullscreen {
         // No strip is drawn, so no release can end a drag: it is called off
         // here, or every key would stay the drag's until full screen ends.
         state.cancel_drag(ui.ctx());
         state.strip_places = StripPlaces::default();
+        commands.extend(draw_overlays(ui, window, context, state, panel_keys));
         return commands;
     }
 
@@ -1615,8 +1676,7 @@ pub fn draw(
             });
     }
 
-    commands.extend(draw_prompt(ui, window, context, state));
-    commands.extend(crate::launch::draw_launch_panel(ui, window, context, state));
+    commands.extend(draw_overlays(ui, window, context, state, panel_keys));
 
     // The status text floats over the bottom-left corner of the page as an
     // overlay, so showing or hiding it never resizes the page. An error
@@ -2850,6 +2910,25 @@ pub(crate) fn suggestion_row(ui: &mut Ui, entry: &Suggestion, picked: bool) -> e
 /// Escape cancels. The profile dialogs are drawn by
 /// [`draw_profile_prompt`] and [`draw_delete_profile_prompt`]. Returns
 /// the command the answer is.
+/// What the chrome draws over the whole window, with or without a strip
+/// and a toolbar: a question, the Launch Panel, the Diagnostics panel.
+/// `panel_keys` are the open Diagnostics panel's, taken out of the frame's
+/// input at the top of `draw`.
+fn draw_overlays(
+    ui: &mut Ui,
+    window: &Window,
+    context: &ChromeContext<'_>,
+    state: &mut ChromeState,
+    panel_keys: Vec<crate::diagnostics::PanelKey>,
+) -> Vec<Command> {
+    let mut commands = draw_prompt(ui, window, context, state);
+    commands.extend(crate::launch::draw_launch_panel(ui, window, context, state));
+    commands.extend(crate::diagnostics::draw_panel(
+        ui, window, context, state, panel_keys,
+    ));
+    commands
+}
+
 fn draw_prompt(
     ui: &mut Ui,
     window: &Window,
@@ -6021,6 +6100,55 @@ mod tests {
     use super::*;
     use crate::routing::split_content;
     use osmena_core::extension::ExtensionCommand;
+
+    #[test]
+    fn the_diagnostics_panel_takes_every_key_and_holds_the_pointer() {
+        let mut state = ChromeState::default();
+        assert!(!state.takes_every_key());
+        assert!(!state.popup_open());
+        state.open_diagnostics();
+        assert!(state.takes_every_key());
+        assert!(state.popup_open());
+        assert!(state.diagnostics_open());
+        state.toggle_diagnostics();
+        assert!(!state.takes_every_key());
+        assert!(!state.popup_open());
+        assert!(!state.diagnostics_open());
+        state.toggle_diagnostics();
+        assert!(state.diagnostics_open());
+    }
+
+    #[test]
+    fn opening_the_diagnostics_panel_closes_a_folders_list() {
+        let mut state = ChromeState {
+            open_folder: Some(FolderId(1)),
+            ..ChromeState::default()
+        };
+        state.open_diagnostics();
+        assert_eq!(state.open_folder, None);
+    }
+
+    #[test]
+    fn closing_the_overlays_leaves_a_question_and_the_diagnostics_panel() {
+        let mut state = ChromeState {
+            open_folder: Some(FolderId(1)),
+            downloads_open: true,
+            ..ChromeState::default()
+        };
+        state.open_launcher();
+        state.suggest.open = true;
+        state.open_prompt(Prompt::RenameBookmarkGroup {
+            group: "Later".into(),
+        });
+        state.open_diagnostics();
+        state.close_overlays();
+        assert!(!state.has_launcher());
+        assert_eq!(state.open_folder, None);
+        assert!(!state.suggest.open);
+        assert!(!state.downloads_open);
+        assert!(state.has_prompt());
+        assert!(state.diagnostics_open());
+    }
 
     #[test]
     fn the_strip_fades_from_the_swatch_to_the_toolbar() {

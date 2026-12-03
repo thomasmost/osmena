@@ -21,6 +21,7 @@
 //! [`MenuEntry`]: menus::MenuEntry
 
 pub mod chrome;
+pub mod diagnostics;
 pub mod fatal;
 mod favicon;
 pub mod icon;

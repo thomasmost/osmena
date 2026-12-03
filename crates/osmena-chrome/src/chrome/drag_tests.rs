@@ -178,6 +178,7 @@ impl Rig {
                 launch: &browser.launch,
                 launch_settings: &browser.settings.launch,
                 search: &browser.settings.search,
+                diagnostics: None,
             };
             commands = draw(ui, &browser.windows[0], &context, state, keymap);
         });

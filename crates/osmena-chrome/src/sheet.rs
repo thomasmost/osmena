@@ -154,6 +154,7 @@ fn chrome_picture(
             launch: &browser.launch,
             launch_settings: &browser.settings.launch,
             search: &browser.settings.search,
+            diagnostics: None,
         };
         let _ = chrome::draw(ui, &browser.windows[0], &context, &mut state, &keymap);
     })

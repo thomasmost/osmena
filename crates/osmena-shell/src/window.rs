@@ -1561,6 +1561,7 @@ impl<E: Engine> BrowserWindow<E> {
                 launch: &browser.launch,
                 launch_settings: &browser.settings.launch,
                 search: &browser.settings.search,
+                diagnostics: None,
             };
             commands = chrome::draw(ui, model, &context, chrome_state, keymap);
             let ppp = ui.pixels_per_point();
