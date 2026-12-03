@@ -290,6 +290,36 @@ fn sheet_of_the_diagnostics_panel() {
         opened,
     );
     save(&picture, "diagnostics-cannot-save", 1);
+    // The focus on the longest finding: its whole text is in the detail
+    // block under the list, and the focused row is the error's selection.
+    let finding = crate::diagnostics::longest_finding();
+    for dark in [false, true] {
+        let theme = if dark { "dark" } else { "light" };
+        let picture = chrome_picture_with(
+            &browser,
+            Vec2::new(1100.0, 760.0),
+            1.0,
+            dark,
+            Some(&view),
+            |state| {
+                opened(state);
+                let panel = state.diagnostics.as_mut().expect("the panel is open");
+                let shown = crate::diagnostics::rows(
+                    Some(&view),
+                    &browser.profile.name,
+                    WindowId(1),
+                    &panel.open,
+                );
+                panel.focus = shown
+                    .iter()
+                    .position(|row| {
+                        matches!(row, crate::diagnostics::Row::Line { label, .. } if *label == finding.title)
+                    })
+                    .expect("the longest finding is a row");
+            },
+        );
+        save(&picture, &format!("diagnostics-focus-{theme}"), 1);
+    }
 }
 
 /// Every avatar on its disc at the three sizes the chrome draws it
