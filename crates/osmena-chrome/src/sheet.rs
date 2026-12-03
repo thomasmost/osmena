@@ -121,6 +121,18 @@ fn chrome_picture(
     dark: bool,
     prepare: impl FnOnce(&mut ChromeState),
 ) -> Picture {
+    chrome_picture_with(browser, size, pixels_per_point, dark, None, prepare)
+}
+
+/// The same, with what the shell would hand the Diagnostics panel.
+fn chrome_picture_with(
+    browser: &Browser,
+    size: Vec2,
+    pixels_per_point: f32,
+    dark: bool,
+    diagnostics: Option<&osmena_core::diagnostics::DiagnosticsView>,
+    prepare: impl FnOnce(&mut ChromeState),
+) -> Picture {
     let keymap = Keymap::defaults(Platform::Windows);
     let site_icons = HashMap::new();
     let mut state = ChromeState::default();
@@ -154,7 +166,7 @@ fn chrome_picture(
             launch: &browser.launch,
             launch_settings: &browser.settings.launch,
             search: &browser.settings.search,
-            diagnostics: None,
+            diagnostics,
         };
         let _ = chrome::draw(ui, &browser.windows[0], &context, &mut state, &keymap);
     })
@@ -236,6 +248,48 @@ fn sheet_of_the_launch_panel() {
         });
         save(&picture, &format!("launch-{theme}"), 1);
     }
+}
+
+/// The panel opened and past its entrance: the state `chrome::draw` leaves
+/// after the panel's first frame.
+fn opened(state: &mut ChromeState) {
+    state.open_diagnostics();
+    if let Some(panel) = state.diagnostics.as_mut() {
+        panel.fresh = false;
+    }
+}
+
+#[test]
+#[ignore = "writes pictures of the Diagnostics panel to target/sheets"]
+fn sheet_of_the_diagnostics_panel() {
+    let browser = browser(ChromeColor::Shell, Avatar::Whale);
+    let mut view = crate::diagnostics::sample_view();
+    if let Some(snapshot) = view.snapshot.as_mut() {
+        snapshot.profiles[0].name = browser.profile.name.clone();
+    }
+    for dark in [false, true] {
+        let theme = if dark { "dark" } else { "light" };
+        let picture = chrome_picture_with(
+            &browser,
+            Vec2::new(1100.0, 760.0),
+            1.0,
+            dark,
+            Some(&view),
+            opened,
+        );
+        save(&picture, &format!("diagnostics-{theme}"), 1);
+    }
+    // What the panel says when nothing can be saved.
+    view.cannot_save = Some("the folder could not be made".to_string());
+    let picture = chrome_picture_with(
+        &browser,
+        Vec2::new(1100.0, 760.0),
+        1.0,
+        false,
+        Some(&view),
+        opened,
+    );
+    save(&picture, "diagnostics-cannot-save", 1);
 }
 
 /// Every avatar on its disc at the three sizes the chrome draws it

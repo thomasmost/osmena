@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use egui::{Align2, Color32, FontId, Id, Margin, Pos2, Sense, Stroke, Ui, Vec2};
+use egui::{Align2, Color32, FontId, Id, Margin, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use osmena_core::diagnostics::{
     DiagnosticsView, Fact, Finding, Incident, InputFacts, PointerTest, Severity, WindowFacts,
     hold_name, side_name,
@@ -24,6 +24,8 @@ const PANEL_PADDING: f32 = 18.0;
 const ROW_HEIGHT: f32 = 24.0;
 /// Where a line's value starts, from the row's left edge.
 const VALUE_COLUMN: f32 = 230.0;
+/// The space a label keeps clear of the value's column.
+const LABEL_GUTTER: f32 = 12.0;
 
 /// The keys of this frame that are the open panel's, taken out of egui's
 /// input together with every other key and text event: while the panel is
@@ -145,9 +147,12 @@ pub(crate) fn draw_panel(
                     // An explicit height, as the Launch Panel's box has:
                     // an area sizes its ui by its own last frame.
                     let box_height = max_height - 2.0 * PANEL_PADDING - 2.0 * ROW_HEIGHT;
+                    // Always the box's height: a list that shrinks to its
+                    // first frame's content (none yet) would show a few rows.
                     egui::ScrollArea::vertical()
                         .max_height(box_height)
-                        .auto_shrink([false, true])
+                        .min_scrolled_height(box_height)
+                        .auto_shrink([false, false])
                         .show(ui, |ui| {
                             for (index, row) in shown.iter().enumerate() {
                                 let focused = index == panel.focus;
@@ -280,7 +285,13 @@ fn draw_row(
             );
         }
         Row::Line { label, value, tone } => {
-            painter.text(
+            // A label is cut short of the value's column, so that a long
+            // title never runs into the value beside it.
+            let label_clip = Rect::from_min_max(
+                rect.min,
+                Pos2::new(rect.left() + VALUE_COLUMN - LABEL_GUTTER, rect.bottom()),
+            );
+            ui.painter().with_clip_rect(label_clip).text(
                 Pos2::new(rect.left() + 22.0, centre),
                 Align2::LEFT_CENTER,
                 label,
