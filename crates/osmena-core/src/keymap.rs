@@ -271,10 +271,10 @@ impl CommandKind {
     /// command runs only when the page leaves them alone, so a web
     /// application's own shortcut (a document editor's find, on the
     /// chord of Find in page) replaces the browser's while its page has
-    /// the keyboard. These are the ones no page may take, the list
-    /// the browser reserves, and Diagnostics: opening, closing and switching
-    /// tabs and windows, and quitting, without which a page could hold
-    /// its user.
+    /// the keyboard. These are the ones no page may take: the list other
+    /// browsers reserve (opening, closing and switching tabs and windows,
+    /// and quitting, without which a page could hold its user), and
+    /// Diagnostics.
     ///
     /// Diagnostics is reserved for the other reason a command can be:
     /// it must work when a page does not. Its key is never sent to a
