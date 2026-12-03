@@ -310,4 +310,38 @@ mod tests {
             "a full log must not leave a handle that writes past its cap"
         );
     }
+
+    #[test]
+    fn the_spare_is_empty_when_the_second_part_cannot_be_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = RunLog::create(dir.path(), &header(), 200).unwrap();
+        let second_path = dir
+            .path()
+            .join(format!("run-{}-4242-2.log", stamp_of_header()));
+        // `open_new` uses `create_new`, so a file already there makes the
+        // roll-over fail.
+        std::fs::write(&second_path, "keep").unwrap();
+        assert!(
+            log.spare().lock().unwrap().is_some(),
+            "the spare starts as a handle on part one"
+        );
+        for n in 0..10 {
+            log.line(&format!("{n:0>39}x"));
+        }
+        let spare = log.spare();
+        assert!(
+            spare.lock().unwrap().is_none(),
+            "a log whose second part failed to open must leave no handle on part one"
+        );
+        let first_len = read(&log.path()).len();
+        for n in 10..20 {
+            log.line(&format!("{n:0>39}x"));
+        }
+        assert_eq!(
+            read(&log.path()).len(),
+            first_len,
+            "nothing more may reach part one after its cap"
+        );
+        assert_eq!(read(&second_path), "keep", "the pre-made file is untouched");
+    }
 }
