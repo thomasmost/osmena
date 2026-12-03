@@ -80,7 +80,7 @@ pub(crate) fn install_panic_hook() {
 mod tests {
     use super::*;
     use crate::diagnostics::run_log::PART_CAP;
-    use crate::diagnostics::{IncidentKind, header};
+    use crate::diagnostics::{IncidentKind, PanicNote, header, take_panic_note};
     use std::sync::{Mutex, PoisonError};
 
     /// The tests that install a panic hook for the whole process take this
@@ -186,5 +186,59 @@ mod tests {
             .filter(|i| matches!(i.kind, IncidentKind::Panic))
             .collect();
         assert_eq!(panics.len(), 1);
+    }
+
+    /// A panic at one place, caught by the boundary on the same thread.
+    /// The same source line on each call, so the second is at the same place.
+    fn fault_here() -> Result<u32, crate::boundary::Caught> {
+        crate::boundary::contain_noted(|| -> u32 { panic!("the hook's note test") })
+    }
+
+    #[test]
+    fn the_boundary_takes_the_note_the_hook_left_for_its_own_panic() {
+        let _serial = HOOK_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        let (recorder, _) = Recorder::open(dir.path(), header(), PART_CAP);
+        let recorder = Arc::new(recorder);
+        // Installed as `run` installs it, over the process's own hook, which
+        // is put back when the test ends.
+        let previous = Arc::new(std::panic::take_hook());
+        let beneath = previous.clone();
+        let for_hook = recorder.clone();
+        std::panic::set_hook(hook_over(
+            Box::new(move |info| (beneath.as_ref())(info)),
+            move || {
+                (std::thread::current().name() == Some("hook-test")).then(|| for_hook.clone())
+            },
+        ));
+        let notes = std::thread::Builder::new()
+            .name("hook-test".into())
+            .spawn(|| {
+                let first = fault_here().expect_err("the panic is caught").note;
+                let second = fault_here().expect_err("the panic is caught").note;
+                // A call that does not panic leaves no note behind.
+                assert!(boundary_quiet());
+                let after = take_panic_note();
+                (first, second, after)
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let restored = previous.clone();
+        std::panic::set_hook(Box::new(move |info| (restored.as_ref())(info)));
+
+        let (first, second, after) = notes;
+        let PanicNote::Written(path) = first else {
+            panic!("the first panic has its report: {first:?}");
+        };
+        assert!(path.exists(), "the report is on disk: {path:?}");
+        assert!(path.starts_with(dir.path()));
+        assert_eq!(second, PanicNote::Earlier(path));
+        assert_eq!(after, PanicNote::Nothing);
+    }
+
+    /// A contained call that does not panic: true when it returned its value.
+    fn boundary_quiet() -> bool {
+        crate::boundary::contain_noted(|| 3_u32).is_ok_and(|value| value == 3)
     }
 }
