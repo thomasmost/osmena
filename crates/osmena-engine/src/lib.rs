@@ -326,6 +326,12 @@ pub trait TabHost {
     /// input") because input is stuck, so it must not assume its own
     /// state is coherent. Default: nothing.
     fn reset_input(&self, _view: TabId) {}
+    /// Answer `EngineEvent::TabUnresponsive`: go on waiting for
+    /// `view`'s page (the engine reports again if it still does not
+    /// answer), or end its process when `stop` (the engine then
+    /// reports `TabCrashed`). An engine that reports no unresponsive
+    /// pages never receives it. Default: nothing.
+    fn end_unresponsive(&self, _view: TabId, _stop: bool) {}
     /// Do `command` to `tab`'s page, where the user opened its context
     /// menu (the engine reported `EngineEvent::ContextMenuRequested` and
     /// remembers the point). An engine advertises what it can do in
