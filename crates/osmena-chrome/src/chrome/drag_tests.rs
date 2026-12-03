@@ -75,6 +75,8 @@ pub(super) struct Rig {
     focused: bool,
     /// What the shell would hand the Diagnostics panel.
     pub(super) diagnostics: Option<osmena_core::diagnostics::DiagnosticsView>,
+    /// What the last frame painted, as egui hands it back.
+    pub(super) shapes: Vec<egui::epaint::ClippedShape>,
 }
 
 /// Longer than egui's own patience with a lock (a debug build of it panics
@@ -142,6 +144,7 @@ impl Rig {
             answered: Vec::new(),
             focused: true,
             diagnostics: None,
+            shapes: Vec::new(),
         };
         // Until the widths and the offsets have settled.
         for _ in 0..30 {
@@ -188,7 +191,7 @@ impl Rig {
         let frameless = self.frameless;
         let show_bookmarks_bar = self.bookmarks_bar;
         let diagnostics = self.diagnostics.as_ref();
-        let _ = self.ctx.run_ui(input, |ui| {
+        let output = self.ctx.run_ui(input, |ui| {
             let context = ChromeContext {
                 color: browser.settings.chrome_color,
                 brand: &BRAND,
@@ -216,6 +219,7 @@ impl Rig {
             };
             commands = draw(ui, &browser.windows[0], &context, state, keymap);
         });
+        self.shapes = output.shapes;
         self.carry_out(&commands);
         self.answered.extend(commands.iter().cloned());
         commands

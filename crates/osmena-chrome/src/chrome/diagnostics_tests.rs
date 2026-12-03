@@ -9,9 +9,46 @@ use egui::{Event, Key};
 
 use super::drag_tests::{Rig, within_limit};
 use super::*;
-use crate::diagnostics::{PAGE, Row, Section, rows, sample_view};
+use crate::diagnostics::{PAGE, Row, Section, longest_finding, rows, sample_view};
 
 const WINDOW: WindowId = WindowId(1);
+
+/// Every text the last frame painted: its bounding box, the text its rows
+/// show with the white space taken out, and whether egui cut it short.
+fn painted(rig: &Rig) -> Vec<(Rect, String, bool)> {
+    rig.shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) => {
+                let shown: String = text
+                    .galley
+                    .rows
+                    .iter()
+                    .map(|placed| placed.row.text())
+                    .collect();
+                Some((
+                    clipped.shape.visual_bounding_rect(),
+                    shown.split_whitespace().collect(),
+                    text.galley.elided,
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// `text` with its white space taken out, as [`painted`] shows it.
+fn squeezed(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+/// Frames until the panel's entrance is over: a fresh panel's first frames
+/// are faded to nothing, and egui paints nothing that is not visible.
+fn settled(rig: &mut Rig) {
+    for _ in 0..30 {
+        rig.frame(Vec::new());
+    }
+}
 
 /// A rig of two tabs with the panel open on the sample view.
 fn open() -> Rig {
@@ -335,5 +372,95 @@ fn with_no_view_yet_the_panel_still_opens_and_closes() {
         assert_eq!(shown(&rig).len(), 5);
         rig.key(Key::Escape);
         assert!(!rig.state.diagnostics_open());
+    });
+}
+
+#[test]
+fn a_focused_finding_is_read_whole_in_the_detail_block() {
+    within_limit(|| {
+        let mut rig = open();
+        let finding = longest_finding();
+        let line = position(
+            &rig,
+            |row| matches!(row, Row::Line { label, .. } if *label == finding.title),
+        );
+        move_to(&mut rig, line);
+        rig.frame(Vec::new());
+        let panel = drawn(&rig).expect("the panel is drawn");
+        let parts = [
+            squeezed(&finding.title),
+            squeezed(&finding.detail),
+            squeezed(finding.owner),
+        ];
+        let block = painted(&rig)
+            .into_iter()
+            .find(|(_, text, cut)| !cut && parts.iter().all(|part| text.contains(part.as_str())));
+        let (rect, _, _) = block.expect("the detail block holds the whole finding, uncut");
+        assert!(
+            panel.contains(rect.min) && panel.contains(rect.max),
+            "the detail block is inside the panel: {rect:?} in {panel:?}"
+        );
+    });
+}
+
+#[test]
+fn a_line_too_long_for_its_column_is_cut_with_an_ellipsis() {
+    within_limit(|| {
+        let mut rig = open();
+        settled(&mut rig);
+        let cut = painted(&rig)
+            .into_iter()
+            .filter(|(_, text, cut)| *cut && text.ends_with('\u{2026}'))
+            .count();
+        assert!(
+            cut >= 2,
+            "the long finding's label and value end in an ellipsis: {cut}"
+        );
+    });
+}
+
+#[test]
+fn the_hint_says_what_enter_does() {
+    within_limit(|| {
+        let mut rig = open();
+        settled(&mut rig);
+        let hint = squeezed("Enter runs, folds or shows.");
+        assert!(
+            painted(&rig)
+                .iter()
+                .any(|(_, text, _)| text.contains(&hint)),
+            "the hint row names what Enter does"
+        );
+    });
+}
+
+#[test]
+fn the_longest_owner_an_engine_finding_names_is_read_whole_too() {
+    within_limit(|| {
+        let mut rig = Rig::new(2);
+        let mut view = sample_view();
+        let finding = longest_finding();
+        let owner = "the engine crate's Engine::diagnose and TabHost::diagnose (the traits: crates/osmena-engine/src/lib.rs)";
+        view.findings[0].owner = owner;
+        rig.diagnostics = Some(view);
+        rig.run(Command::ShowDiagnostics(WINDOW));
+        settled(&mut rig);
+        let line = position(
+            &rig,
+            |row| matches!(row, Row::Line { label, .. } if *label == finding.title),
+        );
+        move_to(&mut rig, line);
+        rig.frame(Vec::new());
+        let parts = [
+            squeezed(&finding.title),
+            squeezed(&finding.detail),
+            squeezed(owner),
+        ];
+        assert!(
+            painted(&rig)
+                .iter()
+                .any(|(_, text, cut)| !cut && parts.iter().all(|part| text.contains(part.as_str()))),
+            "the detail block holds the title, the detail and the longest owner, uncut"
+        );
     });
 }

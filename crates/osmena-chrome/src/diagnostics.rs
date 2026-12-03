@@ -7,7 +7,10 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use egui::{Align2, Color32, FontId, Id, Margin, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use egui::text::{LayoutJob, TextFormat, TextWrapping};
+use egui::{
+    Align2, Color32, FontFamily, FontId, Id, Margin, Painter, Pos2, Sense, Stroke, Ui, Vec2,
+};
 use osmena_core::diagnostics::{
     DiagnosticsView, Fact, Finding, Incident, InputFacts, PointerTest, Severity, WindowFacts,
     hold_name, side_name,
@@ -26,6 +29,14 @@ const ROW_HEIGHT: f32 = 24.0;
 const VALUE_COLUMN: f32 = 230.0;
 /// The space a label keeps clear of the value's column.
 const LABEL_GUTTER: f32 = 12.0;
+/// The most lines the detail block under the list wraps the focused row
+/// to. The block's height is reserved for them whatever the focus is.
+const DETAIL_LINES: usize = 4;
+/// The hint under the rows: what each key does, and what Enter does on
+/// each kind of row (an action runs, a heading folds, an incident with a
+/// report shows it, a line does nothing).
+const HINT: &str =
+    "Up and Down move. Enter runs, folds or shows. S save, C copy, O folder, R reset. Esc closes.";
 
 /// The keys of this frame that are the open panel's, taken out of egui's
 /// input together with every other key and text event: while the panel is
@@ -115,6 +126,11 @@ pub(crate) fn draw_panel(
         shown = list(&panel);
     }
     panel.focus = panel.focus.min(shown.len().saturating_sub(1));
+    let detail = shown.get(panel.focus).and_then(detail_of);
+    // The block's height is the same for every focus, so the list does not
+    // move as the focus does.
+    let detail_height =
+        DETAIL_LINES as f32 * ctx.fonts_mut(|f| f.row_height(&FontId::proportional(13.0)));
 
     ctx.layer_painter(layer).rect_filled(
         content,
@@ -143,10 +159,14 @@ pub(crate) fn draw_panel(
                 .inner_margin(Margin::same(PANEL_PADDING as i8))
                 .show(ui, |ui| {
                     ui.set_width(inner);
+                    // The parts are placed by their own heights alone, so the
+                    // top and bottom margins are the padding, equal.
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     title_row(ui, &palette, inner);
                     // An explicit height, as the Launch Panel's box has:
                     // an area sizes its ui by its own last frame.
-                    let box_height = max_height - 2.0 * PANEL_PADDING - 2.0 * ROW_HEIGHT;
+                    let box_height =
+                        max_height - 2.0 * PANEL_PADDING - 2.0 * ROW_HEIGHT - detail_height;
                     // Always the box's height: a list that shrinks to its
                     // first frame's content (none yet) would show a few rows.
                     egui::ScrollArea::vertical()
@@ -165,6 +185,7 @@ pub(crate) fn draw_panel(
                                 }
                             }
                         });
+                    detail_block(ui, &palette, inner, detail_height, detail.as_ref());
                     hint_row(ui, &palette, inner);
                 });
         });
@@ -200,10 +221,124 @@ fn hint_row(ui: &mut Ui, palette: &Palette, inner: f32) {
     ui.painter().with_clip_rect(rect).text(
         Pos2::new(rect.left(), rect.center().y),
         Align2::LEFT_CENTER,
-        "Up and Down move. Enter opens. S save, C copy, O folder, R reset. Esc closes.",
+        HINT,
         FontId::proportional(12.0),
         palette.ink.gamma_multiply(0.6),
     );
+}
+
+/// The whole text of a row, for the detail block under the list: a line's
+/// label and value, an incident's or a notice's text. An action and a
+/// heading have none.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Detail {
+    /// The label, or the text of an incident or a notice.
+    pub(crate) head: String,
+    /// The value of a line; empty for the rows with no second part.
+    pub(crate) body: String,
+    /// How the body is coloured.
+    pub(crate) tone: Tone,
+}
+
+/// The detail of `row`, or `None` for a row that has none to show.
+pub(crate) fn detail_of(row: &Row) -> Option<Detail> {
+    match row {
+        Row::Action(_) | Row::Heading { .. } => None,
+        Row::Notice { text, tone } => Some(Detail {
+            head: text.clone(),
+            body: String::new(),
+            tone: *tone,
+        }),
+        Row::Line { label, value, tone } => Some(Detail {
+            head: label.clone(),
+            body: value.clone(),
+            tone: *tone,
+        }),
+        Row::Incident { text, .. } => Some(Detail {
+            head: text.clone(),
+            body: String::new(),
+            tone: Tone::Plain,
+        }),
+    }
+}
+
+/// The layout of a detail: the head in the medium family, the body on the
+/// next line in the tone's colour, wrapped to `width` and cut after
+/// [`DETAIL_LINES`] lines with an ellipsis.
+fn detail_job(detail: &Detail, palette: &Palette, width: f32, body: Color32) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    job.append(
+        &detail.head,
+        0.0,
+        TextFormat::simple(
+            FontId::new(13.0, FontFamily::Name(theme::MEDIUM.into())),
+            palette.ink,
+        ),
+    );
+    if !detail.body.is_empty() {
+        job.append(
+            "\n",
+            0.0,
+            TextFormat::simple(FontId::proportional(13.0), palette.ink),
+        );
+        job.append(
+            &detail.body,
+            0.0,
+            TextFormat::simple(FontId::proportional(13.0), body),
+        );
+    }
+    job.wrap = TextWrapping {
+        max_width: width,
+        max_rows: DETAIL_LINES,
+        break_anywhere: false,
+        overflow_character: Some('\u{2026}'),
+    };
+    job
+}
+
+/// The detail block under the list, `height` high whether or not `detail`
+/// has anything in it.
+fn detail_block(ui: &mut Ui, palette: &Palette, inner: f32, height: f32, detail: Option<&Detail>) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(inner, height), Sense::hover());
+    if let Some(detail) = detail {
+        let body = tone_colour(ui, palette, detail.tone);
+        let galley = ui
+            .painter()
+            .layout_job(detail_job(detail, palette, inner, body));
+        ui.painter().galley(rect.min, galley, palette.ink);
+    }
+}
+
+/// The colour a tone draws its text in.
+fn tone_colour(ui: &Ui, palette: &Palette, tone: Tone) -> Color32 {
+    match tone {
+        Tone::Plain => palette.ink,
+        Tone::Warning => ui.visuals().warn_fg_color,
+        Tone::Error => ui.visuals().error_fg_color,
+    }
+}
+
+/// `text` on one line at `anchor`, aligned by `align`, cut at `width` with
+/// an ellipsis when it does not fit, so the cut is shown and never silent.
+fn cut_text(
+    painter: &Painter,
+    anchor: Pos2,
+    align: Align2,
+    text: &str,
+    font: FontId,
+    colour: Color32,
+    width: f32,
+) {
+    let mut job = LayoutJob::simple_singleline(text.to_string(), font, colour);
+    job.wrap = TextWrapping {
+        max_width: width,
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('\u{2026}'),
+    };
+    let galley = painter.layout_job(job);
+    let top_left = align.anchor_size(anchor, galley.size()).min;
+    painter.galley(top_left, galley, colour);
 }
 
 /// One row of the panel, drawn across `inner` points; the focused row is
@@ -222,11 +357,7 @@ fn draw_row(
     } else if response.hovered() {
         painter.rect_filled(rect, theme::CORNER, palette.hover);
     }
-    let tone_color = |tone: &Tone| match tone {
-        Tone::Plain => palette.ink,
-        Tone::Warning => ui.visuals().warn_fg_color,
-        Tone::Error => ui.visuals().error_fg_color,
-    };
+    let tone_color = |tone: &Tone| tone_colour(ui, palette, *tone);
     let centre = rect.center().y;
     match row {
         Row::Action(action) => {
@@ -246,12 +377,14 @@ fn draw_row(
             );
         }
         Row::Notice { text, tone } => {
-            painter.text(
+            cut_text(
+                &painter,
                 Pos2::new(rect.left() + 10.0, centre),
                 Align2::LEFT_CENTER,
                 text,
                 FontId::proportional(13.0),
                 tone_color(tone),
+                inner - 20.0,
             );
         }
         Row::Heading {
@@ -286,40 +419,57 @@ fn draw_row(
         }
         Row::Line { label, value, tone } => {
             // A label is cut short of the value's column, so that a long
-            // title never runs into the value beside it.
-            let label_clip = Rect::from_min_max(
-                rect.min,
-                Pos2::new(rect.left() + VALUE_COLUMN - LABEL_GUTTER, rect.bottom()),
-            );
-            ui.painter().with_clip_rect(label_clip).text(
+            // title never runs into the value beside it; a value is cut at
+            // the row's right edge. The whole of either is in the detail.
+            cut_text(
+                &painter,
                 Pos2::new(rect.left() + 22.0, centre),
                 Align2::LEFT_CENTER,
                 label,
                 FontId::proportional(13.0),
                 palette.ink.gamma_multiply(0.75),
+                VALUE_COLUMN - LABEL_GUTTER - 22.0,
             );
-            painter.text(
+            cut_text(
+                &painter,
                 Pos2::new(rect.left() + VALUE_COLUMN, centre),
                 Align2::LEFT_CENTER,
                 value,
                 FontId::proportional(13.0),
                 tone_color(tone),
+                inner - VALUE_COLUMN - 10.0,
             );
         }
         Row::Incident { text, report } => {
-            painter.text(
+            // The text stops short of the report's label at the right.
+            let hint = "Enter shows the report";
+            let hint_font = FontId::proportional(12.0);
+            let hint_width = match report {
+                Some(_) => {
+                    let job = LayoutJob::simple_singleline(
+                        hint.to_string(),
+                        hint_font.clone(),
+                        palette.accent,
+                    );
+                    painter.layout_job(job).size().x + LABEL_GUTTER
+                }
+                None => 0.0,
+            };
+            cut_text(
+                &painter,
                 Pos2::new(rect.left() + 22.0, centre),
                 Align2::LEFT_CENTER,
                 text,
                 FontId::proportional(13.0),
                 palette.ink,
+                inner - 22.0 - 10.0 - hint_width,
             );
             if report.is_some() {
                 painter.text(
                     Pos2::new(rect.right() - 10.0, centre),
                     Align2::RIGHT_CENTER,
-                    "Enter shows the report",
-                    FontId::proportional(12.0),
+                    hint,
+                    hint_font,
                     palette.accent,
                 );
             }
@@ -858,6 +1008,18 @@ fn ago(d: Duration) -> String {
     }
 }
 
+/// An error as long as the rules build one: the capture holds two buttons
+/// the system reports up, the window named in full, and its owner.
+#[cfg(test)]
+pub(crate) fn longest_finding() -> Finding {
+    Finding {
+        severity: Severity::Error,
+        title: "Window 1 of profile \"default\": the pointer capture holds Left, Right, which the system reports up".into(),
+        detail: "Held for 1 min 12 s by the page side, view 12. Every pointer event goes there until the button is released; the system says it already was.".into(),
+        owner: "crates/osmena-chrome/src/routing.rs",
+    }
+}
+
 /// A view with something in every section, for the tests and the sheet:
 /// profile "default", window 1 with tabs 1 and 2, a capture on the page
 /// holding Left for 31 s with the system reporting no button down, one
@@ -939,12 +1101,7 @@ pub(crate) fn sample_view() -> DiagnosticsView {
             }],
         }),
         findings: vec![
-            Finding {
-                severity: Severity::Error,
-                title: "The capture holds a button the system reports up".into(),
-                detail: "a press that never got its release".into(),
-                owner: "crates/osmena-chrome/src/routing.rs",
-            },
+            longest_finding(),
             Finding {
                 severity: Severity::Warning,
                 title: "A hold has nothing to justify it".into(),
@@ -990,6 +1147,7 @@ pub(crate) fn sample_view() -> DiagnosticsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use osmena_core::ChromeColor;
     use osmena_core::diagnostics::{PointerHold, PointerSide};
     use osmena_core::{Command, WindowId};
     use std::path::PathBuf;
@@ -1407,5 +1565,77 @@ mod tests {
             .iter()
             .any(|row| matches!(row, Row::Line { label, .. } if label == "View 1"));
         assert!(view_line);
+    }
+
+    #[test]
+    fn a_line_has_its_whole_label_and_value_as_its_detail() {
+        let row = Row::Line {
+            label: "Window 1 of profile \"default\": a long title".into(),
+            value: "a long detail (crates/osmena-chrome/src/routing.rs)".into(),
+            tone: Tone::Error,
+        };
+        assert_eq!(
+            detail_of(&row),
+            Some(Detail {
+                head: "Window 1 of profile \"default\": a long title".into(),
+                body: "a long detail (crates/osmena-chrome/src/routing.rs)".into(),
+                tone: Tone::Error,
+            })
+        );
+    }
+
+    #[test]
+    fn an_incident_and_a_notice_have_their_whole_text_as_their_detail() {
+        let incident = Row::Incident {
+            text: "input-wedge at 1 min 11 s: Left held by the page (healed)".into(),
+            report: Some(PathBuf::from("/d/x.md")),
+        };
+        assert_eq!(
+            detail_of(&incident).map(|d| d.head),
+            Some("input-wedge at 1 min 11 s: Left held by the page (healed)".into())
+        );
+        let notice = Row::Notice {
+            text: "Reports cannot be saved: the folder could not be made".into(),
+            tone: Tone::Error,
+        };
+        assert_eq!(
+            detail_of(&notice),
+            Some(Detail {
+                head: "Reports cannot be saved: the folder could not be made".into(),
+                body: String::new(),
+                tone: Tone::Error,
+            })
+        );
+    }
+
+    #[test]
+    fn an_action_and_a_heading_have_no_detail() {
+        assert_eq!(detail_of(&Row::Action(Action::Save)), None);
+        let heading = Row::Heading {
+            section: Section::Findings,
+            open: true,
+            count: 3,
+        };
+        assert_eq!(detail_of(&heading), None);
+    }
+
+    #[test]
+    fn the_detail_job_wraps_to_the_detail_lines_and_cuts_with_an_ellipsis() {
+        let palette = Palette::new(ChromeColor::Shell, false);
+        let detail = Detail {
+            head: "head".into(),
+            body: "body".into(),
+            tone: Tone::Plain,
+        };
+        let job = detail_job(&detail, &palette, 300.0, palette.ink);
+        assert_eq!(job.text, "head\nbody");
+        assert_eq!(job.wrap.max_rows, DETAIL_LINES);
+        assert_eq!(job.wrap.max_width, 300.0);
+        assert_eq!(job.wrap.overflow_character, Some('\u{2026}'));
+    }
+
+    #[test]
+    fn the_hint_says_what_enter_does_on_each_kind_of_row() {
+        assert!(HINT.contains("Enter runs, folds or shows."));
     }
 }
