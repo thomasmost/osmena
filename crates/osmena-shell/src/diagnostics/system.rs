@@ -138,21 +138,28 @@ pub(crate) fn sample(_pid: u32, _seconds: u32, _into: &Path) -> Option<String> {
     None
 }
 
-/// The buttons a mask of `+[NSEvent pressedMouseButtons]` names: bit 0
-/// the left, 1 the right, 2 the middle, 3 and 4 back and forward.
+/// The button of a mouse button number, as winit names it on macOS: 0 the
+/// left, 1 the right, 2 the middle, 3 back, 4 forward, and any other number
+/// `Other`, which is what its `buttonNumber` says.
+fn button_from_number(number: usize) -> MouseButton {
+    match number {
+        0 => MouseButton::Left,
+        1 => MouseButton::Right,
+        2 => MouseButton::Middle,
+        3 => MouseButton::Back,
+        4 => MouseButton::Forward,
+        n => MouseButton::Other(n as u16),
+    }
+}
+
+/// The buttons a mask of `+[NSEvent pressedMouseButtons]` names: bit `n` is
+/// the button of number `n` (`buttonNumber`), so each bit is the button
+/// winit names for it, `Other` from 5 up.
 fn buttons_from_mask(mask: usize) -> Vec<MouseButton> {
-    [
-        MouseButton::Left,
-        MouseButton::Right,
-        MouseButton::Middle,
-        MouseButton::Back,
-        MouseButton::Forward,
-    ]
-    .into_iter()
-    .enumerate()
-    .filter(|(bit, _)| mask & (1 << bit) != 0)
-    .map(|(_, button)| button)
-    .collect()
+    (0..usize::BITS)
+        .filter(|&bit| mask & (1usize << bit) != 0)
+        .map(|bit| button_from_number(bit as usize))
+        .collect()
 }
 
 /// The mask `+[NSEvent pressedMouseButtons]` gives: the buttons down
@@ -176,6 +183,14 @@ fn pressed_mask() -> Option<usize> {
 /// `Debug` spelling (`Left`, `Other(7)`), which the findings compare.
 pub(crate) fn button_name(button: MouseButton) -> String {
     format!("{button:?}")
+}
+
+/// A system window's title as a snapshot records it: scrubbed as a log
+/// line is, since a window of this process that is not a browser window
+/// may show an address with its query in its title.
+#[cfg(target_os = "macos")]
+pub(crate) fn window_title(raw: &str) -> String {
+    super::logger::scrub(raw)
 }
 
 /// The mouse buttons the system reports down right now, whatever the
@@ -317,7 +332,7 @@ pub(crate) fn listed(
             let number: isize = msg_send![window_ref, windowNumber];
             list.push(SystemWindow {
                 class: text(class_name),
-                title: text(title),
+                title: window_title(&text(title)),
                 frame: [
                     frame.origin.x,
                     frame.origin.y,
@@ -483,8 +498,48 @@ Total number in stack (recursive counted multiple, when >=5):
             buttons_from_mask(0b11000),
             vec![MouseButton::Back, MouseButton::Forward]
         );
-        // A bit past the fifth names nothing the capture can hold.
-        assert!(buttons_from_mask(1 << 7).is_empty());
+        // A bit past the fifth is the button of that number, as the
+        // capture names it.
+        assert_eq!(buttons_from_mask(1 << 7), vec![MouseButton::Other(7)]);
+        assert_eq!(
+            buttons_from_mask(0b1 | (1 << 5)),
+            vec![MouseButton::Left, MouseButton::Other(5)]
+        );
+    }
+
+    /// The name winit gives each button number on macOS (its
+    /// `mouse_button` in `platform_impl/macos/view.rs`, winit 0.30.13):
+    /// 0 Left, 1 Right, 2 Middle, 3 Back, 4 Forward, and `Other(n)` for
+    /// every other number. Each bit of the system's mask is one number.
+    #[test]
+    fn every_bit_of_the_mask_names_its_button_as_winit_does() {
+        let winit_name = |number: usize| match number {
+            0 => MouseButton::Left,
+            1 => MouseButton::Right,
+            2 => MouseButton::Middle,
+            3 => MouseButton::Back,
+            4 => MouseButton::Forward,
+            n => MouseButton::Other(n as u16),
+        };
+        for number in 0..32 {
+            let from_mask = buttons_from_mask(1 << number);
+            assert_eq!(from_mask, vec![winit_name(number)], "button {number}");
+            assert_eq!(
+                button_name(from_mask[0]),
+                format!("{:?}", winit_name(number))
+            );
+        }
+    }
+
+    /// A window's title in the snapshot loses the query of an address it
+    /// shows, as a log line does.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_system_window_title_is_scrubbed() {
+        let title = window_title("Results for https://example.com/search?token=abc123#top");
+        assert!(title.contains("example.com"), "{title}");
+        assert!(!title.contains("token"), "{title}");
+        assert!(!title.contains("abc123"), "{title}");
     }
 
     /// The two class-method probes answer on a Mac with nobody at the
