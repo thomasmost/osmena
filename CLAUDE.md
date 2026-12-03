@@ -5,7 +5,7 @@ model, the egui chrome, and the winit application, generic over an engine
 trait. The browsers are separate repositories that depend on these crates by
 git revision. `README.md` has the crate table and the engine contract.
 
-_Last updated: 2026-12-03 (diagnostics, released in Nautilus build 109: the test plan `docs/test-plans/2026-12-02-diagnostics.md`; the hand checks not yet performed; `osmena_core::diagnostics` (the
+_Last updated: 2026-12-03 (diagnostics, released in Nautilus build 109, and from build 111 a release that a menu took is a line and no incident: the test plan `docs/test-plans/2026-12-02-diagnostics.md`; the hand checks not yet performed; `osmena_core::diagnostics` (the
 facts, the findings, the journal and a report's text), `osmena_shell::diagnostics`
 (the recorder, the run log, the watchdog, the exit watcher, the test hooks),
 the Diagnostics panel (`CommandKind::Diagnostics`, `osmena-chrome/src/diagnostics.rs`),
