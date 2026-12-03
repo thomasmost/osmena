@@ -1901,16 +1901,29 @@ pub fn draw(
         context.brand.name,
     );
     if let Some(text) = status {
+        // The area is never wider than the window: its text takes what the
+        // dismiss button and the frame leave, and wraps.
+        let screen = ui.ctx().content_rect();
+        let frame = egui::Frame::popup(ui.style());
+        let frame_side = f32::from(frame.inner_margin.left)
+            + f32::from(frame.inner_margin.right)
+            + 2.0 * frame.stroke.width;
         egui::Area::new(Id::new(("status", window.id)))
             .anchor(egui::Align2::LEFT_BOTTOM, Vec2::ZERO)
             .order(egui::Order::Foreground)
             .interactable(dismiss.is_some())
             .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(text).small());
+                frame.show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        let beside = if dismiss.is_some() {
+                            POPUP_SMALL_ACTION + ui.spacing().item_spacing.x
+                        } else {
+                            0.0
+                        };
+                        let width = (screen.width() - frame_side - beside).max(1.0);
+                        status_text(ui, &text, width, screen.height());
                         if let Some(dismiss) = dismiss
-                            && popup_glyph_button(ui, Icon::Close, POPUP_SMALL_ACTION, true)
+                            && dismiss_button(ui, window.id)
                                 .on_hover_text("Dismiss")
                                 .clicked()
                         {
@@ -5480,6 +5493,27 @@ fn popup_glyph_button(ui: &mut Ui, icon: Icon, side: f32, enabled: bool) -> egui
         Sense::hover()
     };
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), sense);
+    paint_glyph_button(ui, rect, response, icon, side, enabled)
+}
+
+/// The status area's dismiss button: a close glyph in a disc, its response
+/// under `("status-dismiss", window)`, so a scene can find where it was drawn.
+fn dismiss_button(ui: &mut Ui, window: WindowId) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(POPUP_SMALL_ACTION), Sense::hover());
+    let response = ui.interact(rect, Id::new(("status-dismiss", window)), Sense::click());
+    paint_glyph_button(ui, rect, response, Icon::Close, POPUP_SMALL_ACTION, true)
+}
+
+/// Paints the glyph button of `side` points at `rect` for `response`, and
+/// hands the response back: the disc under the pointer when enabled.
+fn paint_glyph_button(
+    ui: &mut Ui,
+    rect: Rect,
+    response: egui::Response,
+    icon: Icon,
+    side: f32,
+    enabled: bool,
+) -> egui::Response {
     if ui.is_rect_visible(rect) {
         let text = ui.visuals().text_color();
         if enabled && (response.hovered() || response.is_pointer_button_down_on()) {
@@ -5490,6 +5524,26 @@ fn popup_glyph_button(ui: &mut Ui, icon: Icon, side: f32, enabled: bool) -> egui
         icons::paint(ui.painter(), icon, rect.center(), icons::SIZE, ink);
     }
     response
+}
+
+/// The status text: wrapped to `width` points, broken inside a word where
+/// no space allows it (a path has none), so that no part of it is cut. At
+/// most half the window's height is shown; past that it scrolls, and its
+/// scroll bar is hidden so that the text keeps the width it was given.
+fn status_text(ui: &mut Ui, text: &str, width: f32, window_height: f32) {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let mut job = egui::text::LayoutJob::simple(text.to_string(), font, color, width);
+    job.wrap.break_anywhere = true;
+    let galley = ui.painter().layout_job(job);
+    egui::ScrollArea::vertical()
+        .max_width(width)
+        .max_height(window_height / 2.0)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| {
+            let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+            ui.painter().galley(rect.min, galley, color);
+        });
 }
 
 /// Back, Forward, Reload and Stop: a glyph in a disc that fills under

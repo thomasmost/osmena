@@ -1472,6 +1472,117 @@ fn a_notice_is_drawn_in_the_status_area_until_dismissed() {
     });
 }
 
+/// A report's path as a macOS user has it: about 150 characters, with spaces
+/// in its folders and none in its file name.
+const LONG_PATH: &str = "/Users/alexandra.river/Library/Application Support/Example Browser/Profiles/Personal Work/diagnostics/20261202-153127-panic.md";
+
+/// The longest of the shell's three notices, with the long path.
+fn long_notice() -> String {
+    format!(
+        "This profile was restarted after a fault. A fault at the same place was reported earlier: {LONG_PATH}"
+    )
+}
+
+/// An engine error that names the same path, as an engine's words can.
+fn long_engine_error() -> String {
+    format!("Engine error: the page at {LONG_PATH} stopped while it was loading")
+}
+
+/// Asserts that the status area of the settled `rig` holds `text` whole and
+/// inside the window of `size`, and that its dismiss button is inside it too
+/// and sends `dismiss` when pressed and released on its centre.
+fn status_fits_the_window(rig: &mut Rig, size: Vec2, text: &str, dismiss: &Command) {
+    settled(rig);
+    let window = Rect::from_min_size(Pos2::ZERO, size);
+    let status = status_area(rig).expect("the status area is drawn");
+    assert!(
+        window.contains(status.min) && window.contains(status.max),
+        "the status area {status:?} lies inside the window {window:?}"
+    );
+    let whole = squeezed(text);
+    let (rect, cut) = painted(rig)
+        .iter()
+        .find(|(_, shown, _)| *shown == whole)
+        .map(|(rect, _, cut)| (*rect, *cut))
+        .expect("the whole text is painted");
+    assert!(!cut, "egui did not cut the text short");
+    assert!(
+        status.contains(rect.min) && status.contains(rect.max),
+        "every part of the text is inside the status area: {rect:?} in {status:?}"
+    );
+    let button = drawn_at(rig, Id::new(("status-dismiss", WINDOW)), "the dismiss button");
+    assert!(
+        window.contains(button.min) && window.contains(button.max),
+        "the dismiss button {button:?} lies inside the window {window:?}"
+    );
+    rig.press(button.center());
+    rig.release(button.center());
+    assert!(
+        rig.answered.contains(dismiss),
+        "a press and release on the dismiss button send {dismiss:?}: {:?}",
+        rig.answered
+    );
+}
+
+#[test]
+fn a_long_notice_wraps_inside_the_window_at_the_default_size() {
+    within_limit(|| {
+        assert!(LONG_PATH.chars().count() >= 120, "the path is long");
+        let mut rig = Rig::new(2);
+        rig.notice = Some(long_notice());
+        status_fits_the_window(
+            &mut rig,
+            Vec2::new(900.0, 600.0),
+            &long_notice(),
+            &Command::DismissNotice,
+        );
+        let rows = galley_rows(&rig, &long_notice()).expect("the notice is painted");
+        assert!(rows.len() >= 2, "the notice wraps onto further lines: {rows:?}");
+    });
+}
+
+#[test]
+fn a_long_notice_wraps_inside_the_window_at_the_smallest_window() {
+    within_limit(|| {
+        // The shell's smallest window is 400 by 300 points.
+        let mut rig = Rig::with_size(2, Vec2::new(400.0, 300.0));
+        rig.notice = Some(long_notice());
+        status_fits_the_window(
+            &mut rig,
+            Vec2::new(400.0, 300.0),
+            &long_notice(),
+            &Command::DismissNotice,
+        );
+    });
+}
+
+#[test]
+fn a_long_engine_error_wraps_inside_the_window_at_the_smallest_window() {
+    within_limit(|| {
+        let mut rig = Rig::with_size(2, Vec2::new(400.0, 300.0));
+        rig.engine_error = Some(format!(
+            "the page at {LONG_PATH} stopped while it was loading"
+        ));
+        status_fits_the_window(
+            &mut rig,
+            Vec2::new(400.0, 300.0),
+            &long_engine_error(),
+            &Command::DismissEngineError,
+        );
+    });
+}
+
+#[test]
+fn a_short_notice_stays_on_one_line() {
+    within_limit(|| {
+        let mut rig = Rig::with_size(2, Vec2::new(400.0, 300.0));
+        rig.notice = Some("Restarted.".to_string());
+        settled(&mut rig);
+        let rows = galley_rows(&rig, "Restarted.").expect("the notice is painted");
+        assert_eq!(rows.len(), 1, "a short notice is one line: {rows:?}");
+    });
+}
+
 /// A window of `tabs` tabs whose first, active page has stopped answering,
 /// drawn once.
 fn unresponsive(tabs: u64) -> Rig {

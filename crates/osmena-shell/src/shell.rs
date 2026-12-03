@@ -1033,7 +1033,7 @@ fn restart_notice(note: &PanicNote) -> String {
             path.display()
         ),
         PanicNote::Earlier(path) => format!(
-            "This profile was restarted after a fault. A report of this fault was written earlier: {}",
+            "This profile was restarted after a fault. A fault at the same place was reported earlier: {}",
             path.display()
         ),
         PanicNote::Nothing => {
@@ -1058,7 +1058,7 @@ mod tests {
             restart_notice(&PanicNote::Earlier(PathBuf::from(
                 "/d/20261202-153127-panic.md"
             ))),
-            "This profile was restarted after a fault. A report of this fault was written earlier: /d/20261202-153127-panic.md"
+            "This profile was restarted after a fault. A fault at the same place was reported earlier: /d/20261202-153127-panic.md"
         );
         assert_eq!(
             restart_notice(&PanicNote::Nothing),

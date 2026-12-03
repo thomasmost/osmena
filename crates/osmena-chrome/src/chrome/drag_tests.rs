@@ -81,6 +81,8 @@ pub(super) struct Rig {
     size: Vec2,
     /// The shell's notice for the status area (`ChromeContext::notice`).
     pub(super) notice: Option<String>,
+    /// The engine's error for the status area (`ChromeContext::engine_error`).
+    pub(super) engine_error: Option<String>,
 }
 
 /// Longer than egui's own patience with a lock (a debug build of it panics
@@ -149,6 +151,7 @@ impl Rig {
             keymap: Keymap::defaults(Platform::MacOs),
             time: 0.0,
             notice: None,
+            engine_error: None,
             frameless: true,
             bookmarks_bar: false,
             modifiers: Modifiers::NONE,
@@ -204,6 +207,7 @@ impl Rig {
         let show_bookmarks_bar = self.bookmarks_bar;
         let diagnostics = self.diagnostics.as_ref();
         let notice = self.notice.as_deref();
+        let engine_error = self.engine_error.as_deref();
         let output = self.ctx.run_ui(input, |ui| {
             let context = ChromeContext {
                 color: browser.settings.chrome_color,
@@ -212,7 +216,7 @@ impl Rig {
                 profile_name: "Thomas",
                 avatar: browser.settings.profile.avatar,
                 engine: &ENGINE,
-                engine_error: None,
+                engine_error,
                 notice,
                 frameless,
                 maximized: false,
