@@ -120,6 +120,79 @@ pub(crate) fn read_run_log(first: &Path) -> std::io::Result<RunLog> {
     Ok(parse_run_log(&text))
 }
 
+/// The path of a run's last part: its second part when there is one.
+fn last_part(first: &Path) -> PathBuf {
+    let second = second_part(first);
+    if second.exists() {
+        second
+    } else {
+        first.to_path_buf()
+    }
+}
+
+/// The most of a run's last part the cheap look reads. A run that ended
+/// cleanly, or that a start has noted, has its mark in the last lines.
+const TAIL_BYTES: u64 = 64 * 1024;
+
+/// What a run's tail settles, so that the run is not read in full.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Settled {
+    /// The end mark is there: the run ended cleanly.
+    Clean,
+    /// A start has written the run up already.
+    Noted,
+}
+
+/// What the whole lines of `tail` settle, by the same marks
+/// `parse_run_log` reads. Only a line that is one of them on its own
+/// counts, so this never settles a run that the full reader would not.
+pub(crate) fn settled_by(tail: &str) -> Option<Settled> {
+    tail.lines().find_map(|line| {
+        let mark = line.strip_prefix("# ")?;
+        if mark == "clean exit" {
+            Some(Settled::Clean)
+        } else if mark.starts_with("post-mortem") {
+            Some(Settled::Noted)
+        } else {
+            None
+        }
+    })
+}
+
+/// The whole lines of a run's last part that `bytes` hold, read from
+/// `TAIL_BYTES` before its end. `starts_mid_part`: the bytes begin after
+/// the part's first byte, so their first line may be a piece of a line.
+pub(crate) fn tail_text(bytes: &[u8], starts_mid_part: bool) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    if !starts_mid_part {
+        return text.into_owned();
+    }
+    match text.find('\n') {
+        Some(at) => text[at + 1..].to_string(),
+        None => String::new(),
+    }
+}
+
+/// The last `TAIL_BYTES` of the file at `path`, as whole lines.
+fn read_tail(path: &Path) -> std::io::Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = std::fs::File::open(path)?;
+    let start = file.metadata()?.len().saturating_sub(TAIL_BYTES);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(tail_text(&bytes, start > 0))
+}
+
+/// What the tail of the run's last part settles; `None` when it settles
+/// nothing, or cannot be read, and the run must be read in full.
+pub(crate) fn settled_by_tail(first: &Path) -> Option<Settled> {
+    read_tail(&last_part(first))
+        .ok()
+        .and_then(|tail| settled_by(&tail))
+}
+
 /// Whether `name` is a run log's first part: `run-<date>-<time>-<pid>.log`.
 pub(crate) fn is_first_part(name: &str) -> bool {
     name.strip_prefix("run-")
@@ -469,6 +542,11 @@ pub(crate) fn previous_runs_in(
     let mut found = Vec::new();
     for name in names {
         let first = dir.join(name);
+        // Most runs are settled by the end of their last part: only a run
+        // that the tail does not settle is read in full.
+        if settled_by_tail(&first).is_some() {
+            continue;
+        }
         let Ok(run) = read_run_log(&first) else {
             continue;
         };
@@ -485,11 +563,7 @@ pub(crate) fn previous_runs_in(
             }
         }
         // So that the next start does not list it again.
-        let last = if second_part(&first).exists() {
-            second_part(&first)
-        } else {
-            first
-        };
+        let last = last_part(&first);
         let noted = std::fs::OpenOptions::new()
             .append(true)
             .open(&last)
@@ -852,6 +926,116 @@ mod tests {
             Some(dir.path().join("Browser-2026-12-02-154011.ips"))
         );
         assert_eq!(find_ips(&dirs, 99), None);
+    }
+
+    /// `CLEAN` for process `pid`, its first part padded with ordinary lines
+    /// to about `megabytes` before the end mark, in `dir`.
+    fn padded_clean_log(dir: &Path, pid: u32, megabytes: usize) -> PathBuf {
+        let mut text = CLEAN
+            .strip_suffix("# clean exit\n")
+            .unwrap()
+            .replace("64021", &pid.to_string());
+        let filler = "0000100 log       DEBUG filler that holds the first part's size\n";
+        while text.len() < megabytes * 1_000_000 {
+            text.push_str(filler);
+        }
+        text.push_str("# clean exit\n");
+        let path = dir.join(format!("run-20261202-153127-{pid}.log"));
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_clean_run_with_a_large_first_part_is_settled_by_the_end_of_its_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = padded_clean_log(dir.path(), GONE, 4);
+        let tail = read_tail(&path).unwrap();
+        assert!(tail.len() as u64 <= TAIL_BYTES, "{} bytes", tail.len());
+        assert_eq!(settled_by(&tail), Some(Settled::Clean));
+        assert_eq!(settled_by_tail(&path), Some(Settled::Clean));
+    }
+
+    #[test]
+    fn a_clean_run_with_a_large_first_part_gets_no_post_mortem_and_no_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = padded_clean_log(dir.path(), GONE, 4);
+        let before = std::fs::read_to_string(&path).unwrap();
+        let alive = |_: u32| false;
+        assert!(previous_runs_in(dir.path(), &[], &alive).is_empty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        assert!(md_files(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_dead_run_is_not_settled_by_its_tail_and_gets_its_post_mortem() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dead_log(dir.path(), GONE);
+        assert_eq!(settled_by_tail(&path), None);
+        let alive = |_: u32| false;
+        assert_eq!(
+            previous_runs_in(dir.path(), &[], &alive),
+            vec![
+                dir.path()
+                    .join(format!("run-20261202-153127-{GONE}-post-mortem.md"))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_run_a_start_has_noted_is_settled_as_noted_and_gets_nothing_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dead_log(dir.path(), GONE);
+        let noted = std::fs::read_to_string(&path).unwrap() + "# post-mortem noted\n";
+        std::fs::write(&path, &noted).unwrap();
+        assert_eq!(settled_by(&noted), Some(Settled::Noted));
+        let alive = |_: u32| false;
+        assert!(previous_runs_in(dir.path(), &[], &alive).is_empty());
+        assert!(md_files(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_clean_exit_inside_an_ordinary_line_settles_nothing() {
+        assert_eq!(
+            settled_by("0001234 log       something # clean exit\n"),
+            None
+        );
+        assert_eq!(
+            settled_by("0001234 log       something # post-mortem noted\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_tail_that_begins_mid_line_is_not_misread_as_a_mark() {
+        // The cut landed inside `0000001 log xxx# clean exit`, leaving the
+        // words of the mark as a line of their own: not a mark.
+        assert_eq!(tail_text(b"# clean exit\n", true), "");
+        assert_eq!(settled_by(&tail_text(b"# clean exit\n", true)), None);
+        // Whole lines of the tail are kept, the first one cut or not.
+        assert_eq!(tail_text(b"x\n# clean exit\n", true), "# clean exit\n");
+        assert_eq!(tail_text(b"# clean exit\n", false), "# clean exit\n");
+    }
+
+    #[test]
+    fn a_mark_in_the_second_part_settles_the_run_from_the_second_parts_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dead_log(dir.path(), GONE);
+        std::fs::write(
+            dir.path().join(format!("run-20261202-153127-{GONE}-2.log")),
+            format!("# run 20261202-153127-{GONE} part 2\n0000002 shell     two\n# clean exit\n"),
+        )
+        .unwrap();
+        assert_eq!(settled_by_tail(&first), Some(Settled::Clean));
+        let alive = |_: u32| false;
+        assert!(previous_runs_in(dir.path(), &[], &alive).is_empty());
+        assert!(md_files(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn the_tail_read_is_bounded_whatever_the_size_of_the_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = padded_clean_log(dir.path(), GONE, 2);
+        assert!(read_tail(&path).unwrap().len() as u64 <= TAIL_BYTES);
     }
 
     /// A process id no system gives a process: `process_is_alive` says no.
