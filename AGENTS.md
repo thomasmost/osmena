@@ -119,8 +119,15 @@ Diagnostics is split the same way. Its vocabulary (`Fact`, `Snapshot`,
 `osmena_core::diagnostics`. The recorder, the run log, the watchdog, the
 exit watcher and the test hooks are the shell's, in
 `osmena-shell/src/diagnostics/`. The Diagnostics panel is
-`osmena-chrome/src/diagnostics.rs`, and an engine reports what it holds
-through the defaulted `diagnose` methods of `osmena-engine`.
+`osmena-chrome/src/diagnostics.rs`. An engine takes part through four
+defaulted methods of `osmena-engine`: `Engine::diagnose` and
+`TabHost::diagnose` (what it holds, as `Fact`s), `TabHost::reset_input` and
+`TabHost::end_unresponsive`. A browser's `main` makes two calls:
+`osmena_shell::diagnostics::watch_if_asked()` as its first line, ahead of any
+engine preamble (a process the shell started with the hidden
+`--diagnostics-watcher <run log>` ends there), and
+`osmena_shell::diagnostics::install_logger(inner, shown)` in place of
+installing its logger. The README's "How a browser uses it" has the code.
 
 ## Commands
 
@@ -144,7 +151,8 @@ No engine is needed; the workspace builds in under a minute.
 - **Nothing here imports an engine.** The engine crates live in the
   browsers' repositories and implement the traits in `osmena-engine`.
   Everything that crosses the boundary is a core type: `Command`,
-  `EngineAction`, `EngineEvent`, `EngineInput`, `PagePaint`.
+  `EngineAction`, `EngineEvent`, `EngineInput`, `PagePaint`, and the
+  diagnostics' `Fact`.
 - **Branding is injected, never embedded.** A product string, path,
   icon, or a fresh profile's chrome colour comes from the `Brand` the
   binary passes in; an engine fact (name, version, data directory,
