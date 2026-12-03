@@ -358,9 +358,16 @@ fn failed_text(file: &Path) -> String {
 }
 
 /// What a hang report says beyond its summary. `first`: the file of the
-/// stall's sample, when one was started for it. `samples`: this system can
-/// give the threads' stacks.
-fn hang_detail(began_in: &str, now_in: &str, first: Option<&str>, samples: bool) -> String {
+/// stall's sample, when one was started for it. `ended`: how that sample
+/// stood when the report's stacks were taken, the reading they were built
+/// from. `samples`: this system can give the threads' stacks.
+fn hang_detail(
+    began_in: &str,
+    now_in: &str,
+    first: Option<&str>,
+    ended: Option<bool>,
+    samples: bool,
+) -> String {
     let mut detail = format!(
         "The main thread has answered no beat for {} s. It was in the phase `{began_in}` when the stall began and is in `{now_in}` now. The snapshot below is the last one it published before it stopped.",
         HANG.as_secs()
@@ -371,15 +378,21 @@ fn hang_detail(began_in: &str, now_in: &str, first: Option<&str>, samples: bool)
         );
         return detail;
     }
-    match first {
-        Some(file) => detail.push_str(&format!(
-            " The first sample was taken two seconds into the stall, as `{file}`, and is copied to `-sample-1.txt` beside this report. Its main thread's stack is under Stacks when it had finished before this was written; a sample that had not finished is added at the end of this report when it finishes, and a line there says so if it could not be taken."
+    match (first, ended) {
+        (Some(file), Some(true)) => detail.push_str(&format!(
+            " The first sample was taken two seconds into the stall as `{file}` and is copied to `-sample-1.txt` beside this report; its main thread's stack is under Stacks."
         )),
-        None => detail.push_str(
+        (Some(file), Some(false)) => detail.push_str(&format!(
+            " A first sample was started as `{file}` but gave no stack of the main thread; there is no `-sample-1.txt`."
+        )),
+        (Some(file), None) => detail.push_str(&format!(
+            " The first sample was still being taken as `{file}` when this was written. When it ends, if it gives a stack of the main thread, its file is copied to `-sample-1.txt` and that stack is added at the end of this report; if it gives none, a line there says so."
+        )),
+        (None, _) => detail.push_str(
             " No first sample was taken for this stall, as one had been taken within the minute before, so there is no `-sample-1.txt`.",
         ),
     }
-    detail.push_str(" The second sample, `-sample-2.txt`, was taken at the hang and is added at the end of this report when it finishes.");
+    detail.push_str(" The second sample, `-sample-2.txt`, was taken at the hang and is added at the end of this report when it finishes, if it gives a stack.");
     detail
 }
 
@@ -479,6 +492,7 @@ fn hang(stall: Option<&Stall>) {
                 began_in,
                 now_in,
                 first.as_deref(),
+                ended,
                 cfg!(target_os = "macos"),
             ),
             snapshot: super::last_snapshot(),
@@ -1033,34 +1047,61 @@ mod tests {
             "pump/engine.spin",
             "pump/engine.spin",
             Some("stall-20261202-153114-sample.txt"),
+            Some(true),
             true,
         );
         assert!(mac.contains("no beat for 15 s"));
         assert!(mac.contains("`pump/engine.spin`"));
         assert!(mac.contains("-sample-1.txt") && mac.contains("-sample-2.txt"));
-        let other = hang_detail("frame", "idle", None, false);
+        let other = hang_detail("frame", "idle", None, None, false);
         assert!(other.contains("`frame`") && other.contains("`idle`"));
         assert!(!other.contains("-sample-"));
     }
 
     #[test]
     fn the_hang_detail_says_what_the_first_sample_is_in_each_case() {
-        // Started: the stall's own file is named, and a sample that had not
-        // finished when the report was written is said to be added later.
-        let started = hang_detail(
-            "frame",
-            "frame",
-            Some("stall-20261202-153114-sample.txt"),
-            true,
-        );
-        assert!(started.contains("`stall-20261202-153114-sample.txt`"));
-        assert!(started.contains("copied to `-sample-1.txt`"));
-        assert!(started.contains("had not finished"));
-        // Not started, one having been taken within the minute: said so.
-        let unstarted = hang_detail("frame", "frame", None, true);
+        let file = "stall-20261202-153114-sample.txt";
+        // Complete when the report was written: copied, and its stack is under Stacks.
+        let complete = hang_detail("frame", "frame", Some(file), Some(true), true);
+        assert!(complete.contains(
+            "The first sample was taken two seconds into the stall as `stall-20261202-153114-sample.txt` and is copied to `-sample-1.txt` beside this report; its main thread's stack is under Stacks."
+        ));
+        assert!(!complete.contains("gave no stack"));
+        assert!(!complete.contains("still being taken"));
+        assert!(!complete.contains("No first sample was taken"));
+        // Failed: started, no stack, no file, and nothing copied.
+        let failed = hang_detail("frame", "frame", Some(file), Some(false), true);
+        assert!(failed.contains(
+            "A first sample was started as `stall-20261202-153114-sample.txt` but gave no stack of the main thread; there is no `-sample-1.txt`."
+        ));
+        assert!(!failed.contains("is copied"));
+        assert!(!failed.contains("under Stacks"));
+        assert!(!failed.contains("still being taken"));
+        // Still being taken: copied only if it ends with a stack, and it is not under Stacks.
+        let running = hang_detail("frame", "frame", Some(file), None, true);
+        assert!(running.contains(
+            "The first sample was still being taken as `stall-20261202-153114-sample.txt` when this was written."
+        ));
+        assert!(running.contains(
+            "if it gives a stack of the main thread, its file is copied to `-sample-1.txt` and that stack is added at the end of this report; if it gives none, a line there says so."
+        ));
+        assert!(!running.contains("under Stacks"));
+        assert!(!running.contains("gave no stack of the main thread"));
+        assert!(!running.contains("No first sample was taken"));
+        // None started, one having been taken within the minute: said so.
+        let unstarted = hang_detail("frame", "frame", None, None, true);
         assert!(unstarted.contains("No first sample was taken"));
         assert!(unstarted.contains("taken within the minute before"));
-        assert!(!unstarted.contains("copied to `-sample-1.txt`"));
+        assert!(!unstarted.contains("is copied"));
+        assert!(!unstarted.contains("under Stacks"));
+    }
+
+    #[test]
+    fn the_second_sample_is_added_only_if_it_gives_a_stack() {
+        let detail = hang_detail("frame", "frame", None, None, true);
+        assert!(detail.contains(
+            "The second sample, `-sample-2.txt`, was taken at the hang and is added at the end of this report when it finishes, if it gives a stack."
+        ));
     }
 
     #[test]
