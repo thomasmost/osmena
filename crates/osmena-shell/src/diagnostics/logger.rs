@@ -34,7 +34,16 @@ pub(crate) fn records(target: &str, level: Level, prefixes: &[String]) -> bool {
 /// `text` with every address in it reduced to the page it names: its user
 /// and password go, and so do its query and its fragment.
 ///
-/// An address is found by these steps, applied from the start of the text
+/// First, a `data:` or `javascript:` address is cut to its scheme: the
+/// token (either word in any case) at the start of the text or after a
+/// character that is not a letter, a digit, `_`, `-` or `.`, and followed at
+/// once by a character that is not white space, is kept with its colon, and
+/// everything after the colon to the end of its line is replaced by `…`. A
+/// `data:` address may hold spaces, quotes and brackets, so this is the one
+/// rule that cuts by line rather than by address. `metadata: x` and
+/// `data: 3 items` are left alone.
+///
+/// Then an address is found by these steps, applied from the start of the text
 /// and resumed after each address:
 ///
 /// 1. Find the next `://`. Everything before it is copied unchanged, the
@@ -70,6 +79,11 @@ pub(crate) fn records(target: &str, level: Level, prefixes: &[String]) -> bool {
 /// than the text's length times its logarithm: the run ends and the `?`/`#`
 /// marks are listed once and looked up by binary search.
 pub(crate) fn scrub(text: &str) -> String {
+    scrub_addresses(&cut_script_addresses(text))
+}
+
+/// The address steps of [`scrub`], over text whose script addresses are cut.
+fn scrub_addresses(text: &str) -> String {
     let stops: Vec<usize> = text
         .char_indices()
         .filter(|&(_, c)| is_run_end(c))
@@ -122,6 +136,48 @@ pub(crate) fn scrub(text: &str) -> String {
     }
     out.push_str(&text[copied..]);
     out
+}
+
+/// `text` with each `data:` and `javascript:` address cut to its scheme
+/// (see [`scrub`]). The cut runs to the end of the line, which is kept.
+fn cut_script_addresses(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    // `copied` is where the text not yet written to `out` starts.
+    let mut copied = 0;
+    let mut from = 0;
+    while let Some((at, token)) = next_script_token(&lower, from) {
+        let after = at + token.len();
+        let starts_token = text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.')));
+        let followed = text[after..]
+            .chars()
+            .next()
+            .is_some_and(|c| !c.is_whitespace());
+        if starts_token && followed {
+            let end = text[after..].find('\n').map_or(text.len(), |p| after + p);
+            out.push_str(&text[copied..after]);
+            out.push('…');
+            copied = end;
+            from = end;
+        } else {
+            from = after;
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+/// The earliest `data:` or `javascript:` in `lower` (the text in ASCII
+/// lower case, which keeps its byte offsets) at or after `from`, with the
+/// token that was found.
+fn next_script_token(lower: &str, from: usize) -> Option<(usize, &'static str)> {
+    ["data:", "javascript:"]
+        .into_iter()
+        .filter_map(|token| lower[from..].find(token).map(|p| (from + p, token)))
+        .min_by_key(|&(at, _)| at)
 }
 
 /// The body of an address (the text after its `://`, with no query or
@@ -496,6 +552,24 @@ mod tests {
             ("see http://", "see http://"),
             ("café https://h/p?q=é ok", "café https://h/p ok"),
             ("   ", "   "),
+            ("title \"data:text/html,<p>a b</p>\" at x", "title \"data:…"),
+            (
+                "tab 2 \"data:text/html,<p>m</p>\" at data:text/html,<p>m</p>",
+                "tab 2 \"data:…",
+            ),
+            ("DATA:text/plain,a b", "DATA:…"),
+            ("open javascript:alert(1) now", "open javascript:…"),
+            ("a data:x\nnext https://h/?q=1", "a data:…\nnext https://h/"),
+            (
+                "https://a.example/?q=1 and data:text/html,x y",
+                "https://a.example/ and data:…",
+            ),
+            ("metadata: x", "metadata: x"),
+            ("the data: none", "the data: none"),
+            ("data: 3 items", "data: 3 items"),
+            ("javascript: off", "javascript: off"),
+            ("mydata:x and x-data:y", "mydata:x and x-data:y"),
+            ("see data:", "see data:"),
             (
                 "no address here, just a question? and a #tag",
                 "no address here, just a question? and a #tag",
@@ -504,6 +578,23 @@ mod tests {
         for (input, expected) in table {
             assert_eq!(scrub(input), *expected, "input {input:?}");
         }
+    }
+
+    #[test]
+    fn a_data_address_with_spaces_quotes_brackets_and_commas_leaves_nothing_of_itself() {
+        let line = "snapshot tab 2 \"data:text/html,<p>nautilus-data-marker-7c2d</p> a b, c\" at data:text/html,<p>x y</p>";
+        let out = scrub(line);
+        assert_eq!(out, "snapshot tab 2 \"data:…");
+        for word in ["nautilus", "marker", "<p>", "a b", "c\"", "x y"] {
+            assert!(!out.contains(word), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_javascript_address_in_a_line_leaves_nothing_of_itself() {
+        let out = scrub("tab 1 at javascript:alert('secret token') and more");
+        assert_eq!(out, "tab 1 at javascript:…");
+        assert!(!out.contains("secret"), "{out}");
     }
 
     #[test]
