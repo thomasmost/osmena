@@ -636,6 +636,412 @@ impl Journal {
     }
 }
 
+/// A side of the pointer's routing as a reader sees it named.
+pub fn side_name(side: PointerSide) -> &'static str {
+    match side {
+        PointerSide::Chrome => "chrome",
+        PointerSide::Page => "page",
+        PointerSide::Panel => "side panel",
+    }
+}
+
+/// A hold of the chrome's on the pointer as a reader sees it named.
+pub fn hold_name(hold: &PointerHold) -> String {
+    match hold {
+        PointerHold::Prompt => "a prompt".to_string(),
+        PointerHold::Launcher => "the Launch Panel".to_string(),
+        PointerHold::Diagnostics => "the Diagnostics panel".to_string(),
+        PointerHold::FolderList(folder) => format!("the folder list (folder {})", folder.0),
+        PointerHold::Suggestions => "the address suggestions".to_string(),
+        PointerHold::ChromePopup => "a popup of the chrome".to_string(),
+    }
+}
+
+// The files that own each kind of state. An owner is text for a reader.
+const OWNER_CAPTURE: &str = "crates/osmena-chrome/src/routing.rs";
+const OWNER_HOLDS: &str = "crates/osmena-chrome/src/chrome.rs";
+const OWNER_WINDOW: &str = "crates/osmena-shell/src/window.rs";
+const OWNER_DIALOGS: &str = "crates/osmena-shell/src/app.rs";
+const OWNER_SYSTEM: &str = "crates/osmena-shell/src/diagnostics/system.rs";
+const OWNER_SHELL: &str = "crates/osmena-shell/src/shell.rs";
+const OWNER_MODEL: &str = "crates/osmena-core/src/model.rs";
+const OWNER_ENGINE: &str = "the engine crate's Engine::diagnose and TabHost::diagnose (the traits: crates/osmena-engine/src/lib.rs)";
+
+/// Keys count as being typed when the last one is this recent.
+const TYPING_RECENT: Duration = Duration::from_secs(10);
+/// The pointer is quiet when its last event is at least this old.
+const POINTER_QUIET: Duration = Duration::from_secs(30);
+/// A window must have had this many key events before its keys count.
+const KEYS_ENOUGH: u64 = 5;
+/// A window at or under this opacity is see-through.
+const SEE_THROUGH: f64 = 0.05;
+
+/// What looks wrong in a snapshot, worst first. Within one severity the
+/// findings are in the order the rules ran.
+pub fn findings(snapshot: &Snapshot) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for profile in &snapshot.profiles {
+        for window in &profile.windows {
+            capture_findings(profile, window, &mut out);
+            hold_findings(profile, window, &mut out);
+            starvation_findings(snapshot, profile, window, &mut out);
+        }
+    }
+    system_window_findings(snapshot, &mut out);
+    fact_findings(snapshot, &mut out);
+    // Worst first; within one severity, in the order the rules ran.
+    out.sort_by_key(|finding| std::cmp::Reverse(finding.severity));
+    out
+}
+
+fn window_name(profile: &ProfileFacts, window: &WindowFacts) -> String {
+    format!("Window {} of profile {:?}", window.id.0, profile.name)
+}
+
+fn view_part(view: Option<TabId>) -> String {
+    match view {
+        Some(view) => format!(", tab {}", view.0),
+        None => String::new(),
+    }
+}
+
+fn capture_findings(profile: &ProfileFacts, window: &WindowFacts, out: &mut Vec<Finding>) {
+    let Some(capture) = &window.input.capture else {
+        return;
+    };
+    out.extend(stuck_buttons(profile, window, capture));
+    out.extend(view_finding(profile, window, capture));
+}
+
+/// Rule 1: the capture holds a button the system reports up.
+fn stuck_buttons(
+    profile: &ProfileFacts,
+    window: &WindowFacts,
+    capture: &CaptureFacts,
+) -> Option<Finding> {
+    let down = window.input.system_buttons.as_ref()?;
+    let up: Vec<&str> = capture
+        .buttons
+        .iter()
+        .map(String::as_str)
+        .filter(|button| !down.iter().any(|d| d.as_str() == *button))
+        .collect();
+    if up.is_empty() {
+        return None;
+    }
+    Some(Finding {
+        severity: Severity::Error,
+        title: format!(
+            "{}: the pointer capture holds {}, which the system reports up",
+            window_name(profile, window),
+            up.join(", ")
+        ),
+        detail: format!(
+            "Held for {} by the {} side{}. Every pointer event goes there until the button is released; the system says it already was.",
+            span(capture.held_for),
+            side_name(capture.side),
+            view_part(capture.view)
+        ),
+        owner: OWNER_CAPTURE,
+    })
+}
+
+/// Rules 2a and 2b: the capture's view is in no window, or is not the one
+/// the window shows.
+fn view_finding(
+    profile: &ProfileFacts,
+    window: &WindowFacts,
+    capture: &CaptureFacts,
+) -> Option<Finding> {
+    let view = capture.view?;
+    if capture.side == PointerSide::Chrome {
+        return None;
+    }
+    let name = window_name(profile, window);
+    let buttons = capture.buttons.join(", ");
+    let held = span(capture.held_for);
+    if !profile_has_view(profile, view) {
+        return Some(Finding {
+            severity: Severity::Error,
+            title: format!(
+                "{name}: the pointer capture belongs to tab {}, which is in no window",
+                view.0
+            ),
+            detail: format!(
+                "Held for {held} with {buttons}. Its press went to a view that has since closed."
+            ),
+            owner: OWNER_CAPTURE,
+        });
+    }
+    if !is_not_shown(window, capture.side, view) {
+        return None;
+    }
+    Some(Finding {
+        severity: Severity::Warning,
+        title: format!(
+            "{name}: the pointer capture belongs to tab {}, which is not what the window shows",
+            view.0
+        ),
+        detail: format!(
+            "Held for {held} with {buttons}. The window shows tab {}. This is ordinary while the button is truly down across a tab switch, and a wedge otherwise.",
+            window.active.0
+        ),
+        owner: OWNER_CAPTURE,
+    })
+}
+
+fn profile_has_view(profile: &ProfileFacts, view: TabId) -> bool {
+    profile.windows.iter().any(|window| {
+        window.tabs.iter().any(|tab| tab.id == view)
+            || window.views.iter().any(|(id, _)| *id == view)
+    })
+}
+
+fn is_not_shown(window: &WindowFacts, side: PointerSide, view: TabId) -> bool {
+    match side {
+        PointerSide::Page => view != window.active,
+        PointerSide::Panel => {
+            !window.views.iter().any(|(id, _)| *id == view)
+                || window.tabs.iter().any(|tab| tab.id == view)
+        }
+        PointerSide::Chrome => false,
+    }
+}
+
+fn hold_findings(profile: &ProfileFacts, window: &WindowFacts, out: &mut Vec<Finding>) {
+    for hold in &window.input.holds {
+        let finding = match hold {
+            PointerHold::FolderList(folder) if !folder_has_tab(window, *folder) => {
+                Some(stale_folder_list(profile, window, *folder))
+            }
+            _ if window.fullscreen && cannot_draw_in_full_screen(hold) => {
+                Some(full_screen_hold(profile, window, hold))
+            }
+            _ => None,
+        };
+        out.extend(finding);
+    }
+}
+
+fn folder_has_tab(window: &WindowFacts, folder: FolderId) -> bool {
+    let value = folder.0.to_string();
+    window.tabs.iter().any(|tab| {
+        tab.state
+            .iter()
+            .any(|fact| fact.label == FOLDER_FACT && fact.value == value)
+    })
+}
+
+/// Rule 3a: the folder list is open for a folder that left the window.
+fn stale_folder_list(profile: &ProfileFacts, window: &WindowFacts, folder: FolderId) -> Finding {
+    Finding {
+        severity: Severity::Error,
+        title: format!(
+            "{}: the folder list is open for folder {}, which has no tab in the window",
+            window_name(profile, window),
+            folder.0
+        ),
+        detail: "The chrome keeps the pointer from the page while the list is open, and nothing is left to draw it. The snapshot records no age for a hold.".to_string(),
+        owner: OWNER_HOLDS,
+    }
+}
+
+fn cannot_draw_in_full_screen(hold: &PointerHold) -> bool {
+    matches!(
+        hold,
+        PointerHold::FolderList(_) | PointerHold::Suggestions | PointerHold::ChromePopup
+    )
+}
+
+/// Rule 3b: a hold that full screen cannot draw.
+fn full_screen_hold(profile: &ProfileFacts, window: &WindowFacts, hold: &PointerHold) -> Finding {
+    Finding {
+        severity: Severity::Warning,
+        title: format!(
+            "{}: {} keeps the pointer from the page in full screen, where it is not drawn",
+            window_name(profile, window),
+            hold_name(hold)
+        ),
+        detail:
+            "Full screen draws no strip and no toolbar. The snapshot records no age for a hold."
+                .to_string(),
+        owner: OWNER_HOLDS,
+    }
+}
+
+/// Rule 4: keys arrive while the pointer does not.
+fn starvation_findings(
+    snapshot: &Snapshot,
+    profile: &ProfileFacts,
+    window: &WindowFacts,
+    out: &mut Vec<Finding>,
+) {
+    let input = &window.input;
+    let Some(keys_ago) = input
+        .key_events
+        .since_last
+        .filter(|since| *since <= TYPING_RECENT)
+    else {
+        return;
+    };
+    let pointer_quiet = input
+        .pointer_events
+        .since_last
+        .is_none_or(|since| since >= POINTER_QUIET);
+    if !(window.focused && input.key_events.count >= KEYS_ENOUGH && pointer_quiet) {
+        return;
+    }
+    let pointer = &input.pointer_events;
+    let severity = if pointer.count == 0 && snapshot.uptime >= POINTER_QUIET {
+        Severity::Warning
+    } else {
+        Severity::Note
+    };
+    let last_pointer = match pointer.since_last {
+        Some(since) => format!("the last {} ago", span(since)),
+        None => "never".to_string(),
+    };
+    out.push(Finding {
+        severity,
+        title: format!(
+            "{}: keys arrive and pointer events do not",
+            window_name(profile, window)
+        ),
+        detail: format!(
+            "{} key events, the last {} ago; {} pointer events, {last_pointer}. Ordinary while typing with a still pointer; with the pointer moving, the events are lost ahead of the window.",
+            input.key_events.count,
+            span(keys_ago),
+            pointer.count
+        ),
+        owner: OWNER_WINDOW,
+    });
+}
+
+fn frame_text(frame: [f64; 4]) -> String {
+    format!(
+        "[{:.1}, {:.1}, {:.1}, {:.1}]",
+        frame[0], frame[1], frame[2], frame[3]
+    )
+}
+
+fn system_window_findings(snapshot: &Snapshot, out: &mut Vec<Finding>) {
+    for window in &snapshot.system_windows {
+        out.extend(under_pointer_finding(window));
+        out.extend(sheet_finding(window));
+        out.extend(modal_finding(window));
+    }
+}
+
+/// Rule 5: another window of the process is under the pointer.
+fn under_pointer_finding(window: &SystemWindow) -> Option<Finding> {
+    if !window.under_pointer
+        || !window.visible
+        || window.browser_window.is_some()
+        || window.ignores_pointer
+    {
+        return None;
+    }
+    let severity = if window.alpha < SEE_THROUGH {
+        Severity::Error
+    } else {
+        Severity::Warning
+    };
+    let mut flags = String::new();
+    if window.key {
+        flags.push_str(", key");
+    }
+    if window.modal {
+        flags.push_str(", modal");
+    }
+    Some(Finding {
+        severity,
+        title: format!(
+            "A window of this process that is no browser window is under the pointer: {}",
+            window.class
+        ),
+        detail: format!(
+            "Title {:?}, frame {}, alpha {}, level {}{flags}. It gets the pointer events the browser window does not.",
+            window.title,
+            frame_text(window.frame),
+            window.alpha,
+            window.level
+        ),
+        owner: OWNER_SYSTEM,
+    })
+}
+
+/// Rule 6a: a browser window has a sheet.
+fn sheet_finding(window: &SystemWindow) -> Option<Finding> {
+    let id = window.browser_window?;
+    if !window.has_sheet {
+        return None;
+    }
+    Some(Finding {
+        severity: Severity::Warning,
+        title: format!("Window {} has a sheet attached", id.0),
+        detail: "A sheet takes every pointer event of its window until it ends. The journal's last \"dialog\" line says which was opened.".to_string(),
+        owner: OWNER_DIALOGS,
+    })
+}
+
+/// Rule 6b: a modal window is open in the process.
+fn modal_finding(window: &SystemWindow) -> Option<Finding> {
+    if !window.modal {
+        return None;
+    }
+    Some(Finding {
+        severity: Severity::Warning,
+        title: format!("A modal window is open in this process: {}", window.class),
+        detail: format!(
+            "Title {:?}, frame {}. While it is open no other window of the process gets the pointer.",
+            window.title,
+            frame_text(window.frame)
+        ),
+        owner: OWNER_DIALOGS,
+    })
+}
+
+/// Rule 7: every fact that carries a concern, in the places the snapshot
+/// keeps them.
+fn fact_findings(snapshot: &Snapshot, out: &mut Vec<Finding>) {
+    fact_concerns(&snapshot.process, "The process", OWNER_SHELL, out);
+    fact_concerns(&snapshot.system, "The system", OWNER_SYSTEM, out);
+    for profile in &snapshot.profiles {
+        let engine = format!("The engine of profile {:?}", profile.name);
+        fact_concerns(&profile.engine, &engine, OWNER_ENGINE, out);
+        for window in &profile.windows {
+            let name = window_name(profile, window);
+            fact_concerns(
+                &window.input.chrome,
+                &format!("{name}'s chrome"),
+                OWNER_HOLDS,
+                out,
+            );
+            for tab in &window.tabs {
+                let place = format!("{name}, tab {}", tab.id.0);
+                fact_concerns(&tab.state, &place, OWNER_MODEL, out);
+            }
+            for (view, facts) in &window.views {
+                let place = format!("{name}, view {}", view.0);
+                fact_concerns(facts, &place, OWNER_ENGINE, out);
+            }
+        }
+    }
+}
+
+fn fact_concerns(facts: &[Fact], place: &str, owner: &'static str, out: &mut Vec<Finding>) {
+    for fact in facts {
+        if let Some(why) = &fact.concern {
+            out.push(Finding {
+                severity: Severity::Warning,
+                title: format!("{place}: {} is {}", fact.label, fact.value),
+                detail: why.clone(),
+                owner,
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -956,5 +1362,454 @@ mod tests {
         assert_eq!(texts(&journal.tail(2)), ["c", "d"]);
         journal.count(ms(2), "window:1", "moves", "p");
         assert_eq!(texts(&journal.tail(2)), ["d", "moves x1, last p"]);
+    }
+
+    fn input() -> InputFacts {
+        InputFacts {
+            cursor: Some((10.0, 10.0)),
+            side: PointerSide::Page,
+            capture: None,
+            holds: Vec::new(),
+            system_buttons: None,
+            pointer_events: EventCount {
+                count: 40,
+                since_last: Some(ms(200)),
+            },
+            key_events: EventCount {
+                count: 12,
+                since_last: Some(ms(900)),
+            },
+            chrome_draws_page: false,
+            keyboard_view: Some(TabId(1)),
+            chrome: Vec::new(),
+        }
+    }
+
+    fn tab(id: u64) -> TabFacts {
+        TabFacts {
+            id: TabId(id),
+            title: format!("Page {id}"),
+            address: format!("https://site{id}.example/"),
+            state: Vec::new(),
+        }
+    }
+
+    /// A focused window with tabs 1 and 2, tab 1 active.
+    fn window() -> WindowFacts {
+        WindowFacts {
+            id: WindowId(1),
+            focused: true,
+            fullscreen: false,
+            active: TabId(1),
+            input: input(),
+            tabs: vec![tab(1), tab(2)],
+            views: vec![(TabId(1), Vec::new())],
+        }
+    }
+
+    fn snapshot(window: WindowFacts) -> Snapshot {
+        Snapshot {
+            uptime: Duration::from_secs(120),
+            process: Vec::new(),
+            system: Vec::new(),
+            system_windows: Vec::new(),
+            profiles: vec![ProfileFacts {
+                name: "default".into(),
+                engine: Vec::new(),
+                windows: vec![window],
+            }],
+        }
+    }
+
+    fn capture(side: PointerSide, view: Option<u64>, buttons: &[&str]) -> CaptureFacts {
+        CaptureFacts {
+            side,
+            view: view.map(TabId),
+            buttons: buttons.iter().map(|b| b.to_string()).collect(),
+            held_for: Duration::from_secs(42),
+        }
+    }
+
+    fn system_window(class: &str) -> SystemWindow {
+        SystemWindow {
+            class: class.into(),
+            title: String::new(),
+            frame: [0.0, 0.0, 800.0, 600.0],
+            visible: true,
+            alpha: 1.0,
+            level: 0,
+            ignores_pointer: false,
+            key: false,
+            has_sheet: false,
+            modal: false,
+            under_pointer: false,
+            browser_window: None,
+        }
+    }
+
+    fn single(mut found: Vec<Finding>) -> Finding {
+        assert_eq!(found.len(), 1, "{found:?}");
+        found.remove(0)
+    }
+
+    fn with_windows(windows: Vec<SystemWindow>) -> Vec<Finding> {
+        let mut snapshot = snapshot(window());
+        snapshot.system_windows = windows;
+        findings(&snapshot)
+    }
+
+    /// The default window, quiet of pointer events for 45 s, with a
+    /// change applied.
+    fn starved(change: impl FnOnce(&mut WindowFacts)) -> Vec<Finding> {
+        let mut w = window();
+        w.input.pointer_events = EventCount {
+            count: 40,
+            since_last: Some(Duration::from_secs(45)),
+        };
+        change(&mut w);
+        findings(&snapshot(w))
+    }
+
+    /// One finding of each kind the fact rules and the system rules make,
+    /// with a capture on tab 2 and a process fact.
+    fn mixed_snapshot() -> Snapshot {
+        let mut s = snapshot(window());
+        s.profiles[0].windows[0].input.pointer_events = EventCount {
+            count: 40,
+            since_last: Some(Duration::from_secs(45)),
+        };
+        s.profiles[0].windows[0].input.capture =
+            Some(capture(PointerSide::Page, Some(2), &["Left"]));
+        s.process = vec![Fact::new("p", "1").concerning("because p")];
+        let mut see_through = system_window("NSPanel");
+        see_through.under_pointer = true;
+        see_through.alpha = 0.0;
+        s.system_windows = vec![see_through];
+        s
+    }
+
+    /// A concern in each of the six places a fact can stand.
+    fn concerned_everywhere() -> Snapshot {
+        let mut s = snapshot(window());
+        s.process = vec![Fact::new("a", "1").concerning("because a")];
+        s.system = vec![Fact::new("b", "1").concerning("because b")];
+        s.profiles[0].engine = vec![Fact::new("c", "1").concerning("because c")];
+        s.profiles[0].windows[0].input.chrome = vec![Fact::new("d", "1").concerning("because d")];
+        s.profiles[0].windows[0].tabs[1].state = vec![Fact::new("e", "1").concerning("because e")];
+        s.profiles[0].windows[0].views =
+            vec![(TabId(1), vec![Fact::new("f", "1").concerning("because f")])];
+        s
+    }
+
+    #[test]
+    fn a_healthy_snapshot_has_no_findings() {
+        assert!(findings(&snapshot(window())).is_empty());
+        assert!(findings(&Snapshot::default()).is_empty());
+    }
+
+    #[test]
+    fn a_capture_holding_a_button_the_system_reports_up_is_an_error() {
+        let mut w = window();
+        w.input.capture = Some(capture(PointerSide::Page, Some(1), &["Left", "Right"]));
+        w.input.system_buttons = Some(vec!["Right".into()]);
+        let found = single(findings(&snapshot(w)));
+        assert_eq!(found.severity, Severity::Error);
+        assert!(found.title.contains("holds Left,"), "{}", found.title);
+        assert!(!found.title.contains("Right"), "{}", found.title);
+        assert!(found.detail.contains("42.0 s"), "{}", found.detail);
+        assert!(
+            found.detail.contains("page side, tab 1"),
+            "{}",
+            found.detail
+        );
+        assert_eq!(found.owner, "crates/osmena-chrome/src/routing.rs");
+    }
+
+    #[test]
+    fn a_capture_is_left_alone_when_its_buttons_are_down_or_the_system_was_not_asked() {
+        for down in [Some(vec!["Left".into(), "Right".into()]), None] {
+            let mut w = window();
+            w.input.capture = Some(capture(PointerSide::Page, Some(1), &["Left", "Right"]));
+            w.input.system_buttons = down;
+            assert!(findings(&snapshot(w)).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_capture_whose_view_is_in_no_window_is_an_error() {
+        let mut w = window();
+        w.input.capture = Some(capture(PointerSide::Page, Some(9), &["Left"]));
+        let found = single(findings(&snapshot(w)));
+        assert_eq!(found.severity, Severity::Error);
+        assert!(found.title.contains("tab 9"), "{}", found.title);
+        assert!(found.title.contains("in no window"), "{}", found.title);
+        assert_eq!(found.owner, "crates/osmena-chrome/src/routing.rs");
+    }
+
+    #[test]
+    fn a_capture_on_a_tab_that_is_not_the_active_one_is_a_warning() {
+        let mut w = window();
+        w.input.capture = Some(capture(PointerSide::Page, Some(2), &["Left"]));
+        let found = single(findings(&snapshot(w)));
+        assert_eq!(found.severity, Severity::Warning);
+        assert!(found.title.contains("tab 2"), "{}", found.title);
+        assert!(
+            found.title.contains("not what the window shows"),
+            "{}",
+            found.title
+        );
+        assert!(found.detail.contains("shows tab 1"), "{}", found.detail);
+    }
+
+    #[test]
+    fn a_capture_on_the_active_tab_or_in_the_chrome_is_no_finding() {
+        let mut on_active = window();
+        on_active.input.capture = Some(capture(PointerSide::Page, Some(1), &["Left"]));
+        assert!(findings(&snapshot(on_active)).is_empty());
+        let mut in_chrome = window();
+        in_chrome.input.capture = Some(capture(PointerSide::Chrome, None, &["Left"]));
+        assert!(findings(&snapshot(in_chrome)).is_empty());
+    }
+
+    #[test]
+    fn a_panel_capture_is_judged_by_the_windows_views() {
+        let mut w = window();
+        w.views = vec![(TabId(1), Vec::new()), (TabId(50), Vec::new())];
+        w.input.capture = Some(capture(PointerSide::Panel, Some(50), &["Left"]));
+        assert!(findings(&snapshot(w.clone())).is_empty());
+        w.views = vec![(TabId(1), Vec::new())];
+        let found = single(findings(&snapshot(w)));
+        assert_eq!(found.severity, Severity::Error);
+        assert!(found.title.contains("in no window"), "{}", found.title);
+    }
+
+    #[test]
+    fn a_folder_list_whose_folder_left_the_window_is_an_error() {
+        let mut w = window();
+        w.input.holds = vec![PointerHold::FolderList(FolderId(4))];
+        let found = single(findings(&snapshot(w.clone())));
+        assert_eq!(found.severity, Severity::Error);
+        assert!(found.title.contains("folder 4"), "{}", found.title);
+        assert_eq!(found.owner, "crates/osmena-chrome/src/chrome.rs");
+        assert!(found.detail.contains("no age"), "{}", found.detail);
+        w.tabs[1].state.push(Fact::new(FOLDER_FACT, "4"));
+        assert!(findings(&snapshot(w)).is_empty());
+    }
+
+    #[test]
+    fn holds_that_full_screen_cannot_draw_are_warnings() {
+        let holds = vec![
+            PointerHold::Suggestions,
+            PointerHold::Prompt,
+            PointerHold::Launcher,
+            PointerHold::Diagnostics,
+        ];
+        let mut full = window();
+        full.fullscreen = true;
+        full.input.holds = holds.clone();
+        let found = single(findings(&snapshot(full)));
+        assert_eq!(found.severity, Severity::Warning);
+        assert!(
+            found.title.contains("the address suggestions"),
+            "{}",
+            found.title
+        );
+        assert!(found.title.contains("full screen"), "{}", found.title);
+        let mut windowed = window();
+        windowed.input.holds = holds;
+        assert!(findings(&snapshot(windowed)).is_empty());
+    }
+
+    #[test]
+    fn every_side_and_every_hold_has_its_name() {
+        assert_eq!(side_name(PointerSide::Chrome), "chrome");
+        assert_eq!(side_name(PointerSide::Page), "page");
+        assert_eq!(side_name(PointerSide::Panel), "side panel");
+        assert_eq!(hold_name(&PointerHold::Prompt), "a prompt");
+        assert_eq!(hold_name(&PointerHold::Launcher), "the Launch Panel");
+        assert_eq!(
+            hold_name(&PointerHold::Diagnostics),
+            "the Diagnostics panel"
+        );
+        assert_eq!(
+            hold_name(&PointerHold::FolderList(FolderId(4))),
+            "the folder list (folder 4)"
+        );
+        assert_eq!(
+            hold_name(&PointerHold::Suggestions),
+            "the address suggestions"
+        );
+        assert_eq!(
+            hold_name(&PointerHold::ChromePopup),
+            "a popup of the chrome"
+        );
+    }
+
+    #[test]
+    fn keys_without_pointer_events_are_a_warning_when_none_ever_came() {
+        let mut w = window();
+        w.input.pointer_events = EventCount {
+            count: 0,
+            since_last: None,
+        };
+        let found = single(findings(&snapshot(w)));
+        assert_eq!(found.severity, Severity::Warning);
+        assert!(
+            found
+                .title
+                .contains("keys arrive and pointer events do not"),
+            "{}",
+            found.title
+        );
+        assert!(found.detail.contains("12 key events"), "{}", found.detail);
+        assert!(found.detail.contains("never"), "{}", found.detail);
+        assert_eq!(found.owner, "crates/osmena-shell/src/window.rs");
+    }
+
+    #[test]
+    fn keys_with_a_long_quiet_pointer_are_only_a_note() {
+        let found = single(starved(|_| {}));
+        assert_eq!(found.severity, Severity::Note);
+        assert!(
+            found
+                .title
+                .contains("keys arrive and pointer events do not")
+        );
+    }
+
+    #[test]
+    fn pointer_quiet_is_no_finding_without_recent_keys_or_focus() {
+        assert!(
+            starved(|w| w.input.key_events.since_last = Some(Duration::from_secs(60))).is_empty()
+        );
+        assert!(starved(|w| w.input.key_events.count = 2).is_empty());
+        assert!(starved(|w| w.focused = false).is_empty());
+        assert!(
+            starved(|w| w.input.pointer_events.since_last = Some(Duration::from_secs(5)))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_window_of_the_process_over_the_browser_window_is_named() {
+        let mut browser = system_window("NSWindow");
+        browser.browser_window = Some(WindowId(1));
+        let mut panel = system_window("NSPanel");
+        panel.under_pointer = true;
+        let found = single(with_windows(vec![browser.clone(), panel.clone()]));
+        assert_eq!(found.severity, Severity::Warning);
+        assert!(found.title.contains("NSPanel"), "{}", found.title);
+        assert_eq!(found.owner, "crates/osmena-shell/src/diagnostics/system.rs");
+        let mut see_through = panel.clone();
+        see_through.alpha = 0.0;
+        let found = single(with_windows(vec![browser.clone(), see_through]));
+        assert_eq!(found.severity, Severity::Error);
+        let mut ignoring = panel.clone();
+        ignoring.ignores_pointer = true;
+        assert!(with_windows(vec![ignoring]).is_empty());
+        let mut hidden = panel.clone();
+        hidden.visible = false;
+        assert!(with_windows(vec![hidden]).is_empty());
+        let mut ours = panel;
+        ours.browser_window = Some(WindowId(1));
+        assert!(with_windows(vec![ours]).is_empty());
+    }
+
+    #[test]
+    fn a_sheet_and_a_modal_window_are_each_a_warning() {
+        let mut sheet = system_window("NSWindow");
+        sheet.browser_window = Some(WindowId(1));
+        sheet.has_sheet = true;
+        let found = single(with_windows(vec![sheet]));
+        assert_eq!(found.severity, Severity::Warning);
+        assert!(
+            found.title.contains("Window 1 has a sheet"),
+            "{}",
+            found.title
+        );
+        assert_eq!(found.owner, "crates/osmena-shell/src/app.rs");
+        let mut modal = system_window("NSSavePanel");
+        modal.modal = true;
+        let found = single(with_windows(vec![modal]));
+        assert_eq!(found.severity, Severity::Warning);
+        assert!(found.title.contains("modal"), "{}", found.title);
+        assert!(found.title.contains("NSSavePanel"), "{}", found.title);
+    }
+
+    #[test]
+    fn every_fact_with_a_concern_is_a_finding_owned_by_where_it_stands() {
+        let found = findings(&concerned_everywhere());
+        assert_eq!(found.len(), 6);
+        assert!(found.iter().all(|f| f.severity == Severity::Warning));
+        let owners: Vec<&str> = found.iter().map(|f| f.owner).collect();
+        assert_eq!(
+            owners,
+            [
+                OWNER_SHELL,
+                OWNER_SYSTEM,
+                OWNER_ENGINE,
+                OWNER_HOLDS,
+                OWNER_MODEL,
+                OWNER_ENGINE
+            ]
+        );
+        let titles: Vec<&str> = found.iter().map(|f| f.title.as_str()).collect();
+        for (title, place) in titles.iter().zip([
+            "The process",
+            "The system",
+            "engine of profile \"default\"",
+            "chrome",
+            "tab 2",
+            "view 1",
+        ]) {
+            assert!(title.contains(place), "{title}");
+        }
+        let details: Vec<&str> = found.iter().map(|f| f.detail.as_str()).collect();
+        assert_eq!(
+            details,
+            [
+                "because a",
+                "because b",
+                "because c",
+                "because d",
+                "because e",
+                "because f"
+            ]
+        );
+        let mut quiet = snapshot(window());
+        quiet.process = vec![Fact::new("a", "1")];
+        assert!(findings(&quiet).is_empty());
+    }
+
+    #[test]
+    fn findings_are_ordered_worst_first_and_keep_their_order_within_a_severity() {
+        let found = findings(&mixed_snapshot());
+        let severities: Vec<Severity> = found.iter().map(|f| f.severity).collect();
+        assert_eq!(
+            severities,
+            [
+                Severity::Error,
+                Severity::Warning,
+                Severity::Warning,
+                Severity::Note
+            ]
+        );
+        assert!(found[1].title.contains("tab 2"), "{}", found[1].title);
+        assert!(found[2].title.contains("The process"), "{}", found[2].title);
+    }
+
+    #[test]
+    fn every_owner_names_a_file() {
+        let all = findings(&mixed_snapshot())
+            .into_iter()
+            .chain(findings(&concerned_everywhere()));
+        for finding in all {
+            assert!(
+                finding.owner.contains("crates/osmena-"),
+                "{}",
+                finding.owner
+            );
+            assert!(finding.owner.contains(".rs"), "{}", finding.owner);
+        }
     }
 }
