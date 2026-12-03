@@ -48,25 +48,27 @@ pub(crate) fn records(target: &str, level: Level, prefixes: &[String]) -> bool {
 /// 4. If the kept part holds another `://` after its own leading one, the
 ///    run is split there instead: the first address ends just before the
 ///    scheme of the second (the maximal run of ASCII letters, digits, `+`,
-///    `-` and `.` directly before that `://`), nothing is cut from the
-///    first, and scanning resumes at the second address's scheme, so that
-///    it is scrubbed by these same steps. A `://` in the cut part never
-///    starts an address.
+///    `-` and `.` directly before that `://`), no query or fragment is cut
+///    from the first (its user and password still go, by step 5), and
+///    scanning resumes at the second address's scheme, so that it is
+///    scrubbed by these same steps. A `://` in the cut part never starts an
+///    address.
 /// 5. In the kept part, the authority is what lies between the `://` and
 ///    the first `/` after it (or the kept part's end). If the authority
 ///    holds an `@`, everything in it up to and including its last `@` is
 ///    dropped.
 /// 6. The cut part is dropped. Scanning resumes at the run's end, and the
-///    white space or quote that ended the run is copied unchanged.
+///    character that ended the run (white space, a quote, `<` or `>`) is
+///    copied unchanged.
 ///
 /// So a `)` or a `]` in a path does not let a query through, and an
 /// unencoded address inside a query is part of that query and goes with
 /// it. An `@` outside an authority (in a path, or in text that is not an
 /// address) is left alone. Where in doubt the rule cuts more, never less.
 ///
-/// The function does not panic on any input, and its time is linear in the
-/// text's length: the run ends and the `?`/`#` marks are listed once and
-/// looked up by binary search.
+/// The function does not panic on any input, and its time grows no faster
+/// than the text's length times its logarithm: the run ends and the `?`/`#`
+/// marks are listed once and looked up by binary search.
 pub(crate) fn scrub(text: &str) -> String {
     let stops: Vec<usize> = text
         .char_indices()
