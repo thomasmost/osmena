@@ -27,6 +27,8 @@ pub(crate) mod panel;
 pub(crate) mod post_mortem;
 mod retention;
 mod run_log;
+#[allow(dead_code)]
+pub(crate) mod starvation;
 pub(crate) mod system;
 pub(crate) mod watchdog;
 
