@@ -559,7 +559,13 @@ impl<E: Engine> ProfileApp<E> {
             .windows
             .iter()
             .flat_map(|w| w.tabs.iter())
-            .map(|t| format!("{:?} at {}", t.title, t.url))
+            .map(|t| {
+                format!(
+                    "{:?} at {}",
+                    osmena_core::diagnostics::recorded_title(&t.title, &t.url),
+                    osmena_core::diagnostics::page_address(&t.url)
+                )
+            })
             .collect()
     }
 
@@ -670,7 +676,10 @@ impl<E: Engine> ProfileApp<E> {
                     continue;
                 }
                 if let Some(t) = self.browser.tab(tab) {
-                    log::debug!("warming {tab:?} at {}", t.url);
+                    log::debug!(
+                        "warming {tab:?} at {}",
+                        osmena_core::diagnostics::page_address(&t.url)
+                    );
                 }
                 self.warms.insert(
                     tab,
@@ -715,7 +724,7 @@ impl<E: Engine> ProfileApp<E> {
                 log::debug!(
                     "{tab:?} warmed in {:.1} s: title {:?}, favicon {}",
                     warm.started.elapsed().as_secs_f32(),
-                    t.title,
+                    osmena_core::diagnostics::recorded_title(&t.title, &t.url),
                     if warm.favicon { "in" } else { "not reported" }
                 );
             }

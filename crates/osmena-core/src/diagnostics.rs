@@ -450,6 +450,174 @@ pub fn page_address(url: &Url) -> String {
     bare.to_string()
 }
 
+/// What a tab's title that is its page's address is recorded as.
+pub const UNTITLED_TITLE: &str = "(untitled)";
+
+/// What a tab's title that looks like an address is recorded as.
+pub const ADDRESS_TITLE: &str = "(an address)";
+
+/// The longest title recorded, in characters; a longer one is cut and ends
+/// in `…`.
+pub const TITLE_LIMIT: usize = 200;
+
+/// A tab's title as it may be recorded in the snapshot, the run log and a
+/// report. A title is text the page wrote, and it is recorded as it is,
+/// except where it would carry an address: a title that, trimmed, is the
+/// page's own address in any form an engine reports for an untitled page
+/// (with or without its scheme, credentials, query, fragment or trailing
+/// `/`, its host compared without case, or wrapped in `view-source:` or
+/// `blob:`) is [`UNTITLED_TITLE`]; a title that looks like an address
+/// (it has `://`, begins with a scheme such as `data:` or `javascript:`,
+/// or is one word holding a `/` or `?` whose part before the first of
+/// those marks is a host with a dot or a port) is [`ADDRESS_TITLE`], since
+/// it may be another page's address. Any other title is one line (control
+/// characters become spaces) and at most [`TITLE_LIMIT`] characters.
+pub fn recorded_title(title: &str, address: &Url) -> String {
+    let trimmed = title.trim();
+    if !trimmed.is_empty() {
+        let key = address_key(trimmed);
+        if page_forms(address)
+            .iter()
+            .any(|form| address_key(form) == key)
+        {
+            return UNTITLED_TITLE.to_string();
+        }
+    }
+    if looks_like_address(trimmed) {
+        return ADDRESS_TITLE.to_string();
+    }
+    bounded_line(title)
+}
+
+/// The schemes whose addresses a title may not begin with.
+const ADDRESS_SCHEMES: &[&str] = &[
+    "data:",
+    "javascript:",
+    "blob:",
+    "view-source:",
+    "file:",
+    "about:",
+    "mailto:",
+    "tel:",
+    "chrome:",
+    "chrome-extension:",
+];
+
+/// The forms an engine reports a page's address in: with and without its
+/// credentials, its query and fragment, and with the scheme's `://` or
+/// without it, each with and without a trailing `/`, and each wrapped in
+/// `view-source:` or `blob:`.
+fn page_forms(address: &Url) -> Vec<String> {
+    let mut forms = Vec::new();
+    for keep_credentials in [true, false] {
+        for keep_query_and_fragment in [true, false] {
+            let mut url = address.clone();
+            if !keep_credentials {
+                let _ = url.set_username("");
+                let _ = url.set_password(None);
+            }
+            if !keep_query_and_fragment {
+                url.set_query(None);
+                url.set_fragment(None);
+            }
+            let full = url.to_string();
+            if let Some((_, rest)) = full.split_once("://") {
+                forms.push(rest.to_string());
+            }
+            forms.push(full);
+        }
+    }
+    let plain = forms.clone();
+    for form in plain {
+        forms.push(format!("view-source:{form}"));
+        forms.push(format!("blob:{form}"));
+    }
+    forms
+}
+
+/// The comparison key of an address-like text: its scheme and its
+/// authority lowercased, the rest as it is, no trailing `/`. A `view-source:`
+/// or `blob:` wrapper is kept and the text it wraps is keyed the same way.
+fn address_key(text: &str) -> String {
+    for wrapper in ["view-source:", "blob:"] {
+        if text
+            .get(..wrapper.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(wrapper))
+        {
+            let inner = &text[wrapper.len()..];
+            return format!("{wrapper}{}", address_key(inner));
+        }
+    }
+    let (scheme, rest) = match text.split_once("://") {
+        Some((scheme, rest))
+            if !scheme.is_empty()
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) =>
+        {
+            (format!("{}://", scheme.to_ascii_lowercase()), rest)
+        }
+        _ => (String::new(), text),
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let key = format!(
+        "{scheme}{}{}",
+        rest[..end].to_ascii_lowercase(),
+        &rest[end..]
+    );
+    key.trim_end_matches('/').to_string()
+}
+
+/// Whether a trimmed title reads as an address (see [`recorded_title`]).
+fn looks_like_address(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if text.contains("://") || ADDRESS_SCHEMES.iter().any(|s| lower.starts_with(s)) {
+        return true;
+    }
+    if text.chars().any(char::is_whitespace) || !text.contains(['/', '?']) {
+        return false;
+    }
+    let head = text.split(['/', '?', '#']).next().unwrap_or("");
+    head_is_host(head)
+}
+
+/// Whether the part of an address before its path reads as a host: a name
+/// with a dot, or a name with a port.
+fn head_is_host(head: &str) -> bool {
+    let (name, port) = match head.rsplit_once(':') {
+        Some((name, port)) => (name, Some(port)),
+        None => (head, None),
+    };
+    if let Some(port) = port
+        && !name.is_empty()
+        && !port.is_empty()
+        && port.chars().all(|c| c.is_ascii_digit())
+    {
+        return true;
+    }
+    name.contains('.')
+        && !name.starts_with('.')
+        && !name.ends_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
+}
+
+/// The title as one line of at most [`TITLE_LIMIT`] characters: control
+/// characters become spaces, and a longer title is cut with `…` last.
+fn bounded_line(title: &str) -> String {
+    let line: String = title
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if line.chars().count() <= TITLE_LIMIT {
+        return line;
+    }
+    let mut cut: String = line.chars().take(TITLE_LIMIT - 1).collect();
+    cut.push('…');
+    cut
+}
+
 /// The name of a value's variant (or of its type, for a struct), from
 /// its `Debug` form, without formatting anything the value carries: a
 /// command or an event is journaled by name, never with its payload.
@@ -1604,6 +1772,134 @@ mod tests {
     fn an_address_that_is_its_own_content_keeps_only_its_scheme() {
         assert_eq!(page_address(&url("data:text/html,<p>secret</p>")), "data:");
         assert_eq!(page_address(&url("javascript:alert(1)")), "javascript:");
+    }
+
+    /// Each row is (title, the page's address, what is recorded).
+    #[test]
+    fn a_title_that_is_or_looks_like_an_address_is_recorded_as_a_placeholder() {
+        let rows: &[(&str, &str, &str)] = &[
+            // The address itself, in each form an engine reports for an untitled page.
+            (
+                "https://user:pw@example.com/a?token=1#f",
+                "https://user:pw@example.com/a?token=1#f",
+                "(untitled)",
+            ),
+            (
+                "example.com/a?token=1",
+                "https://example.com/a?token=1",
+                "(untitled)",
+            ),
+            (
+                "example.com/a",
+                "https://example.com/a?token=1",
+                "(untitled)",
+            ),
+            ("https://example.com", "https://example.com/", "(untitled)"),
+            ("EXAMPLE.com/a", "https://example.com/a", "(untitled)"),
+            (
+                "view-source:https://example.com/?q=1",
+                "https://example.com/?q=1",
+                "(untitled)",
+            ),
+            ("about:blank", "about:blank", "(untitled)"),
+            (
+                "file:///Users/me/ci/smoke.html?nautilus-address-marker-7c2d=1",
+                "file:///Users/me/ci/smoke.html?nautilus-address-marker-7c2d=1",
+                "(untitled)",
+            ),
+            // A title that is another address, whatever the tab's own address is.
+            (
+                "https://user:pw@example.com/a?token=1#f",
+                "https://other.example/",
+                "(an address)",
+            ),
+            (
+                "example.com/search?q=secret",
+                "https://example.com/",
+                "(an address)",
+            ),
+            (
+                "localhost:8080/x?y=1",
+                "https://example.com/",
+                "(an address)",
+            ),
+            (
+                "data:text/html,<p>x y</p>",
+                "https://example.com/",
+                "(an address)",
+            ),
+            (
+                "javascript:alert(1)",
+                "https://example.com/",
+                "(an address)",
+            ),
+            (
+                "view-source:https://other.example/",
+                "https://example.com/",
+                "(an address)",
+            ),
+            (
+                "data:text/html,<p>nautilus-data-marker-7c2d</p>",
+                "data:text/html,<p>nautilus-data-marker-7c2d</p>",
+                "(untitled)",
+            ),
+            (
+                "data:text/html,<p>nautilus-data-marker-7c2d</p>",
+                "https://example.com/",
+                "(an address)",
+            ),
+            // Ordinary titles are recorded as they are.
+            (
+                "Re: lunch on Friday",
+                "https://example.com/",
+                "Re: lunch on Friday",
+            ),
+            (
+                "Inbox (3) - someone@example.com - Mail",
+                "https://example.com/",
+                "Inbox (3) - someone@example.com - Mail",
+            ),
+            (
+                "C++ and/or Rust?",
+                "https://example.com/",
+                "C++ and/or Rust?",
+            ),
+            ("1/2 done", "https://example.com/", "1/2 done"),
+            ("Smoke test page", "https://example.com/", "Smoke test page"),
+            ("AC/DC", "https://example.com/", "AC/DC"),
+            (
+                "What is a URL? - Wikipedia",
+                "https://example.com/",
+                "What is a URL? - Wikipedia",
+            ),
+            ("", "https://example.com/", ""),
+            ("   ", "https://example.com/", "   "),
+        ];
+        for (title, address, expected) in rows {
+            assert_eq!(
+                recorded_title(title, &url(address)),
+                *expected,
+                "title {title:?} of address {address:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_title_holding_a_line_break_is_recorded_as_one_line() {
+        assert_eq!(
+            recorded_title("Line one\nLine two\t!", &url("https://example.com/")),
+            "Line one Line two !"
+        );
+    }
+
+    #[test]
+    fn a_title_longer_than_the_limit_is_cut_and_ends_in_an_ellipsis() {
+        let long = "a".repeat(TITLE_LIMIT + 50);
+        let recorded = recorded_title(&long, &url("https://example.com/"));
+        assert_eq!(recorded.chars().count(), TITLE_LIMIT);
+        assert!(recorded.ends_with('…'), "{recorded}");
+        let exact = "b".repeat(TITLE_LIMIT);
+        assert_eq!(recorded_title(&exact, &url("https://example.com/")), exact);
     }
 
     #[test]
