@@ -1129,22 +1129,26 @@ its own:
 - `cargo test -p osmena-chrome sheet -- --ignored`: 7 passed. No sheet sets a
   notice or an engine error, so none draws the status area.
 
-**Not verified**: nothing here was run in a browser. No engine implements
-the new methods yet, so none of them has been called by a real engine. The
-note the panic hook leaves is tested through the installed hook into
-`contain_noted`, with a real panic on a named thread; a panic in an engine's
-own callback has not been run. The status area's geometry was measured in
-the test rig (egui's layout), not on a display, and the new closing rule has
-not been seen by forcing a fault in a real window's teardown. Not
-verified: the reopening of a profile by a real engine (whether Chromium
-lets a profile open again in the turn that closed it); a real hang's
-samples; the exit watcher under a real run; the post-mortem after a kill; a
-real wedge healed by a real menu or dialog; a pointer-starved report on a
-real pointer; the confirming check's wake-up in a real event loop
-(`capture_deadline`). Windows code (the watcher's job-object breakaway,
-the stubs in `diagnostics/system.rs`, the Windows chord) is checked by CI
-only, and was not pushed at the time of writing. The other browser on its
-engine is not built.
+**Seen in a browser since** (2026-12-03, Nautilus's scripted run of its
+bundle on the Mac, with faults induced through `OSMENA_TEST_FAULT`; its
+handoff has the lines): a profile reopened by Chromium in the turn that
+closed it, 34 ms after an induced panic in its turn, at the first try; a
+20 s block's hang report on disk before the block ended, with both samples;
+a 5 s block recorded as a stall with its sample; the exit watcher's
+post-mortem 10.3 s after a `kill -9`, with no restart; an induced wedge
+healed 153 ms after it formed, by the confirming check woken through
+`capture_deadline`.
+
+**Not verified**: anything by hand. A panic in an engine's own callback has
+not been run. The status area's geometry was measured in the test rig
+(egui's layout), not on a display, and the closing rule has not been seen
+by forcing a fault in a real window's teardown. A real wedge healed after a
+real menu or dialog, and a pointer-starved report on a real pointer, have
+not been seen: the scripted runs have no pointer. Windows code (the
+watcher's job-object breakaway, the stubs in `diagnostics/system.rs`, the
+Windows chord) is checked by CI only: CI passed on both systems at
+`ce967e7`, and the commits after it were not pushed at the time of writing.
+The other browser on its engine is not built.
 
 **Left, and known**:
 
