@@ -285,28 +285,11 @@ impl<E: Engine> BrowserWindow<E> {
         format!("window:{}", self.id.0)
     }
 
-    /// Why the chrome keeps the pointer from the page now.
-    fn holds(&self) -> Vec<PointerHold> {
-        let mut holds = Vec::new();
-        if self.chrome.has_prompt() {
-            holds.push(PointerHold::Prompt);
-        }
-        if self.chrome.has_launcher() {
-            holds.push(PointerHold::Launcher);
-        }
-        if self.chrome.diagnostics_open() {
-            holds.push(PointerHold::Diagnostics);
-        }
-        if let Some(folder) = self.chrome.open_folder() {
-            holds.push(PointerHold::FolderList(folder));
-        }
-        if self.chrome.suggestions_open() {
-            holds.push(PointerHold::Suggestions);
-        }
-        if egui::Popup::is_any_open(&self.egui.egui_ctx) {
-            holds.push(PointerHold::ChromePopup);
-        }
-        holds
+    /// Why the chrome keeps the pointer from the page right now, egui's
+    /// own popups included.
+    fn pointer_holds(&self) -> Vec<PointerHold> {
+        self.chrome
+            .pointer_holds(egui::Popup::is_any_open(&self.egui.egui_ctx))
     }
 
     /// Where a press would go now and why, and what arrived.
@@ -338,7 +321,7 @@ impl<E: Engine> BrowserWindow<E> {
                     buttons,
                     held_for,
                 }),
-            holds: self.holds(),
+            holds: self.pointer_holds(),
             system_buttons: None,
             pointer_events: self.pointer_tally.facts(now),
             key_events: self.key_tally.facts(now),
@@ -998,7 +981,7 @@ impl<E: Engine> BrowserWindow<E> {
             over_panel: region == Some(ContentRegion::Panel),
             content_is_egui: self.content_is_egui,
             over_egui: self.egui.egui_ctx.is_pointer_over_egui(),
-            popup_open: egui::Popup::is_any_open(&self.egui.egui_ctx) || self.chrome.popup_open(),
+            popup_open: !self.pointer_holds().is_empty(),
         };
         route_pointer(self.capture.captured(), ctx)
     }
