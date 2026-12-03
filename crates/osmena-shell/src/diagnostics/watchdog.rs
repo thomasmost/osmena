@@ -126,8 +126,9 @@ impl Judge {
 /// under its own lock for an assignment or two, never across I/O.
 #[derive(Debug, Default)]
 struct FirstSample {
-    /// How the sample ended: `None` while it runs, `Some(true)` when its file
-    /// is complete, `Some(false)` when it failed or had no main thread.
+    /// How the sample ended: `None` while it runs, `Some(true)` when it gave
+    /// a stack of the main thread, `Some(false)` when it gave none (it failed,
+    /// or its file has no main thread in it).
     ended: Option<bool>,
     /// The hang report that waits for the sample's stack. Set only while the
     /// sample runs, and taken by the thread that ends it.
@@ -317,7 +318,7 @@ fn start_sample(sample: Sample) {
 }
 
 /// A stall's sample has ended. `main` is the main thread's stack when the
-/// file is complete, `None` when the sample failed or had no main thread in
+/// sample gave one, `None` when it failed or its file has no main thread in
 /// it. A hang report that waits for the stack is taken out of the state
 /// here, by this one place, and the stack goes into it.
 fn finish_sample(state: &Mutex<FirstSample>, into: &Path, main: Option<String>) {
@@ -332,15 +333,29 @@ fn finish_sample(state: &Mutex<FirstSample>, into: &Path, main: Option<String>) 
             keep_first_sample(into, &report);
             append_stack(&report, FIRST_SAMPLE, &main);
         }
-        None => append_stack(&report, FIRST_SAMPLE, FIRST_FAILED),
+        None => append_stack(&report, FIRST_SAMPLE, &failed_text(into)),
     }
 }
 
 /// The title of a hang report's first stack.
 const FIRST_SAMPLE: &str = "The main thread two seconds into the stall (sample 1)";
 
-/// The text of a hang report's first stack when its sample failed.
-const FIRST_FAILED: &str = "The first sample could not be taken, so there is no stack from it.";
+/// The sentence a hang report gives for a first sample that gave no stack of
+/// the main thread.
+const FIRST_FAILED: &str = "The first sample gave no stack of the main thread.";
+
+/// The text of a hang report's first stack when its sample gave none. Names
+/// the sample's file when it is there, so that a reader can open it.
+fn failed_text(file: &Path) -> String {
+    if file.exists() {
+        format!(
+            "{FIRST_FAILED} Its file, `{}`, is beside this report.",
+            file_name(file)
+        )
+    } else {
+        FIRST_FAILED.to_string()
+    }
+}
 
 /// What a hang report says beyond its summary. `first`: the file of the
 /// stall's sample, when one was started for it. `samples`: this system can
@@ -389,7 +404,7 @@ fn first_stacks(ended: Option<bool>, file: &Path) -> Vec<Stack> {
             .collect(),
         Some(false) => vec![Stack {
             title: FIRST_SAMPLE.to_string(),
-            text: FIRST_FAILED.to_string(),
+            text: failed_text(file),
         }],
         None => Vec::new(),
     }
@@ -429,7 +444,7 @@ fn settle_first_sample(sample: &Sample, ended: Option<bool>, report: &Path) {
                     append_stack(report, FIRST_SAMPLE, &main);
                 }
             } else {
-                append_stack(report, FIRST_SAMPLE, FIRST_FAILED);
+                append_stack(report, FIRST_SAMPLE, &failed_text(&sample.file));
             }
         }
         // Still running: the thread that ends it adds the stack.
@@ -1131,6 +1146,8 @@ mod tests {
         finish_sample(&sample.state, &sample.file, None);
         let text = std::fs::read_to_string(&report).unwrap();
         assert_eq!(text.matches(FIRST_FAILED).count(), 1);
+        assert!(text.contains("The first sample gave no stack of the main thread."));
+        assert!(!text.contains("could not be taken"));
         assert!(!sample_beside(&report, 1).exists());
         assert_eq!(lock_state(&sample.state).ended, Some(false));
     }
@@ -1146,9 +1163,22 @@ mod tests {
         );
         let quoted = first_stacks(Some(false), &sample.file);
         assert_eq!(quoted.len(), 1);
-        assert_eq!(quoted[0].text, FIRST_FAILED);
+        assert_eq!(quoted[0].text, failed_text(&sample.file));
         settle_first_sample(&sample, Some(false), &report);
         assert_eq!(std::fs::read_to_string(&report).unwrap(), "# Hang\n");
         assert!(!sample_beside(&report, 1).exists());
+    }
+
+    #[test]
+    fn a_failed_sample_names_its_file_only_when_the_file_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("stall-20261202-153114-sample.txt");
+        assert_eq!(failed_text(&file), FIRST_FAILED);
+        std::fs::write(&file, "Call graph:\n").unwrap();
+        let text = failed_text(&file);
+        assert!(text.starts_with(FIRST_FAILED));
+        assert!(
+            text.contains("Its file, `stall-20261202-153114-sample.txt`, is beside this report.")
+        );
     }
 }
