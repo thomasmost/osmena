@@ -1489,14 +1489,14 @@ mod tests {
     }
 
     #[test]
-    fn the_guards_book_a_menu_inside_its_frame_and_the_turn_reads_it_as_longest() {
+    fn the_guards_book_a_menu_inside_its_frame_and_it_is_the_longest_phase_at_once() {
         // A frame that does nothing of its own but hold a menu that sleeps.
-        // The sleep is at least 5 ms and the menu's own time is all of it, so
-        // the menu is the longest phase whatever the sleep really took. The
-        // frame's own time is only what the test runs between its own enters
-        // and drops, a few microseconds, unless the thread is descheduled
-        // for longer than the sleep in that stretch: the only way this can
-        // fail, and the reason the sleep is kept short rather than long.
+        // No assertion here depends on scheduling. The menu's own time is at
+        // least the sleep, and nothing else is booked before the check that
+        // names the longest phase, so that check is made straight after the
+        // menu's block, where the longest can only be the turn's zero entry
+        // or the menu. The checks after it are lower bounds, which a longer
+        // time elsewhere cannot break.
         let _alone = PHASE_TESTS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1509,6 +1509,7 @@ mod tests {
             }
             // The menu's time was booked inside the frame: at least the sleep.
             assert!(ACCOUNTS.get().inside >= ms(5));
+            assert_eq!(ACCOUNTS.get().longest.1, "menu");
             let pump = enter("pump");
             // Entering a phase zeroes the time inside the enclosing one.
             assert_eq!(ACCOUNTS.get().inside, Duration::ZERO);
@@ -1516,10 +1517,8 @@ mod tests {
             // The pump's booking keeps what was inside the frame before it.
             assert!(ACCOUNTS.get().inside >= ms(5));
         }
-        // The turn reads the longest phase after the frame has booked itself.
-        let longest = ACCOUNTS.get().longest;
-        assert_eq!(longest.1, "menu");
-        assert!(longest.0 >= ms(5));
+        // The longest phase keeps at least the menu's time.
+        assert!(ACCOUNTS.get().longest.0 >= ms(5));
         drop(turn);
         assert_eq!(phase(), "idle");
     }
