@@ -19,6 +19,13 @@ pub(crate) enum Fault {
     Panic,
     /// The main thread asleep for this long.
     Block(Duration),
+    /// A press recorded in the front window's pointer capture with no
+    /// release to follow: the wedge a native menu leaves behind.
+    Wedge,
+    /// Run `Command::ShowDiagnostics` for the front window.
+    Show,
+    /// Run `Command::SaveDiagnosticReport` for the front window.
+    Save,
 }
 
 /// The faults in `spec` with when each is due, and what could not be read.
@@ -41,6 +48,9 @@ fn parse(spec: &str) -> (Vec<(Duration, Fault)>, Vec<String>) {
                 ("block", Some(seconds)) => {
                     Fault::Block(Duration::try_from_secs_f64(seconds.parse().ok()?).ok()?)
                 }
+                ("wedge", None) => Fault::Wedge,
+                ("show", None) => Fault::Show,
+                ("save", None) => Fault::Save,
                 _ => return None,
             };
             Some((at, fault))
@@ -116,6 +126,25 @@ mod tests {
                 vec![]
             )
         );
+    }
+
+    #[test]
+    fn the_input_faults_are_read_with_their_times() {
+        assert_eq!(
+            parse("wedge@3,show@5,save@6"),
+            (
+                vec![
+                    (Duration::from_secs(3), Fault::Wedge),
+                    (Duration::from_secs(5), Fault::Show),
+                    (Duration::from_secs(6), Fault::Save),
+                ],
+                vec![]
+            )
+        );
+        // None of the three takes an argument: one given is a complaint.
+        let (faults, complaints) = parse("wedge:2@3");
+        assert!(faults.is_empty());
+        assert_eq!(complaints.len(), 1);
     }
 
     #[test]

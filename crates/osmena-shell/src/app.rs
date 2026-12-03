@@ -2561,7 +2561,7 @@ impl<E: Engine> ProfileApp<E> {
     pub(crate) fn induce(
         &mut self,
         fault: crate::diagnostics::faults::Fault,
-        _event_loop: &ActiveEventLoop,
+        event_loop: &ActiveEventLoop,
     ) {
         use crate::diagnostics::faults::Fault;
         log::warn!("TEST HOOK: inducing {fault:?} in profile {:?}", self.name());
@@ -2569,6 +2569,27 @@ impl<E: Engine> ProfileApp<E> {
         match fault {
             Fault::Panic => panic!("TEST HOOK: an induced panic"),
             Fault::Block(length) => std::thread::sleep(length),
+            Fault::Wedge => {
+                let id = self.browser.windows.first().map(|w| w.id);
+                if let Some(id) = id {
+                    let browser = &self.browser;
+                    if let Some(w) = self.windows.values_mut().find(|w| w.core_id() == id) {
+                        w.induce_wedge(browser);
+                    }
+                }
+            }
+            Fault::Show => {
+                log::warn!("TEST HOOK: showing the Diagnostics panel");
+                if let Some(id) = self.browser.windows.first().map(|w| w.id) {
+                    self.run_commands(vec![Command::ShowDiagnostics(id)], event_loop);
+                }
+            }
+            Fault::Save => {
+                log::warn!("TEST HOOK: saving a diagnostic report");
+                if let Some(id) = self.browser.windows.first().map(|w| w.id) {
+                    self.run_commands(vec![Command::SaveDiagnosticReport(id)], event_loop);
+                }
+            }
         }
     }
 

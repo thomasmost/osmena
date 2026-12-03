@@ -1105,6 +1105,20 @@ impl<E: Engine> BrowserWindow<E> {
         self.window.request_redraw();
     }
 
+    /// A test fault: a left press in the page recorded in the capture
+    /// and never released, as when a native menu takes the release.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn induce_wedge(&mut self, browser: &Browser) {
+        let active = browser.window(self.id).map(|w| w.active);
+        log::warn!("TEST HOOK: a left press recorded in the capture with no release");
+        self.capture.press(
+            MouseButton::Left,
+            PointerTarget::Page,
+            active,
+            Instant::now(),
+        );
+    }
+
     fn refresh_diagnostics_if_open(&mut self, browser: &Browser) {
         if self.chrome.diagnostics_open() {
             self.refresh_diagnostics(browser);
