@@ -28,9 +28,9 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 
 use crate::StartEngine;
 use crate::app::{AppEvent, ProfileApp, Request, Shared, WinitWaker};
-use crate::boundary::{self, Faults, Guarded, Outcome, Verdict};
+use crate::boundary::{self, Fault, Faults, Guarded, Opening, Outcome, Settles};
 use crate::default_browser;
-use crate::diagnostics;
+use crate::diagnostics::{self, PanicNote};
 use crate::instance::{Primary, Relaunch};
 use crate::load::{self, Opened};
 use crate::profiles;
@@ -106,10 +106,11 @@ pub(crate) struct Shell<E: Engine> {
     failed: bool,
     /// The faults of the open profiles' turns, and who was reopened when.
     faults: Faults,
-    /// Profiles whose reopening after a fault failed at once: tried
-    /// once more on the next beat (an engine may refuse a profile it
-    /// let go of in the same turn).
-    reopen_later: Vec<String>,
+    /// The faults whose profile's reopening was refused at once (no
+    /// fault of its own): tried once more on the next beat, since an
+    /// engine may refuse a profile it let go of in the same turn. Each
+    /// keeps its own fault, so the restart notice still names its report.
+    waiting: Vec<Fault>,
     /// When the snapshot was last published to the recorder.
     published: Option<Instant>,
 }
@@ -178,7 +179,7 @@ impl<E: Engine> Shell<E> {
             exiting: false,
             failed: false,
             faults: Faults::default(),
-            reopen_later: Vec::new(),
+            waiting: Vec::new(),
             published: None,
         }
     }
@@ -386,7 +387,8 @@ impl<E: Engine> Shell<E> {
 
     /// The names of the open profiles that a later start should bring
     /// back: `first` (the profile at that index) ahead of the rest, or
-    /// the one in front when none is named. No guests.
+    /// the one in front when none is named. No guests, and no profile
+    /// whose turn faulted (it stays closed or is reopened by its settling).
     fn open_names(&self, first: Option<usize>) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
         let ordered = first
@@ -396,7 +398,7 @@ impl<E: Engine> Shell<E> {
         for index in ordered {
             let app = &self.profiles[index];
             let name = app.name().to_string();
-            if !app.is_guest() && !names.contains(&name) {
+            if !app.is_guest() && !app.faulted() && !names.contains(&name) {
                 names.push(name);
             }
         }
@@ -423,6 +425,10 @@ impl<E: Engine> Shell<E> {
             return;
         }
         for _ in 0..REQUEST_ROUNDS {
+            // The indices gathered here are carried out below with no
+            // removal in between: profiles are removed only by `settle_faults`
+            // and `reap`, and `carry_out` calls neither (it may add profiles
+            // at the end, which leaves every index as it is).
             let now = Instant::now();
             let mut requests: Vec<(usize, Request)> = Vec::new();
             for (i, app) in self.profiles.iter_mut().enumerate() {
@@ -521,6 +527,14 @@ impl<E: Engine> Shell<E> {
     /// Take away the profiles whose windows are gone; with the last one
     /// goes the process.
     fn reap(&mut self, event_loop: &ActiveEventLoop) {
+        // `after_turn` settles every fault before it reaps, and settling
+        // removes a faulted profile from the list: so a faulted profile is
+        // never closed here as an ordinary one.
+        debug_assert!(self.faults.is_empty(), "a fault is settled before reaping");
+        debug_assert!(
+            self.profiles.iter().all(|p| !p.faulted()),
+            "a faulted profile is settled, not reaped"
+        );
         if !self.profiles.iter().any(|p| p.is_exiting()) {
             return;
         }
@@ -579,80 +593,22 @@ impl<E: Engine> Shell<E> {
         }
     }
 
-    /// Take away the profiles whose turn panicked, open again the ones
-    /// that may be, and end the browser when nothing is left.
+    /// Settle the faults of the profiles' turns (`boundary::settle`, to a
+    /// fixed point: nothing is pending when it returns), then end the
+    /// browser when nothing is left.
     fn settle_faults(&mut self, event_loop: &ActiveEventLoop) {
-        let faults = self.faults.take();
-        if faults.is_empty() {
+        if self.faults.is_empty() {
             return;
         }
-        for fault in faults {
-            crate::diagnostics::journal(
-                "shell",
-                format!("profile {:?} faulted: {}", fault.name, fault.message),
-            );
-            if let Some(index) = self.index_of(&fault.name) {
-                // Torn down already: only the drop is left.
-                let gone = self.profiles.remove(index);
-                let _phase = crate::diagnostics::enter("engine-drop");
-                gone.end(|_| ());
-            }
-            match fault.verdict {
-                Verdict::Reopen => self.reopen(fault.name, true, event_loop),
-                Verdict::StayClosed => {
-                    log::error!(
-                        "profile {:?} faulted again within a minute of being reopened: it stays closed",
-                        fault.name
-                    );
-                    crate::diagnostics::journal(
-                        "shell",
-                        format!("profile {:?} stays closed", fault.name),
-                    );
-                }
-            }
-        }
+        boundary::settle(self, event_loop, false);
         self.end_if_nothing_is_left(event_loop);
-    }
-
-    /// Open `name` again from its session after a fault. An opening that
-    /// fails at once waits for the next beat when `again`; one that
-    /// fails then, or panics, leaves the profile closed.
-    fn reopen(&mut self, name: String, again: bool, event_loop: &ActiveEventLoop) {
-        self.faults.reopening(&name, Instant::now());
-        let opened = boundary::contain(|| {
-            self.open_profile(&name, Urls::Parsed(Vec::new()), true, event_loop)
-        });
-        match opened {
-            Ok(Ok(())) => {
-                crate::diagnostics::journal("shell", format!("profile {name:?} reopened"));
-                let report = crate::diagnostics::incidents()
-                    .into_iter()
-                    .rev()
-                    .find(|i| i.kind == osmena_core::diagnostics::IncidentKind::Panic)
-                    .and_then(|i| i.report);
-                let notice = restart_notice(report.as_deref());
-                if let Some(index) = self.index_of(&name) {
-                    self.turn(index, |app| app.notify(notice));
-                }
-            }
-            Ok(Err(e)) if again => {
-                log::warn!("cannot reopen profile {name:?} yet ({e}); trying once more");
-                self.reopen_later.push(name);
-            }
-            Ok(Err(e)) => log::error!("cannot reopen profile {name:?}: {e}"),
-            Err(message) => {
-                log::error!("reopening profile {name:?} panicked: {message}");
-                // What the opening left half-made is a fault of its own
-                // (filed by `start_profile`'s turn) or nothing at all.
-            }
-        }
     }
 
     fn end_if_nothing_is_left(&mut self, event_loop: &ActiveEventLoop) {
         if self.exiting {
             return;
         }
-        if boundary::outcome(self.profiles.len(), self.reopen_later.len()) == Outcome::Fail {
+        if boundary::outcome(self.profiles.len(), self.waiting.len()) == Outcome::Fail {
             // As when the first window cannot be opened: the browser
             // ends and says it failed.
             self.failed = true;
@@ -667,9 +623,7 @@ impl<E: Engine> Shell<E> {
     /// run's faults go to the first profile that asks).
     fn beat(&mut self, n: u64, event_loop: &ActiveEventLoop) {
         crate::diagnostics::watchdog::answered(n);
-        for name in std::mem::take(&mut self.reopen_later) {
-            self.reopen(name, false, event_loop);
-        }
+        boundary::settle(self, event_loop, true);
         self.end_if_nothing_is_left(event_loop);
         if self.exiting {
             return;
@@ -1007,14 +961,84 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
     }
 }
 
-/// What the reopened profile's status area says.
-fn restart_notice(report: Option<&std::path::Path>) -> String {
-    match report {
-        Some(path) => format!(
+impl<E: Engine> Settles for Shell<E> {
+    type Ctx = ActiveEventLoop;
+
+    fn faults(&mut self) -> &mut Faults {
+        &mut self.faults
+    }
+
+    fn waiting(&mut self) -> &mut Vec<Fault> {
+        &mut self.waiting
+    }
+
+    fn end(&mut self, fault: &Fault) {
+        crate::diagnostics::journal(
+            "shell",
+            format!("profile {:?} faulted: {}", fault.name, fault.message),
+        );
+        if let Some(index) = self.index_of(&fault.name) {
+            // Torn down already: only the drop is left.
+            let gone = self.profiles.remove(index);
+            let _phase = crate::diagnostics::enter("engine-drop");
+            gone.end(|_| ());
+        }
+    }
+
+    fn stays_closed(&mut self, fault: &Fault) {
+        log::error!(
+            "profile {:?} faulted again within a minute of being reopened: it stays closed",
+            fault.name
+        );
+        crate::diagnostics::journal("shell", format!("profile {:?} stays closed", fault.name));
+    }
+
+    fn open(&mut self, fault: &Fault, again: bool, event_loop: &ActiveEventLoop) -> Opening {
+        let name = fault.name.clone();
+        match boundary::contain_noted(|| {
+            self.open_profile(&name, Urls::Parsed(Vec::new()), true, event_loop)
+        }) {
+            Ok(Ok(())) => {
+                crate::diagnostics::journal("shell", format!("profile {name:?} reopened"));
+                let notice = restart_notice(&fault.note);
+                if let Some(index) = self.index_of(&name) {
+                    self.turn(index, |app| app.notify(notice));
+                }
+                Opening::Opened
+            }
+            // Its opening panicked: the fault is pending, and settled next.
+            Ok(Err(_)) if self.faults.pending_for(&name) => Opening::Refused,
+            Ok(Err(e)) if again => {
+                log::warn!("cannot reopen profile {name:?} yet ({e}); trying once more");
+                Opening::Refused
+            }
+            Ok(Err(e)) => {
+                log::error!("cannot reopen profile {name:?}: {e}");
+                Opening::Refused
+            }
+            Err(caught) => {
+                log::error!("reopening profile {name:?} panicked: {}", caught.message);
+                Opening::Failed
+            }
+        }
+    }
+}
+
+/// What the restart notice of a reopened profile says: the report of the
+/// fault that closed it, as the panic hook left it.
+fn restart_notice(note: &PanicNote) -> String {
+    match note {
+        PanicNote::Written(path) => format!(
             "This profile was restarted after a fault. A report was saved: {}",
             path.display()
         ),
-        None => "This profile was restarted after a fault. No report could be saved.".to_string(),
+        PanicNote::Earlier(path) => format!(
+            "This profile was restarted after a fault. A report of this fault was written earlier: {}",
+            path.display()
+        ),
+        PanicNote::Nothing => {
+            "This profile was restarted after a fault. No report could be saved.".to_string()
+        }
     }
 }
 
@@ -1023,11 +1047,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_restart_notice_names_the_report_or_says_there_is_none() {
+    fn the_restart_notice_names_the_fault_report_or_says_there_is_none() {
         assert_eq!(
-            restart_notice(Some(std::path::Path::new("/d/20261202-153127-panic.md"))),
+            restart_notice(&PanicNote::Written(PathBuf::from(
+                "/d/20261202-153127-panic.md"
+            ))),
             "This profile was restarted after a fault. A report was saved: /d/20261202-153127-panic.md"
         );
-        assert!(restart_notice(None).ends_with("No report could be saved."));
+        assert_eq!(
+            restart_notice(&PanicNote::Earlier(PathBuf::from(
+                "/d/20261202-153127-panic.md"
+            ))),
+            "This profile was restarted after a fault. A report of this fault was written earlier: /d/20261202-153127-panic.md"
+        );
+        assert_eq!(
+            restart_notice(&PanicNote::Nothing),
+            "This profile was restarted after a fault. No report could be saved."
+        );
     }
 }

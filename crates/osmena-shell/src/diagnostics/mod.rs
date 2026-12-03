@@ -4,7 +4,7 @@
 //! the findings and the report's text are `osmena_core::diagnostics`;
 //! this module owns the files and the process-wide state.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::Write;
 use std::ops::{Deref, DerefMut};
@@ -97,7 +97,20 @@ pub(crate) struct ReportParts {
     pub forced: bool,
 }
 
-/// What the hook read off a panic.
+/// What the panic hook did about one panic: the report it wrote, the
+/// report of the same place written earlier in this run, or nothing that
+/// names a file.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PanicNote {
+    /// The report of this panic (a bare report too), with its path.
+    Written(PathBuf),
+    /// This place was reported earlier in the run, and that report's path.
+    Earlier(PathBuf),
+    /// No report could be written, or the recorder is not running.
+    Nothing,
+}
+
+/// What the panic hook read off a panic.
 pub(crate) struct Panicked {
     /// The panic's message, or a note that its payload is not text.
     pub message: String,
@@ -122,8 +135,9 @@ struct Inner {
     last_copy: Option<(Duration, Snapshot)>,
     /// When a report of each kind was last written.
     last_report: Vec<(IncidentKind, Instant)>,
-    /// The panic sites seen in this run, with how often.
-    panic_sites: Vec<(String, u32)>,
+    /// The panic sites seen in this run: how often each was seen, and the
+    /// path of its report when one was written.
+    panic_sites: Vec<(String, u32, Option<PathBuf>)>,
 }
 
 /// One run's recorder: the journal, the log, the incidents and the last
@@ -150,6 +164,39 @@ thread_local! {
     /// This thread is inside a recording call: a log record that arrives
     /// now (from a `Debug` impl, from the logger beneath) is not recorded.
     static BUSY: Cell<bool> = const { Cell::new(false) };
+    /// What the panic hook did about this thread's latest panic, until
+    /// `take_panic_note` takes it.
+    static PANIC_NOTE: RefCell<Option<PanicNote>> = const { RefCell::new(None) };
+}
+
+/// Leave what the panic hook did about this thread's panic. Only the
+/// hook calls it. Nothing that can panic runs while the cell is borrowed:
+/// the only code in the borrow is the replacement of an old value, which
+/// is a drop of a path. A borrow that is already held (which cannot
+/// happen here) is skipped rather than waited for.
+fn set_panic_note(note: PanicNote) {
+    let _ = PANIC_NOTE.try_with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = Some(note);
+        }
+    });
+}
+
+/// What the panic hook left for this thread's latest panic, taken: a
+/// second call gives `PanicNote::Nothing`. A boundary takes it right
+/// after it catches a panic, before anything else can panic on the thread.
+pub(crate) fn take_panic_note() -> PanicNote {
+    PANIC_NOTE
+        .try_with(|cell| cell.try_borrow_mut().ok().and_then(|mut slot| slot.take()))
+        .ok()
+        .flatten()
+        .unwrap_or(PanicNote::Nothing)
+}
+
+/// Stands in for the panic hook in a test: leaves `note` as the hook would.
+#[cfg(test)]
+pub(crate) fn note_panic_for_test(note: PanicNote) {
+    set_panic_note(note);
 }
 
 /// The recorder's lock, held with `BUSY` set on this thread until the guard
@@ -213,8 +260,9 @@ impl Recorder {
 
     /// A panic: one report per site per run, written on the panicking
     /// thread. A site seen before adds a counted journal line. Never
-    /// waits for the lock longer than `PANIC_PATIENCE`.
-    pub(crate) fn panicked(&self, panic: &Panicked) -> Option<PathBuf> {
+    /// waits for the lock longer than `PANIC_PATIENCE`. The note says
+    /// what became of the report, for the panic hook to leave.
+    pub(crate) fn panicked(&self, panic: &Panicked) -> PanicNote {
         let system_reports = self.system_reports();
         let deadline = Instant::now() + PANIC_PATIENCE;
         let guard = loop {
@@ -230,7 +278,10 @@ impl Recorder {
         let _mark = Mark::set();
         match guard {
             Some(mut inner) => self.panicked_locked(&mut inner, panic, &system_reports),
-            None => self.bare_report(panic),
+            None => match self.bare_report(panic) {
+                Some(path) => PanicNote::Written(path),
+                None => PanicNote::Nothing,
+            },
         }
     }
 
@@ -239,19 +290,23 @@ impl Recorder {
         inner: &mut Inner,
         panic: &Panicked,
         system_reports: &[PathBuf],
-    ) -> Option<PathBuf> {
-        if let Some((_, count)) = inner
+    ) -> PanicNote {
+        if let Some((_, count, report)) = inner
             .panic_sites
             .iter_mut()
-            .find(|(site, _)| *site == panic.place)
+            .find(|(site, _, _)| *site == panic.place)
         {
             *count += 1;
+            let note = match report {
+                Some(path) => PanicNote::Earlier(path.clone()),
+                None => PanicNote::Nothing,
+            };
             let text = format!("panic again at {} (x{count})", panic.place);
             let lines = inner.journal.record(self.uptime(), "incident", &text);
             Self::put(inner, lines);
-            return None;
+            return note;
         }
-        inner.panic_sites.push((panic.place.clone(), 1));
+        inner.panic_sites.push((panic.place.clone(), 1, None));
         let parts = ReportParts {
             detail: format!(
                 "Message: {}\nPlace: {}\nThread: {}\nPhase of the main thread: {}\n",
@@ -265,7 +320,14 @@ impl Recorder {
             ..Default::default()
         };
         let summary = format!("{} at {}", first_line(&panic.message), panic.place);
-        self.report_locked(inner, IncidentKind::Panic, &summary, parts, system_reports)
+        let saved = self.report_locked(inner, IncidentKind::Panic, &summary, parts, system_reports);
+        if let (Some(path), Some(site)) = (&saved, inner.panic_sites.last_mut()) {
+            site.2 = Some(path.clone());
+        }
+        match saved {
+            Some(path) => PanicNote::Written(path),
+            None => PanicNote::Nothing,
+        }
     }
 
     /// The report of a panic the recorder could not take the lock for:
@@ -1572,13 +1634,19 @@ mod tests {
         }
     }
 
+    /// The path a note names, when it names one that was written.
+    fn written(note: PanicNote) -> Option<PathBuf> {
+        match note {
+            PanicNote::Written(path) => Some(path),
+            _ => None,
+        }
+    }
+
     #[test]
     fn a_panic_is_a_report_with_its_message_place_backtrace_and_phase() {
         let dir = tempfile::tempdir().unwrap();
         let r = recorder(dir.path());
-        let path = r
-            .panicked(&panic_of("index out of bounds", "src/a.rs:10:5"))
-            .unwrap();
+        let path = written(r.panicked(&panic_of("index out of bounds", "src/a.rs:10:5"))).unwrap();
         assert!(path.to_string_lossy().ends_with("-panic.md"));
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("index out of bounds"));
@@ -1598,9 +1666,9 @@ mod tests {
     fn the_same_site_again_is_a_counted_line_and_no_report() {
         let dir = tempfile::tempdir().unwrap();
         let r = recorder(dir.path());
-        assert!(r.panicked(&panic_of("boom", "src/a.rs:10:5")).is_some());
-        assert!(r.panicked(&panic_of("boom", "src/a.rs:10:5")).is_none());
-        assert!(r.panicked(&panic_of("boom", "src/a.rs:10:5")).is_none());
+        assert!(written(r.panicked(&panic_of("boom", "src/a.rs:10:5"))).is_some());
+        assert!(written(r.panicked(&panic_of("boom", "src/a.rs:10:5"))).is_none());
+        assert!(written(r.panicked(&panic_of("boom", "src/a.rs:10:5"))).is_none());
         assert_eq!(reports(dir.path()).len(), 1);
         let text = run_log_text(&r);
         assert!(text.contains("panic again at src/a.rs:10:5 (x2)"));
@@ -1612,9 +1680,53 @@ mod tests {
     fn another_site_inside_the_minute_is_another_report() {
         let dir = tempfile::tempdir().unwrap();
         let r = recorder(dir.path());
-        assert!(r.panicked(&panic_of("one", "src/a.rs:1:1")).is_some());
-        assert!(r.panicked(&panic_of("two", "src/b.rs:2:2")).is_some());
+        assert!(written(r.panicked(&panic_of("one", "src/a.rs:1:1"))).is_some());
+        assert!(written(r.panicked(&panic_of("two", "src/b.rs:2:2"))).is_some());
         assert_eq!(reports(dir.path()).len(), 2);
+    }
+
+    #[test]
+    fn a_site_seen_before_says_where_its_report_is_and_a_new_one_says_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = recorder(dir.path());
+        let first = written(r.panicked(&panic_of("one", "src/a.rs:1:1"))).unwrap();
+        assert_eq!(
+            r.panicked(&panic_of("one", "src/a.rs:1:1")),
+            PanicNote::Earlier(first.clone())
+        );
+        let second = written(r.panicked(&panic_of("two", "src/b.rs:2:2"))).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            r.panicked(&panic_of("two", "src/b.rs:2:2")),
+            PanicNote::Earlier(second)
+        );
+    }
+
+    #[test]
+    fn a_panic_whose_report_cannot_be_written_says_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = dir.path().join("not-a-directory");
+        std::fs::write(
+            &blocked,
+            "a file, where the diagnostics directory should be",
+        )
+        .unwrap();
+        let (r, problem) = Recorder::open(&blocked, header(), 400);
+        assert!(problem.is_some());
+        assert_eq!(
+            r.panicked(&panic_of("no directory", "src/h.rs:8:8")),
+            PanicNote::Nothing
+        );
+    }
+
+    #[test]
+    fn the_panic_note_is_taken_once_and_then_nothing() {
+        set_panic_note(PanicNote::Written(PathBuf::from("/d/x-panic.md")));
+        assert_eq!(
+            take_panic_note(),
+            PanicNote::Written(PathBuf::from("/d/x-panic.md"))
+        );
+        assert_eq!(take_panic_note(), PanicNote::Nothing);
     }
 
     #[test]
@@ -1623,7 +1735,7 @@ mod tests {
         let r = recorder(dir.path());
         let guard = r.inner.lock().unwrap();
         let started = Instant::now();
-        let path = r.panicked(&panic_of("held", "src/c.rs:3:3")).unwrap();
+        let path = written(r.panicked(&panic_of("held", "src/c.rs:3:3"))).unwrap();
         assert!(started.elapsed() < Duration::from_secs(2));
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("held"));
@@ -1643,9 +1755,7 @@ mod tests {
             panic!("poison");
         })
         .join();
-        let path = r
-            .panicked(&panic_of("after poison", "src/d.rs:4:4"))
-            .unwrap();
+        let path = written(r.panicked(&panic_of("after poison", "src/d.rs:4:4"))).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("after poison"));
         assert!(!text.contains("The recorder was busy"));
@@ -1696,9 +1806,8 @@ mod tests {
         let second = dir.path().join(format!("run-{}-2.log", header().run()));
         assert!(second.exists(), "the log should have rolled over");
         let guard = r.lock();
-        let path = r
-            .panicked(&panic_of("bare after the roll over", "src/e.rs:5:5"))
-            .unwrap();
+        let path =
+            written(r.panicked(&panic_of("bare after the roll over", "src/e.rs:5:5"))).unwrap();
         drop(guard);
         assert!(path.exists());
         let second_text = std::fs::read_to_string(&second).unwrap();
@@ -1713,7 +1822,7 @@ mod tests {
         let r = recorder(dir.path());
         *r.spare.as_ref().unwrap().lock().unwrap() = None;
         let guard = r.inner.lock().unwrap();
-        let path = r.panicked(&panic_of("no spare", "src/g.rs:7:7")).unwrap();
+        let path = written(r.panicked(&panic_of("no spare", "src/g.rs:7:7"))).unwrap();
         drop(guard);
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("no spare"));

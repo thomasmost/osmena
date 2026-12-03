@@ -7,18 +7,42 @@
 //! boundary is here and no finer.
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
+
+use crate::diagnostics::{PanicNote, take_panic_note};
 
 /// A profile that faults again this soon after being reopened stays
 /// closed.
 pub(crate) const REFAULT_WINDOW: Duration = Duration::from_secs(60);
 
-/// Run `f`; a panic inside it comes back as its message. The panic hook
-/// has already written the report by the time this returns.
+/// A caught panic: its message, and what the panic hook did about it on
+/// the thread it happened on.
+pub(crate) struct Caught {
+    /// The panic's message.
+    pub message: String,
+    /// What the hook did about this panic, taken before anything else ran
+    /// on the thread (a teardown's panic would replace it).
+    pub note: PanicNote,
+}
+
+/// Run `f`; a panic inside it comes back as a [`Caught`]. The panic hook
+/// has run for it by the time this returns, and what the hook left is
+/// taken here. A note left by an earlier call is discarded first, so a
+/// call reads only the note of its own panic.
+pub(crate) fn contain_noted<R>(f: impl FnOnce() -> R) -> Result<R, Caught> {
+    drop(take_panic_note());
+    catch_unwind(AssertUnwindSafe(f)).map_err(|payload| Caught {
+        message: message_of(payload.as_ref()),
+        note: take_panic_note(),
+    })
+}
+
+/// Run `f`; a panic inside it comes back as its message (see
+/// [`contain_noted`] for what the hook left).
 pub(crate) fn contain<R>(f: impl FnOnce() -> R) -> Result<R, String> {
-    catch_unwind(AssertUnwindSafe(f)).map_err(|payload| message_of(payload.as_ref()))
+    contain_noted(f).map_err(|caught| caught.message)
 }
 
 fn message_of(payload: &(dyn Any + Send)) -> String {
@@ -31,8 +55,11 @@ fn message_of(payload: &(dyn Any + Send)) -> String {
     }
 }
 
-/// What the shell may ask of an open profile without a turn: answers
-/// read off a field, which cannot panic. Everything else is a turn.
+/// What the shell may ask of an open profile without a turn. Each read
+/// takes no lock, borrows no cell and indexes nothing, so it cannot
+/// panic; `has_focus` and `owns_window` ask the window system, which
+/// answers without panicking. A new read must be one that cannot panic.
+/// Everything else is a turn.
 pub(crate) trait Contained {
     /// The profile's directory name.
     fn name(&self) -> &str;
@@ -70,6 +97,8 @@ pub(crate) struct Fault {
     pub message: String,
     /// Whether the profile is opened again.
     pub verdict: Verdict,
+    /// What the panic hook did about this panic.
+    pub note: PanicNote,
 }
 
 /// The faults not yet settled, and when each profile was last reopened
@@ -81,8 +110,8 @@ pub(crate) struct Faults {
 }
 
 impl Faults {
-    /// `name`'s turn panicked at `now`.
-    pub(crate) fn record(&mut self, name: &str, message: String, now: Instant) {
+    /// `name`'s turn panicked at `now`, and `note` is what the hook did.
+    pub(crate) fn record(&mut self, name: &str, message: String, note: PanicNote, now: Instant) {
         let verdict = match self.reopened.get(name) {
             Some(at) if now.saturating_duration_since(*at) < REFAULT_WINDOW => Verdict::StayClosed,
             _ => Verdict::Reopen,
@@ -91,12 +120,23 @@ impl Faults {
             name: name.to_string(),
             message,
             verdict,
+            note,
         });
     }
 
     /// The faults since the last call, oldest first.
     pub(crate) fn take(&mut self) -> Vec<Fault> {
         std::mem::take(&mut self.pending)
+    }
+
+    /// Whether a fault of `name` is pending (not yet taken).
+    pub(crate) fn pending_for(&self, name: &str) -> bool {
+        self.pending.iter().any(|fault| fault.name == name)
+    }
+
+    /// No fault is pending.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pending.is_empty()
     }
 
     /// `name` is about to be opened again. Said before the opening, so
@@ -126,6 +166,92 @@ pub(crate) fn outcome(open: usize, waiting_to_reopen: usize) -> Outcome {
     }
 }
 
+/// How opening a profile again came out, as the shell reports it. A panic
+/// inside the opening is a fault of its own, recorded in [`Faults`]; the
+/// settling sees it there, whatever the shell returned.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Opening {
+    /// The profile is open again.
+    Opened,
+    /// The engine refused it, without a panic.
+    Refused,
+    /// It failed in another way (a panic outside any turn): left closed.
+    Failed,
+}
+
+/// What settling needs of the shell: its faults and its queue, the end of
+/// a faulted profile, what a profile that stays closed costs, and an
+/// opening. The shell implements it on `Shell`; the tests on a stand-in.
+pub(crate) trait Settles {
+    /// What an opening needs beside the shell (the event loop).
+    type Ctx;
+    /// The shell's faults.
+    fn faults(&mut self) -> &mut Faults;
+    /// The refused openings waiting for the next beat.
+    fn waiting(&mut self) -> &mut Vec<Fault>;
+    /// A faulted profile is taken out of the open list and dropped (its
+    /// turn was torn down already).
+    fn end(&mut self, fault: &Fault);
+    /// The fault stays closed: nothing is opened for it.
+    fn stays_closed(&mut self, fault: &Fault);
+    /// Open the profile of `fault` again. `again` is false for the last
+    /// try of a refused opening.
+    fn open(&mut self, fault: &Fault, again: bool, ctx: &Self::Ctx) -> Opening;
+}
+
+/// Settle every pending fault, to a fixed point: the profile of each
+/// fault is ended, then opened again or left closed, and whatever a
+/// reopening faults is settled too before this returns, so nothing
+/// pending is left for the caller's next step to see. `retrying` first
+/// tries again every opening that was refused before, once.
+///
+/// Termination: a name is opened at most once in one call (`opened`). A
+/// later fault of that name stays closed, whatever its clock says. An
+/// opening adds at most one fault, of the name it opens (only the
+/// profile being opened takes a turn), and that fault stays closed. So
+/// the faults that open something are finite, and the loop ends once they
+/// are all taken.
+pub(crate) fn settle<S: Settles>(s: &mut S, ctx: &S::Ctx, retrying: bool) {
+    let mut opened: HashSet<String> = HashSet::new();
+    if retrying {
+        for fault in std::mem::take(s.waiting()) {
+            opened.insert(fault.name.clone());
+            open_once(s, &fault, false, ctx);
+        }
+    }
+    loop {
+        let batch = s.faults().take();
+        if batch.is_empty() {
+            break;
+        }
+        for fault in batch {
+            s.end(&fault);
+            // A name that is reopened (or is opening now) is not queued
+            // twice, and a closed one leaves the queue.
+            s.waiting().retain(|waiting| waiting.name != fault.name);
+            if fault.verdict == Verdict::StayClosed || opened.contains(&fault.name) {
+                s.stays_closed(&fault);
+                continue;
+            }
+            opened.insert(fault.name.clone());
+            // A refusal queues the profile for the next beat, unless its
+            // opening faulted: that fault is settled by the next round.
+            if open_once(s, &fault, true, ctx) {
+                s.waiting().push(fault);
+            }
+        }
+    }
+}
+
+/// Open `fault`'s profile again, its reopening stamped first so that a
+/// panic in the opening is a second fault. `true` when the opening was
+/// refused and nothing faulted in it.
+fn open_once<S: Settles>(s: &mut S, fault: &Fault, again: bool, ctx: &S::Ctx) -> bool {
+    s.faults().reopening(&fault.name, Instant::now());
+    let opening = s.open(fault, again, ctx);
+    opening == Opening::Refused && !s.faults().pending_for(&fault.name)
+}
+
 /// An open profile behind the boundary.
 pub(crate) struct Guarded<P: Contained> {
     inner: P,
@@ -151,7 +277,6 @@ impl<P: Contained> Guarded<P> {
     }
 
     /// The profile's turn panicked, and it was torn down.
-    #[cfg(test)]
     pub(crate) fn faulted(&self) -> bool {
         self.faulted
     }
@@ -194,15 +319,15 @@ impl<P: Contained> Guarded<P> {
             return None;
         }
         let inner = &mut self.inner;
-        match contain(|| f(inner)) {
+        match contain_noted(|| f(inner)) {
             Ok(value) => Some(value),
-            Err(message) => {
+            Err(Caught { message, note }) => {
                 self.faulted = true;
                 log::error!("profile {:?} panicked: {message}", self.name);
                 if let Err(again) = contain(|| self.inner.teardown_after_panic()) {
                     log::error!("profile {:?}: its teardown panicked: {again}", self.name);
                 }
-                faults.record(&self.name, message, now);
+                faults.record(&self.name, message, note, now);
                 None
             }
         }
@@ -236,6 +361,8 @@ impl<P: Contained> Guarded<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
+    use std::path::PathBuf;
 
     #[derive(Default)]
     struct Stand {
@@ -274,6 +401,10 @@ mod tests {
         fn teardown_after_panic(&mut self) {
             self.torn_down += 1;
             if self.teardown_panics {
+                // What the panic hook leaves for this later panic.
+                crate::diagnostics::note_panic_for_test(PanicNote::Written(PathBuf::from(
+                    "/reports/teardown-panic.md",
+                )));
                 panic!("the teardown failed too");
             }
         }
@@ -282,6 +413,197 @@ mod tests {
     fn take_turn(profile: &mut Stand) -> u32 {
         profile.turns += 1;
         profile.turns
+    }
+
+    /// Stands in for the shell: the open profiles, the faults and the
+    /// queue, and what each opening does, one script entry per opening:
+    /// `Some(true)` opens, `Some(false)` is refused, `None` panics in the
+    /// opening (a fault of its own, and a refusal). An empty script opens.
+    #[derive(Default)]
+    struct Board {
+        faults: Faults,
+        waiting: Vec<Fault>,
+        open: Vec<String>,
+        events: Vec<String>,
+        script: VecDeque<Option<bool>>,
+    }
+
+    impl Settles for Board {
+        type Ctx = ();
+        fn faults(&mut self) -> &mut Faults {
+            &mut self.faults
+        }
+        fn waiting(&mut self) -> &mut Vec<Fault> {
+            &mut self.waiting
+        }
+        fn end(&mut self, fault: &Fault) {
+            self.events.push(format!("ended {}", fault.name));
+            self.open.retain(|name| *name != fault.name);
+        }
+        fn stays_closed(&mut self, fault: &Fault) {
+            self.events.push(format!("stays closed {}", fault.name));
+        }
+        fn open(&mut self, fault: &Fault, again: bool, _ctx: &()) -> Opening {
+            let last = if again { "" } else { " (last try)" };
+            self.events.push(format!("open {}{last}", fault.name));
+            match self.script.pop_front().unwrap_or(Some(true)) {
+                Some(true) => {
+                    self.open.push(fault.name.clone());
+                    Opening::Opened
+                }
+                Some(false) => Opening::Refused,
+                None => {
+                    self.faults.record(
+                        &fault.name,
+                        "boom in the opening".to_string(),
+                        PanicNote::Nothing,
+                        Instant::now(),
+                    );
+                    Opening::Refused
+                }
+            }
+        }
+    }
+
+    /// A board with `open` profiles, and a fault of each of `faulted`
+    /// recorded now, as their turns panicking would.
+    fn board_with(open: &[&str], faulted: &[&str]) -> Board {
+        let mut board = Board {
+            open: open.iter().map(|name| name.to_string()).collect(),
+            ..Board::default()
+        };
+        for name in faulted {
+            board
+                .faults
+                .record(name, "boom".to_string(), PanicNote::Nothing, Instant::now());
+        }
+        board
+    }
+
+    #[test]
+    fn a_profile_that_faults_again_while_being_reopened_stays_closed_and_is_not_queued() {
+        let mut board = board_with(&["work"], &["work"]);
+        board.script = VecDeque::from([None]);
+        settle(&mut board, &(), false);
+        assert_eq!(
+            board.events,
+            ["ended work", "open work", "ended work", "stays closed work"]
+        );
+        assert!(board.waiting.is_empty(), "a fault is not a refusal");
+        assert!(board.open.is_empty());
+        assert!(board.faults.is_empty());
+    }
+
+    #[test]
+    fn a_refused_opening_is_queued_once_and_tried_once_more_on_the_next_beat() {
+        let mut board = board_with(&["work"], &["work"]);
+        board.script = VecDeque::from([Some(false), Some(false)]);
+        settle(&mut board, &(), false);
+        assert_eq!(board.events, ["ended work", "open work"]);
+        assert_eq!(board.waiting.len(), 1, "queued once");
+        assert_eq!(board.waiting[0].name, "work");
+        settle(&mut board, &(), true);
+        assert_eq!(
+            board.events,
+            ["ended work", "open work", "open work (last try)"]
+        );
+        assert!(board.waiting.is_empty(), "the last try is not queued again");
+        assert_eq!(
+            outcome(board.open.len(), board.waiting.len()),
+            Outcome::Fail
+        );
+    }
+
+    #[test]
+    fn a_fault_that_stays_closed_takes_its_name_off_the_queue() {
+        let mut board = board_with(&[], &[]);
+        board.waiting.push(Fault {
+            name: "work".to_string(),
+            message: "refused".to_string(),
+            verdict: Verdict::Reopen,
+            note: PanicNote::Nothing,
+        });
+        board.faults.reopening("work", Instant::now());
+        board.faults.record(
+            "work",
+            "again".to_string(),
+            PanicNote::Nothing,
+            Instant::now(),
+        );
+        settle(&mut board, &(), false);
+        assert_eq!(board.events, ["ended work", "stays closed work"]);
+        assert!(board.waiting.is_empty());
+    }
+
+    #[test]
+    fn a_fault_whose_reopening_faults_with_no_other_profile_leaves_the_browser_to_fail() {
+        let mut board = board_with(&["work"], &["work"]);
+        board.script = VecDeque::from([None]);
+        settle(&mut board, &(), false);
+        assert_eq!(
+            outcome(board.open.len(), board.waiting.len()),
+            Outcome::Fail
+        );
+    }
+
+    #[test]
+    fn two_profiles_faulting_in_one_turn_are_each_settled() {
+        let mut board = board_with(&["work", "home"], &["work", "home"]);
+        settle(&mut board, &(), false);
+        assert_eq!(
+            board.events,
+            ["ended work", "open work", "ended home", "open home"]
+        );
+        assert_eq!(board.open, ["work", "home"]);
+        assert!(board.waiting.is_empty() && board.faults.is_empty());
+        assert_eq!(
+            outcome(board.open.len(), board.waiting.len()),
+            Outcome::GoOn
+        );
+    }
+
+    #[test]
+    fn a_reopening_that_always_faults_is_tried_once_and_settling_ends() {
+        let mut board = board_with(&["work"], &["work"]);
+        board.script = VecDeque::from(vec![None; 3]);
+        settle(&mut board, &(), false);
+        let openings = board
+            .events
+            .iter()
+            .filter(|event| event.starts_with("open "))
+            .count();
+        assert_eq!(openings, 1);
+        assert_eq!(board.script.len(), 2, "no second opening was tried");
+    }
+
+    #[test]
+    fn a_fault_carries_what_the_hook_left_for_its_own_panic_and_not_a_later_one_in_its_teardown() {
+        let mut faults = Faults::default();
+        let mut profile = Guarded::new(Stand {
+            name: "work",
+            teardown_panics: true,
+            ..Stand::default()
+        });
+        let own = PathBuf::from("/reports/own-panic.md");
+        let for_hook = own.clone();
+        assert_eq!(
+            profile.turn(&mut faults, Instant::now(), move |_| -> u32 {
+                crate::diagnostics::note_panic_for_test(PanicNote::Written(for_hook));
+                panic!("boom")
+            }),
+            None
+        );
+        assert_eq!(faults.take()[0].note, PanicNote::Written(own));
+    }
+
+    #[test]
+    fn a_contained_call_reads_only_the_note_of_its_own_panic() {
+        crate::diagnostics::note_panic_for_test(PanicNote::Written(PathBuf::from(
+            "/reports/stale.md",
+        )));
+        let caught = contain_noted(|| -> u32 { panic!("fresh") }).unwrap_err();
+        assert_eq!(caught.message, "fresh");
+        assert_eq!(caught.note, PanicNote::Nothing);
     }
 
     #[test]
@@ -311,6 +633,7 @@ mod tests {
                 name: "home".to_string(),
                 message: "boom in home".to_string(),
                 verdict: Verdict::Reopen,
+                note: PanicNote::Nothing,
             }]
         );
         assert!(faults.take().is_empty(), "a fault is settled once");
@@ -338,17 +661,23 @@ mod tests {
     fn the_first_fault_reopens_and_a_second_within_a_minute_stays_closed() {
         let mut faults = Faults::default();
         let start = Instant::now();
-        faults.record("work", "first".to_string(), start);
+        faults.record("work", "first".to_string(), PanicNote::Nothing, start);
         assert_eq!(faults.take()[0].verdict, Verdict::Reopen);
         faults.reopening("work", start);
         faults.record(
             "work",
             "second".to_string(),
+            PanicNote::Nothing,
             start + Duration::from_secs(59),
         );
         assert_eq!(faults.take()[0].verdict, Verdict::StayClosed);
         // Another profile's fault is its own first.
-        faults.record("home", "first".to_string(), start + Duration::from_secs(59));
+        faults.record(
+            "home",
+            "first".to_string(),
+            PanicNote::Nothing,
+            start + Duration::from_secs(59),
+        );
         assert_eq!(faults.take()[0].verdict, Verdict::Reopen);
     }
 
@@ -357,7 +686,12 @@ mod tests {
         let mut faults = Faults::default();
         let start = Instant::now();
         faults.reopening("work", start);
-        faults.record("work", "later".to_string(), start + REFAULT_WINDOW);
+        faults.record(
+            "work",
+            "later".to_string(),
+            PanicNote::Nothing,
+            start + REFAULT_WINDOW,
+        );
         assert_eq!(faults.take()[0].verdict, Verdict::Reopen);
     }
 

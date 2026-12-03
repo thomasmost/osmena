@@ -56,7 +56,9 @@ pub(crate) fn hook_over(
         // since this thread may hold the recorder's lock while it panics.
         let _busy = first.then(super::Mark::set);
         if first && let Some(recorder) = recorder() {
-            recorder.panicked(&read(info));
+            // Left for the boundary that catches this panic on this thread,
+            // which takes it before any teardown can panic.
+            super::set_panic_note(recorder.panicked(&read(info)));
         }
         beneath(info);
         if first {
