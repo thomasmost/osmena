@@ -1152,9 +1152,10 @@ pub struct ChromeContext<'a> {
     pub launch_settings: &'a LaunchSettings,
     /// The address bar's search engine, for the Launch Settings.
     pub search: &'a UrlTemplate,
-    /// What the Diagnostics panel shows, built by the shell for a window
-    /// whose panel is open; `None` otherwise, and for the panel's first
-    /// frame.
+    /// What the Diagnostics panel shows, as the shell last built it for
+    /// this window (refreshed on each beat while the panel is open). `None`
+    /// when the shell has no facts to give: before its first build, and once
+    /// the panel is closed.
     pub diagnostics: Option<&'a osmena_core::diagnostics::DiagnosticsView>,
 }
 
@@ -2939,12 +2940,6 @@ pub(crate) fn suggestion_row(ui: &mut Ui, entry: &Suggestion, picked: bool) -> e
     response
 }
 
-/// The question the chrome is asking, as a small window over the page:
-/// a text field (and, when there is something to choose from, a choice
-/// of the existing folders or groups), OK and Cancel. Enter answers,
-/// Escape cancels. The profile dialogs are drawn by
-/// [`draw_profile_prompt`] and [`draw_delete_profile_prompt`]. Returns
-/// the command the answer is.
 /// What the chrome draws over the whole window, with or without a strip
 /// and a toolbar: a question, the Launch Panel, the Diagnostics panel.
 /// `panel_keys` are the open Diagnostics panel's, taken out of the frame's
@@ -2964,6 +2959,12 @@ fn draw_overlays(
     commands
 }
 
+/// The question the chrome is asking, as a small window over the page:
+/// a text field (and, when there is something to choose from, a choice
+/// of the existing folders or groups), OK and Cancel. Enter answers,
+/// Escape cancels. The profile dialogs are drawn by
+/// [`draw_profile_prompt`] and [`draw_delete_profile_prompt`]. Returns
+/// the command the answer is.
 fn draw_prompt(
     ui: &mut Ui,
     window: &Window,

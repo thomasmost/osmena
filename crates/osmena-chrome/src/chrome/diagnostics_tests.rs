@@ -319,6 +319,55 @@ fn enter_on_the_frame_the_panel_opens_is_the_panels_alone() {
     });
 }
 
+/// Whether the focused row lies within the list's visible rect, as the last
+/// frame drew them.
+fn focus_in_view(rig: &Rig) -> bool {
+    let panel = rig.state.diagnostics.as_ref().expect("the panel is open");
+    let (row, list) = panel.drawn.expect("the last frame drew the focused row");
+    row.top() >= list.top() - 0.5 && row.bottom() <= list.bottom() + 0.5
+}
+
+#[test]
+fn the_keys_keep_the_focused_row_in_the_list() {
+    within_limit(|| {
+        let mut rig = open();
+        settled(&mut rig);
+        let count = shown(&rig).len();
+        let list = rig
+            .state
+            .diagnostics
+            .as_ref()
+            .and_then(|panel| panel.drawn)
+            .expect("the last frame drew the list")
+            .1;
+        assert!(
+            list.height() < count as f32 * 24.0,
+            "the sample has more rows than the list shows: {count} rows in {list:?}"
+        );
+        // The list scrolls to the row over a few frames, so each key is
+        // followed by frames until the scroll is at rest.
+        rig.key(Key::End);
+        settled(&mut rig);
+        assert_eq!(focus(&rig), count - 1);
+        assert!(focus_in_view(&rig), "End brings the last row into the list");
+        rig.key(Key::Home);
+        settled(&mut rig);
+        assert_eq!(focus(&rig), 0);
+        assert!(
+            focus_in_view(&rig),
+            "Home brings the first row into the list"
+        );
+        // Down past the fold one row at a time, the focused row in view after
+        // each.
+        for step in 1..count {
+            rig.key(Key::ArrowDown);
+            settled(&mut rig);
+            assert_eq!(focus(&rig), step);
+            assert!(focus_in_view(&rig), "row {step} is in the list after Down");
+        }
+    });
+}
+
 #[test]
 fn tab_with_the_panel_open_leaves_no_widget_focused() {
     within_limit(|| {

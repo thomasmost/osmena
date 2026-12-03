@@ -153,6 +153,8 @@ pub(crate) fn draw_panel(
     let max_height = (content.bottom() - top - 24.0).max(120.0);
     let inner = width - 2.0 * PANEL_PADDING;
     let mut clicked: Option<usize> = None;
+    #[cfg(test)]
+    let mut drawn = None;
     egui::Area::new(area_id)
         .order(egui::Order::Foreground)
         .fixed_pos(top_left)
@@ -172,11 +174,21 @@ pub(crate) fn draw_panel(
                     title_row(ui, &palette, inner);
                     // An explicit height, as the Launch Panel's box has:
                     // an area sizes its ui by its own last frame.
+                    // Whole points: a fractional list lets the scroll stop a
+                    // row short of its edge.
                     let box_height =
-                        max_height - 2.0 * PANEL_PADDING - 2.0 * ROW_HEIGHT - detail_height;
+                        (max_height - 2.0 * PANEL_PADDING - 2.0 * ROW_HEIGHT - detail_height)
+                            .floor();
                     // Always the box's height: a list that shrinks to its
                     // first frame's content (none yet) would show a few rows.
-                    egui::ScrollArea::vertical()
+                    // The list clips its rows at its own edge. egui's default
+                    // margin would show the row past it under the detail block,
+                    // and scroll the focus to that margin rather than the edge.
+                    ui.visuals_mut().clip_rect_margin = 0.0;
+                    #[cfg(test)]
+                    let mut focused_row = None;
+                    // Read only by the scene that holds the focus in view.
+                    let _scrolled = egui::ScrollArea::vertical()
                         .max_height(box_height)
                         .min_scrolled_height(box_height)
                         .auto_shrink([false, false])
@@ -184,6 +196,10 @@ pub(crate) fn draw_panel(
                             for (index, row) in shown.iter().enumerate() {
                                 let focused = index == panel.focus;
                                 let response = draw_row(ui, &palette, inner, row, focused);
+                                #[cfg(test)]
+                                if focused {
+                                    focused_row = Some(response.rect);
+                                }
                                 if focused && panel.reveal {
                                     ui.scroll_to_rect(response.rect, None);
                                 }
@@ -192,6 +208,10 @@ pub(crate) fn draw_panel(
                                 }
                             }
                         });
+                    #[cfg(test)]
+                    if let Some(row) = focused_row {
+                        drawn = Some((row, _scrolled.inner_rect));
+                    }
                     detail_block(ui, &palette, inner, detail_height, detail.as_ref());
                     hint_row(ui, &palette, inner);
                 });
@@ -205,6 +225,10 @@ pub(crate) fn draw_panel(
             memory.surrender_focus(id);
         }
     });
+    #[cfg(test)]
+    {
+        panel.drawn = drawn;
+    }
     panel.reveal = false;
     // A click on a row is the focus moved there and Enter: the pointer
     // may work the panel, and nothing in it needs one.
@@ -500,10 +524,15 @@ pub(crate) const PAGE: usize = 10;
 /// A part of the panel that Enter on its heading folds and unfolds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Section {
+    /// The findings the rules built, worst first.
     Findings,
+    /// The window's input: where a press would go and what holds the pointer.
     Input,
+    /// The pointer test's counts and what the system reports of the pointer.
     PointerTest,
+    /// The incidents of this run, newest first.
     Incidents,
+    /// The window's tabs and their views, and the profile's engine.
     Tabs,
 }
 
@@ -524,9 +553,13 @@ impl Section {
 /// from any row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
+    /// Save a report of the window, as `Command::SaveDiagnosticReport`.
     Save,
+    /// Copy the report of the window to the clipboard.
     Copy,
+    /// Show the reports folder in the system's file manager.
     Reveal,
+    /// Reset the window's input, as `Command::ResetInput`.
     Reset,
 }
 
@@ -568,8 +601,11 @@ impl Action {
 /// How a line is coloured.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tone {
+    /// The ink: a fact with nothing wrong with it.
     Plain,
+    /// The warning colour: a fact with a concern, or a warning finding.
     Warning,
+    /// The error colour: an error finding, or a save that cannot be made.
     Error,
 }
 
@@ -580,22 +616,35 @@ pub(crate) enum Row {
     /// One of the four actions.
     Action(Action),
     /// What the last save did, or why nothing can be saved.
-    Notice { text: String, tone: Tone },
+    Notice {
+        /// The words of the notice.
+        text: String,
+        /// How the words are coloured.
+        tone: Tone,
+    },
     /// A section's heading, with its line count and whether it is open.
     Heading {
+        /// The section the heading names.
         section: Section,
+        /// Whether the section's lines are shown under it.
         open: bool,
+        /// How many lines the section has, shown or not.
         count: usize,
     },
     /// A labelled fact or finding.
     Line {
+        /// What the line is about.
         label: String,
+        /// The fact itself, or a finding's detail and owner.
         value: String,
+        /// How the value is coloured.
         tone: Tone,
     },
     /// An incident of this run, with its report when it has one.
     Incident {
+        /// The incident's kind, age, summary and whether it healed.
         text: String,
+        /// The report the incident was written to, if one was.
         report: Option<PathBuf>,
     },
 }
@@ -611,6 +660,10 @@ pub struct DiagnosticsPanel {
     pub(crate) reveal: bool,
     /// The first frame: the entrance starts from nothing.
     pub(crate) fresh: bool,
+    /// The focused row's rect and the list's visible rect as the last frame
+    /// drew them: what the scene that holds the focus in view reads.
+    #[cfg(test)]
+    pub(crate) drawn: Option<(egui::Rect, egui::Rect)>,
 }
 
 impl DiagnosticsPanel {
@@ -626,6 +679,8 @@ impl DiagnosticsPanel {
             ],
             reveal: true,
             fresh: true,
+            #[cfg(test)]
+            drawn: None,
         }
     }
 
@@ -643,15 +698,23 @@ impl DiagnosticsPanel {
 /// A key the panel answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PanelKey {
+    /// The Up arrow.
     Up,
+    /// The Down arrow.
     Down,
+    /// The Home key.
     Home,
+    /// The End key.
     End,
+    /// The Page Up key.
     PageUp,
+    /// The Page Down key.
     PageDown,
+    /// The Enter key.
     Enter,
+    /// The Escape key.
     Escape,
-    /// An unmodified letter, in upper case.
+    /// A letter, in upper case, whether or not Shift was held.
     Letter(char),
 }
 

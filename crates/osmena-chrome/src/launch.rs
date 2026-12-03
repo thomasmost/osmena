@@ -36,8 +36,9 @@ use crate::theme;
 const PANEL_WIDTH: f32 = 960.0;
 /// The panel's padding, inside its edge.
 const PANEL_PADDING: f32 = 20.0;
-/// How long the panel takes to fade and rise in, and how far it rises.
+/// How long the panel takes to fade and rise in.
 pub(crate) const ENTRANCE_SECS: f32 = 0.14;
+/// How far the panel rises as it comes in, in points.
 pub(crate) const ENTRANCE_RISE: f32 = 12.0;
 /// The space between tiles.
 const TILE_GAP: f32 = 12.0;
