@@ -24,6 +24,8 @@ mod logger;
 mod retention;
 mod run_log;
 #[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod system;
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod watchdog;
 
 /// Installs the browser's logger behind the run log's tee (see `logger`).
@@ -195,6 +197,7 @@ impl Recorder {
     /// thread. A site seen before adds a counted journal line. Never
     /// waits for the lock longer than `PANIC_PATIENCE`.
     pub(crate) fn panicked(&self, panic: &Panicked) -> Option<PathBuf> {
+        let system_reports = self.system_reports();
         let deadline = Instant::now() + PANIC_PATIENCE;
         let guard = loop {
             match self.inner.try_lock() {
@@ -208,12 +211,17 @@ impl Recorder {
         };
         let _mark = Mark::set();
         match guard {
-            Some(mut inner) => self.panicked_locked(&mut inner, panic),
+            Some(mut inner) => self.panicked_locked(&mut inner, panic, &system_reports),
             None => self.bare_report(panic),
         }
     }
 
-    fn panicked_locked(&self, inner: &mut Inner, panic: &Panicked) -> Option<PathBuf> {
+    fn panicked_locked(
+        &self,
+        inner: &mut Inner,
+        panic: &Panicked,
+        system_reports: &[PathBuf],
+    ) -> Option<PathBuf> {
         if let Some((_, count)) = inner
             .panic_sites
             .iter_mut()
@@ -239,7 +247,7 @@ impl Recorder {
             ..Default::default()
         };
         let summary = format!("{} at {}", first_line(&panic.message), panic.place);
-        self.report_locked(inner, IncidentKind::Panic, &summary, parts)
+        self.report_locked(inner, IncidentKind::Panic, &summary, parts, system_reports)
     }
 
     /// The report of a panic the recorder could not take the lock for:
@@ -383,11 +391,18 @@ impl Recorder {
         summary: &str,
         parts: ReportParts,
     ) -> Option<PathBuf> {
+        let system_reports = self.system_reports();
         busy(|| {
             let mut inner = self.lock();
-            self.report_locked(&mut inner, kind, summary, parts)
+            self.report_locked(&mut inner, kind, summary, parts, &system_reports)
         })
         .flatten()
+    }
+
+    /// The system's own reports of this executable since the run began.
+    /// Never called with the lock held: it lists two directories.
+    fn system_reports(&self) -> Vec<PathBuf> {
+        system::system_reports(&system::executable_name(), self.header.start_unix)
     }
 
     /// A report and its incident with the lock held: the per-kind limit
@@ -399,6 +414,7 @@ impl Recorder {
         kind: IncidentKind,
         summary: &str,
         parts: ReportParts,
+        system_reports: &[PathBuf],
     ) -> Option<PathBuf> {
         let held_back = !parts.forced
             && inner
@@ -415,7 +431,7 @@ impl Recorder {
         };
         if !held_back && let Some(dir) = &self.dir {
             let path = free_name(dir, &report_file_name(kind, incident.at_unix));
-            let text = compose_locked(inner, &incident, &parts);
+            let text = compose_locked(inner, &incident, &parts, system_reports);
             if std::fs::write(&path, text).is_ok() {
                 incident.report = Some(path);
                 inner.last_report.retain(|(k, _)| *k != kind);
@@ -442,8 +458,9 @@ impl Recorder {
             healed: parts.healed,
             report: None,
         };
+        let system_reports = self.system_reports();
         let inner = self.lock();
-        compose_locked(&inner, &incident, parts)
+        compose_locked(&inner, &incident, parts, &system_reports)
     }
 
     /// Remove the runs and reports beyond what is kept. Nothing when
@@ -535,7 +552,12 @@ pub(crate) fn incident_text(incident: &Incident) -> String {
 }
 
 /// The text of a report on `incident`, from what the recorder holds.
-fn compose_locked(inner: &Inner, incident: &Incident, parts: &ReportParts) -> String {
+fn compose_locked(
+    inner: &Inner,
+    incident: &Incident,
+    parts: &ReportParts,
+    system_reports: &[PathBuf],
+) -> String {
     let (journal, log) = (
         inner.journal.tail(JOURNAL_TAIL),
         inner.log_lines.tail(LOG_TAIL),
@@ -549,7 +571,7 @@ fn compose_locked(inner: &Inner, incident: &Incident, parts: &ReportParts) -> St
         journal: &journal,
         log: &log,
         stacks: &parts.stacks,
-        system_reports: &[],
+        system_reports,
     })
 }
 
