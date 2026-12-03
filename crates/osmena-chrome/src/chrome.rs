@@ -233,8 +233,8 @@ pub struct Palette {
     pub warning: Color32,
     /// The key hint of the Diagnostics panel, the owner's line and what Enter
     /// does: the ink moved towards the surface, short of the ink's full
-    /// strength, and held at AA on the surface. On the focused row it gives
-    /// way to the ink (see [`Palette::secondary_ink`]).
+    /// strength, and held at AA on the surface. On a lit row (focused or
+    /// hovered) it gives way to the ink (see [`Palette::secondary_ink`]).
     pub hint: Color32,
 }
 
@@ -337,10 +337,11 @@ impl Palette {
     }
 
     /// The colour of secondary text on a row of the Diagnostics panel, a
-    /// label or a heading's hint: the hint on the surface, and on the focused
-    /// row (the selection) the ink, since the hint falls short of AA there.
-    pub fn secondary_ink(&self, focused: bool) -> Color32 {
-        if focused { self.ink } else { self.hint }
+    /// line's label or a heading's hint: the hint on the surface, and on a lit
+    /// row (focused, or under the pointer, so on the selection or the hover
+    /// fill) the ink, since the hint falls short of AA on those fills.
+    pub fn secondary_ink(&self, lit: bool) -> Color32 {
+        if lit { self.ink } else { self.hint }
     }
 
     /// The text colour that reads on `fill`: near-black on a light
@@ -6763,54 +6764,31 @@ mod tests {
 
     #[test]
     fn the_diagnostics_tones_and_hint_keep_aa_on_every_swatch() {
-        // The text the Diagnostics panel draws, each against the fill it is
-        // drawn on, at 4.5:1 in both modes for every swatch: the error and
-        // warning text on the surface and on the selection; the hint on the
-        // surface; the secondary text as `secondary_ink` gives it for a row;
-        // and the key letter's accent on both.
+        use crate::diagnostics::{RowFill, RowInks};
+        // Every colour a row's text is drawn in, on each fill a row is drawn
+        // on (the surface, the hover fill, the selection), at 4.5:1 in both
+        // modes for every swatch. The colours are `RowInks::on`, which
+        // `draw_row` takes them from, so what is tested is what is drawn.
         for dark_mode in [false, true] {
             for color in ChromeColor::ALL {
                 let p = Palette::new(color, dark_mode);
-                for (tone, ink) in [("error", p.error), ("warning", p.warning)] {
-                    for (name, fill) in [("surface", p.surface), ("selection", p.selection)] {
-                        let ratio = wcag_contrast(ink, fill);
+                for fill in [RowFill::Surface, RowFill::Hover, RowFill::Selection] {
+                    let back = fill.colour(&p);
+                    for (part, ink) in RowInks::on(&p, fill).parts() {
+                        let ratio = wcag_contrast(ink, back);
                         assert!(
                             ratio >= 4.5,
-                            "{tone} on {name} of {color:?} (dark: {dark_mode}): {ratio:.2}"
+                            "{part} on the {fill:?} of {color:?} (dark: {dark_mode}): {ratio:.2}"
                         );
                     }
                 }
                 // The hint row, the owner and what Enter does are drawn on the
-                // surface.
+                // surface of the detail block.
                 let ratio = wcag_contrast(p.hint, p.surface);
                 assert!(
                     ratio >= 4.5,
                     "the hint on the surface of {color:?} (dark: {dark_mode}): {ratio:.2}"
                 );
-                // Secondary text (labels, a heading's hint) is drawn on the
-                // surface, or on a focused row in the selection: the colour
-                // `secondary_ink` gives, against the fill it is drawn on.
-                for focused in [false, true] {
-                    let (name, fill) = if focused {
-                        ("selection", p.selection)
-                    } else {
-                        ("surface", p.surface)
-                    };
-                    let ratio = wcag_contrast(p.secondary_ink(focused), fill);
-                    assert!(
-                        ratio >= 4.5,
-                        "secondary text on the {name} of {color:?} (dark: {dark_mode}, focused: {focused}): {ratio:.2}"
-                    );
-                }
-                // An action's key letter is drawn in the accent, on the surface
-                // and on the focused row.
-                for (name, fill) in [("surface", p.surface), ("selection", p.selection)] {
-                    let ratio = wcag_contrast(p.accent, fill);
-                    assert!(
-                        ratio >= 4.5,
-                        "the key letter's accent on the {name} of {color:?} (dark: {dark_mode}): {ratio:.2}"
-                    );
-                }
             }
         }
     }

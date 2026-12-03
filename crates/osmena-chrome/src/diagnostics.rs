@@ -600,6 +600,91 @@ fn tone_colour(palette: &Palette, tone: Tone) -> Color32 {
     }
 }
 
+/// The fill a row of the list is drawn on: the selection when the row is
+/// focused, the hover fill when only the pointer is on it, the surface
+/// otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowFill {
+    /// The panel's surface: an unfocused row the pointer is not on.
+    Surface,
+    /// The hover fill: an unfocused row under the pointer.
+    Hover,
+    /// The selection: the focused row.
+    Selection,
+}
+
+impl RowFill {
+    /// The fill of a row that is focused, or hovered, or neither.
+    pub(crate) fn of(focused: bool, hovered: bool) -> RowFill {
+        if focused {
+            RowFill::Selection
+        } else if hovered {
+            RowFill::Hover
+        } else {
+            RowFill::Surface
+        }
+    }
+
+    /// The colour the fill is painted in.
+    pub(crate) fn colour(self, palette: &Palette) -> Color32 {
+        match self {
+            RowFill::Surface => palette.surface,
+            RowFill::Hover => palette.hover,
+            RowFill::Selection => palette.selection,
+        }
+    }
+}
+
+/// The colours a row's text is drawn in, on the fill the row is drawn on.
+/// `draw_row` takes every colour of its text from here.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RowInks {
+    /// The ink: a label, an action's words, a heading's words.
+    pub(crate) ink: Color32,
+    /// The secondary ink: a line's label and a heading's hint.
+    pub(crate) secondary: Color32,
+    /// The accent: an action's key letter and an incident's hint.
+    pub(crate) accent: Color32,
+    /// The colour of an error tone's text.
+    pub(crate) error: Color32,
+    /// The colour of a warning tone's text.
+    pub(crate) warning: Color32,
+}
+
+impl RowInks {
+    /// The colours for a row drawn on `fill`.
+    pub(crate) fn on(palette: &Palette, fill: RowFill) -> RowInks {
+        RowInks {
+            ink: palette.ink,
+            secondary: palette.secondary_ink(fill != RowFill::Surface),
+            accent: palette.accent,
+            error: palette.error,
+            warning: palette.warning,
+        }
+    }
+
+    /// The colour of text in `tone`.
+    pub(crate) fn tone(&self, tone: Tone) -> Color32 {
+        match tone {
+            Tone::Plain => self.ink,
+            Tone::Warning => self.warning,
+            Tone::Error => self.error,
+        }
+    }
+
+    /// Every colour, named, for the contrast test.
+    #[cfg(test)]
+    pub(crate) fn parts(&self) -> [(&'static str, Color32); 5] {
+        [
+            ("ink", self.ink),
+            ("secondary ink", self.secondary),
+            ("accent", self.accent),
+            ("error", self.error),
+            ("warning", self.warning),
+        ]
+    }
+}
+
 /// `text` on one line at `anchor`, aligned by `align`, cut at `width` with
 /// an ellipsis when it does not fit, so the cut is shown and never silent.
 fn cut_text(
@@ -704,12 +789,13 @@ fn draw_row(
 ) -> egui::Response {
     let (rect, response) = allocate_as(ui, Vec2::new(inner, ROW_HEIGHT), id, Sense::click());
     let painter = ui.painter().with_clip_rect(rect);
-    if focused {
-        painter.rect_filled(rect, theme::CORNER, palette.selection);
-    } else if response.hovered() {
-        painter.rect_filled(rect, theme::CORNER, palette.hover);
+    let fill = RowFill::of(focused, response.hovered());
+    if fill != RowFill::Surface {
+        painter.rect_filled(rect, theme::CORNER, fill.colour(palette));
     }
-    let tone_color = |tone: &Tone| tone_colour(palette, *tone);
+    // Every colour the row's text takes is one of these, on the fill above.
+    let inks = RowInks::on(palette, fill);
+    let tone_color = |tone: &Tone| inks.tone(*tone);
     let centre = rect.center().y;
     match row {
         Row::Action(action) => {
@@ -718,14 +804,14 @@ fn draw_row(
                 Align2::LEFT_CENTER,
                 action.label(),
                 FontId::proportional(ROW_TEXT),
-                palette.ink,
+                inks.ink,
             );
             painter.text(
                 Pos2::new(rect.right() - 10.0, centre),
                 Align2::RIGHT_CENTER,
                 action.letter().to_string(),
                 FontId::proportional(ROW_TEXT),
-                palette.accent,
+                inks.accent,
             );
         }
         Row::Notice { text, tone } => {
@@ -749,7 +835,7 @@ fn draw_row(
                 Align2::LEFT_CENTER,
                 format!("{} · {count}", section.title()),
                 FontId::new(ROW_TEXT, egui::FontFamily::Name(theme::MEDIUM.into())),
-                palette.ink,
+                inks.ink,
             );
             let hint = if *open {
                 "Enter folds"
@@ -761,7 +847,7 @@ fn draw_row(
                 Align2::RIGHT_CENTER,
                 hint,
                 FontId::proportional(HINT_TEXT),
-                palette.secondary_ink(focused),
+                inks.secondary,
             );
             painter.hline(
                 rect.x_range(),
@@ -770,7 +856,7 @@ fn draw_row(
             );
         }
         Row::Line { label, value, tone } => {
-            draw_line(&painter, rect, palette, label, value, *tone, focused);
+            draw_line(&painter, rect, &inks, label, value, *tone);
         }
         Row::Finding {
             title,
@@ -781,7 +867,7 @@ fn draw_row(
             // The list shows the detail with its owner; the detail block shows
             // the owner whole on a line of its own.
             let value = format!("{detail} ({owner})");
-            draw_line(&painter, rect, palette, title, &value, *tone, focused);
+            draw_line(&painter, rect, &inks, title, &value, *tone);
         }
         Row::Incident { text, report } => {
             // The text stops short of the report's label at the right.
@@ -792,7 +878,7 @@ fn draw_row(
                     let job = LayoutJob::simple_singleline(
                         hint.to_string(),
                         hint_font.clone(),
-                        palette.accent,
+                        inks.accent,
                     );
                     painter.layout_job(job).size().x + LABEL_GUTTER
                 }
@@ -804,7 +890,7 @@ fn draw_row(
                 Align2::LEFT_CENTER,
                 text,
                 FontId::proportional(ROW_TEXT),
-                palette.ink,
+                inks.ink,
                 inner - 22.0 - 10.0 - hint_width,
             );
             if report.is_some() {
@@ -813,7 +899,7 @@ fn draw_row(
                     Align2::RIGHT_CENTER,
                     hint,
                     hint_font,
-                    palette.accent,
+                    inks.accent,
                 );
             }
         }
@@ -824,15 +910,7 @@ fn draw_row(
 /// A labelled line of the list: the label cut short of the value's column,
 /// so that a long title never runs into the value beside it, and the value
 /// cut at the row's right edge. The whole of either is in the detail block.
-fn draw_line(
-    painter: &Painter,
-    rect: Rect,
-    palette: &Palette,
-    label: &str,
-    value: &str,
-    tone: Tone,
-    focused: bool,
-) {
+fn draw_line(painter: &Painter, rect: Rect, inks: &RowInks, label: &str, value: &str, tone: Tone) {
     let centre = rect.center().y;
     cut_text(
         painter,
@@ -840,7 +918,7 @@ fn draw_line(
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(ROW_TEXT),
-        palette.secondary_ink(focused),
+        inks.secondary,
         VALUE_COLUMN - LABEL_GUTTER - 22.0,
     );
     cut_text(
@@ -849,7 +927,7 @@ fn draw_line(
         Align2::LEFT_CENTER,
         value,
         FontId::proportional(ROW_TEXT),
-        tone_colour(palette, tone),
+        inks.tone(tone),
         rect.width() - VALUE_COLUMN - 10.0,
     );
 }
