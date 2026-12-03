@@ -126,7 +126,8 @@ pub enum KeyRoute {
 /// from the keymap, whoever has the keyboard.
 ///
 /// This is the stateless first cut for one event, used as is by the
-/// settings window (which has no page and passes no extensions). Browser
+/// settings window (which has no page and passes no extensions). It is
+/// [`route_key_with_panel`] with the Diagnostics panel shut. Browser
 /// windows go through [`crate::routing::KeyRouter`], which applies this
 /// rule to presses and repeats and then sends repeats and releases to the
 /// side that got the press, so a key that fired a command never reaches
@@ -140,8 +141,35 @@ pub fn route_key(
     keymap: &Keymap,
     extensions: &[ExtensionChord<'_>],
 ) -> KeyRoute {
-    let with_primary = modifiers.intersects(Modifiers::CONTROL | Modifiers::META);
-    let chord = KeyChord::new(modifiers, code);
+    route_key_with_panel(
+        false,
+        egui_wants_keyboard,
+        pressed,
+        repeat,
+        KeyChord::new(modifiers, code),
+        keymap,
+        extensions,
+    )
+}
+
+/// [`route_key`] for a window that may have the Diagnostics panel open
+/// (`panel_open`, the window's `ChromeState::diagnostics_open`), with the
+/// chord given as a whole. The panel's chord is the one place the panel
+/// changes the rule: while it is open, the keymap's Diagnostics chord is
+/// a command whatever its modifiers, which is what closes the panel. The
+/// rest of the rule is [`route_key`]'s.
+pub fn route_key_with_panel(
+    panel_open: bool,
+    egui_wants_keyboard: bool,
+    pressed: bool,
+    repeat: bool,
+    chord: KeyChord,
+    keymap: &Keymap,
+    extensions: &[ExtensionChord<'_>],
+) -> KeyRoute {
+    let with_primary = chord
+        .modifiers
+        .intersects(Modifiers::CONTROL | Modifiers::META);
     let initial = pressed && !repeat;
     let bound = if initial { keymap.resolve(chord) } else { None };
     let extension = if initial && bound.is_none() {
@@ -149,8 +177,13 @@ pub fn route_key(
     } else {
         None
     };
+    // With the Diagnostics panel open, egui holds the keyboard for the panel
+    // whatever the chord, so its own chord, with any modifiers, is a command
+    // here and closes the panel. The other chords are unchanged: the panel
+    // leaves them to egui, and with the panel shut a field types them.
+    let panel_chord = panel_open && bound == Some(CommandKind::Diagnostics);
     match (egui_wants_keyboard, bound, extension) {
-        (true, Some(kind), _) if with_primary => KeyRoute::Command(kind),
+        (true, Some(kind), _) if with_primary || panel_chord => KeyRoute::Command(kind),
         (true, None, Some(index)) if with_primary => KeyRoute::Extension(index),
         (true, _, _) => KeyRoute::Egui,
         (false, Some(kind), _) => KeyRoute::Command(kind),
@@ -287,6 +320,94 @@ mod tests {
             &[],
         );
         assert_eq!(r, KeyRoute::Page, "Cmd+Left edits text in fields");
+    }
+
+    /// The mac keymap with Diagnostics rebound to `chord` alone.
+    fn diagnostics_on(chord: KeyChord) -> Keymap {
+        let mut keymap = mac();
+        keymap.set_chords(CommandKind::Diagnostics, &[chord]);
+        keymap
+    }
+
+    /// The initial press of `chord` with the window's panel state and
+    /// whether egui holds the keyboard.
+    fn press_with_panel(
+        panel_open: bool,
+        egui: bool,
+        chord: KeyChord,
+        keymap: &Keymap,
+    ) -> KeyRoute {
+        route_key_with_panel(panel_open, egui, true, false, chord, keymap, &[])
+    }
+
+    #[test]
+    fn with_the_panel_open_a_bare_function_key_closes_it_while_egui_holds_the_keyboard() {
+        let f12 = KeyChord::new(Modifiers::empty(), Code::F12);
+        let keymap = diagnostics_on(f12);
+        assert_eq!(
+            press_with_panel(true, true, f12, &keymap),
+            KeyRoute::Command(CommandKind::Diagnostics),
+            "the panel takes every key, and its own chord closes it"
+        );
+        assert_eq!(
+            route_key_with_panel(true, true, true, true, f12, &keymap, &[]),
+            KeyRoute::Egui,
+            "a repeat of that key is the panel's, not a second command"
+        );
+    }
+
+    #[test]
+    fn with_the_panel_open_shift_alt_d_closes_it_while_egui_holds_the_keyboard() {
+        let chord = KeyChord::new(Modifiers::SHIFT | Modifiers::ALT, Code::KeyD);
+        let keymap = diagnostics_on(chord);
+        assert_eq!(
+            press_with_panel(true, true, chord, &keymap),
+            KeyRoute::Command(CommandKind::Diagnostics)
+        );
+    }
+
+    #[test]
+    fn with_the_panel_shut_a_field_still_types_the_diagnostics_key() {
+        let f12 = KeyChord::new(Modifiers::empty(), Code::F12);
+        assert_eq!(
+            press_with_panel(false, true, f12, &diagnostics_on(f12)),
+            KeyRoute::Egui,
+            "a bare function key the address bar may need is typed there"
+        );
+        let shift_alt_d = KeyChord::new(Modifiers::SHIFT | Modifiers::ALT, Code::KeyD);
+        assert_eq!(
+            press_with_panel(false, true, shift_alt_d, &diagnostics_on(shift_alt_d)),
+            KeyRoute::Egui,
+            "a letter-only chord does not eat typing"
+        );
+    }
+
+    #[test]
+    fn with_the_panel_open_another_chord_without_cmd_or_ctrl_still_goes_to_egui() {
+        let mut keymap = mac();
+        let shift_f9 = KeyChord::new(Modifiers::SHIFT, Code::F9);
+        keymap.set_chords(CommandKind::NewTab, &[shift_f9]);
+        assert_eq!(
+            press_with_panel(true, true, shift_f9, &keymap),
+            KeyRoute::Egui,
+            "the panel takes every other key"
+        );
+    }
+
+    #[test]
+    fn the_default_diagnostics_chord_is_a_command_with_the_panel_open_or_shut() {
+        let keymap = mac();
+        let chord = KeyChord::new(
+            Modifiers::SHIFT | Modifiers::ALT | Modifiers::META,
+            Code::KeyD,
+        );
+        for (panel_open, egui) in [(true, true), (false, true), (false, false)] {
+            assert_eq!(
+                press_with_panel(panel_open, egui, chord, &keymap),
+                KeyRoute::Command(CommandKind::Diagnostics),
+                "panel open {panel_open}, egui {egui}"
+            );
+        }
     }
 
     /// Cmd+E, which the mac keymap leaves free.

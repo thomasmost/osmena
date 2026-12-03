@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use dpi::PhysicalSize;
 use egui::{Rect, pos2};
 use keyboard_types::{Code, Modifiers};
-use osmena_core::{CommandKind, ExtensionSupport, Keymap, TabId, Window};
+use osmena_core::{CommandKind, ExtensionSupport, KeyChord, Keymap, TabId, Window};
 use winit::event::MouseButton;
 use winit::window::ResizeDirection;
 
@@ -223,8 +223,9 @@ pub struct KeyStroke {
 /// 2. A press or repeat is first put to [`input::route_key`]: the initial
 ///    press of a chord bound in the keymap is a command, and failing that
 ///    the initial press of an enabled extension's chord is that extension's
-///    command (while egui has focus, only chords with Cmd or Ctrl, for
-///    both). A command takes its key away from the page, so the chord's
+///    command (while egui has focus, only chords with Cmd or Ctrl, and
+///    while the Diagnostics panel is open its chord, for both). A command
+///    takes its key away from the page, so the chord's
 ///    repeats and release never reach it; unless the window gives the
 ///    page the key first ([`page_first`]) and says so with
 ///    [`KeyRouter::hold_back`], after which the key is the page's like
@@ -243,9 +244,19 @@ pub struct KeyRouter {
     /// The commands held back for a page, by the key whose press the
     /// page was sent, each with the view it was sent to.
     held_back: HashMap<Code, (TabId, CommandKind)>,
+    /// Whether the Diagnostics panel is open over the window, so that its
+    /// chord closes it while the panel holds the keyboard.
+    panel_open: bool,
 }
 
 impl KeyRouter {
+    /// Says whether the Diagnostics panel is open over the window; the
+    /// window passes it before each key event (see
+    /// [`input::route_key_with_panel`]).
+    pub fn set_panel_open(&mut self, open: bool) {
+        self.panel_open = open;
+    }
+
     /// Route one key event. `active` is the view that has the keyboard,
     /// which gets new page presses: the window's active tab, or the shown
     /// side panel's view after a click in it ([`keyboard_view`]). `live`
@@ -281,12 +292,12 @@ impl KeyRouter {
             // an earlier press of it, which the page took, is over.
             self.held_back.remove(&code);
         }
-        let first_cut = input::route_key(
+        let first_cut = input::route_key_with_panel(
+            self.panel_open,
             egui_wants_keyboard,
             true,
             repeat,
-            modifiers,
-            code,
+            KeyChord::new(modifiers, code),
             keymap,
             extensions,
         );
@@ -1559,6 +1570,33 @@ mod tests {
         assert_eq!(route(true, false), Some(KeyTarget::Page(PANEL)));
         assert_eq!(route(true, true), Some(KeyTarget::Page(PANEL)));
         assert_eq!(route(false, false), Some(KeyTarget::Page(PANEL)));
+    }
+
+    /// The bare Diagnostics chord is typed in a field while the panel is
+    /// shut, and closes the panel once the window says it is open.
+    #[test]
+    fn the_diagnostics_chord_closes_the_open_panel_through_the_router() {
+        let f12 = KeyChord::new(Modifiers::empty(), Code::F12);
+        let mut keymap = mac();
+        keymap.set_chords(CommandKind::Diagnostics, &[f12]);
+        let mut keys = KeyRouter::default();
+        let route = |keys: &mut KeyRouter, pressed| {
+            keys.route(
+                stroke(Code::F12, Modifiers::empty(), pressed, false),
+                true,
+                Some(TAB_A),
+                all_live,
+                &keymap,
+                &[],
+            )
+        };
+        assert_eq!(route(&mut keys, true), Some(KeyTarget::Egui));
+        assert_eq!(route(&mut keys, false), Some(KeyTarget::Egui));
+        keys.set_panel_open(true);
+        assert_eq!(
+            route(&mut keys, true),
+            Some(KeyTarget::Command(CommandKind::Diagnostics))
+        );
     }
 
     /// Cmd+T with the keyboard in the panel still opens a tab, and the

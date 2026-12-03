@@ -1414,6 +1414,7 @@ impl<E: Engine> BrowserWindow<E> {
                     &browser.settings.extension_shortcuts_off,
                 );
                 let keyboard = self.keyboard_view(browser);
+                self.keys.set_panel_open(self.chrome.diagnostics_open());
                 let target =
                     self.keys
                         .route(stroke, egui_wants_keyboard, keyboard, live, keymap, &chords);
