@@ -824,11 +824,42 @@ impl Drop for EndMark {
 /// What the main thread is doing. Written by the main thread alone.
 static PHASE: RwLock<&'static str> = RwLock::new("idle");
 
+/// What a turn has booked so far, for the main thread.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Accounts {
+    /// The time the phases that ended inside the open phase took.
+    inside: Duration,
+    /// The phase of the turn with the most time of its own, and that time.
+    longest: (Duration, &'static str),
+}
+
 thread_local! {
-    /// The time the phases that ended inside the current one took.
-    static INSIDE: Cell<Duration> = const { Cell::new(Duration::ZERO) };
-    /// The phase of this turn with the most time of its own.
-    static LONGEST: Cell<(Duration, &'static str)> = const { Cell::new((Duration::ZERO, "idle")) };
+    static ACCOUNTS: Cell<Accounts> = const {
+        Cell::new(Accounts { inside: Duration::ZERO, longest: (Duration::ZERO, "idle") })
+    };
+}
+
+/// The accounts once `phase` has closed, having taken `took`, entered when
+/// the time inside the enclosing phase was `inside_before`. Also returns
+/// the phase's own time: what was not inside a phase entered within it.
+/// Takes durations, not clocks, so that it is tested with given ones.
+fn closed(
+    accounts: Accounts,
+    phase: &'static str,
+    took: Duration,
+    inside_before: Duration,
+) -> (Accounts, Duration) {
+    let own = took.saturating_sub(accounts.inside);
+    let longest = if own > accounts.longest.0 {
+        (own, phase)
+    } else {
+        accounts.longest
+    };
+    let accounts = Accounts {
+        inside: inside_before + took,
+        longest,
+    };
+    (accounts, own)
 }
 
 /// A turn longer than this is journaled.
@@ -856,6 +887,7 @@ pub(crate) struct PhaseGuard {
     phase: &'static str,
     previous: &'static str,
     entered: Instant,
+    /// The time inside the enclosing phase when this one was entered.
     inside_before: Duration,
     /// The modal mark before this guard set it, for a modal phase only.
     modal_before: Option<bool>,
@@ -873,11 +905,14 @@ pub(crate) fn is_modal() -> bool {
 
 /// The main thread is doing `phase` until the guard is dropped.
 pub(crate) fn enter(phase: &'static str) -> PhaseGuard {
+    let mut accounts = ACCOUNTS.get();
+    let inside_before = std::mem::replace(&mut accounts.inside, Duration::ZERO);
+    ACCOUNTS.set(accounts);
     PhaseGuard {
         phase,
         previous: set_phase(phase),
         entered: Instant::now(),
-        inside_before: INSIDE.replace(Duration::ZERO),
+        inside_before,
         modal_before: None,
     }
 }
@@ -891,23 +926,18 @@ pub(crate) fn enter_modal(phase: &'static str) -> PhaseGuard {
 }
 
 impl PhaseGuard {
-    /// How long the phase took, and how much of that outside the phases
-    /// entered within it. Leaves the accounts as the enclosing phase
-    /// needs them.
-    fn close(&self) -> (Duration, Duration) {
-        let took = self.entered.elapsed();
-        let own = took.saturating_sub(INSIDE.get());
-        if own > LONGEST.get().0 {
-            LONGEST.set((own, self.phase));
-        }
-        INSIDE.set(self.inside_before + took);
-        (took, own)
+    /// Books the phase as having taken `took`, and returns its own time.
+    /// Leaves the accounts as the enclosing phase needs them.
+    fn book(&self, took: Duration) -> Duration {
+        let (accounts, own) = closed(ACCOUNTS.get(), self.phase, took, self.inside_before);
+        ACCOUNTS.set(accounts);
+        own
     }
 }
 
 impl Drop for PhaseGuard {
     fn drop(&mut self) {
-        self.close();
+        self.book(self.entered.elapsed());
         set_phase(self.previous);
         if let Some(before) = self.modal_before {
             MODAL.store(before, Ordering::Relaxed);
@@ -922,7 +952,9 @@ pub(crate) struct TurnGuard(Option<PhaseGuard>);
 
 /// Opens a turn of the event loop in `phase`, and the phase with it.
 pub(crate) fn turn(phase: &'static str) -> TurnGuard {
-    LONGEST.set((Duration::ZERO, phase));
+    let mut accounts = ACCOUNTS.get();
+    accounts.longest = (Duration::ZERO, phase);
+    ACCOUNTS.set(accounts);
     TurnGuard(Some(enter(phase)))
 }
 
@@ -941,10 +973,11 @@ pub(crate) fn slow_turn_text(took: Duration, longest: (Duration, &'static str)) 
 impl Drop for TurnGuard {
     fn drop(&mut self) {
         let Some(guard) = self.0.take() else { return };
-        let (took, _) = guard.close();
+        let took = guard.entered.elapsed();
+        guard.book(took);
         set_phase("idle");
         std::mem::forget(guard);
-        if let Some(text) = slow_turn_text(took, LONGEST.get()) {
+        if let Some(text) = slow_turn_text(took, ACCOUNTS.get().longest) {
             journal("shell", text);
         }
     }
@@ -1408,23 +1441,58 @@ mod tests {
 
     #[test]
     fn a_turn_names_the_phase_with_the_most_time_of_its_own() {
+        // Given durations, as the guards book them from the clock: a menu
+        // of 80 ms entered in a frame, and the frame's 110 ms in all.
+        let start = Accounts {
+            inside: Duration::ZERO,
+            longest: (Duration::ZERO, "window-event"),
+        };
+        let (after_menu, menu_own) = closed(start, "menu", ms(80), Duration::ZERO);
+        assert_eq!(menu_own, ms(80));
+        let (after_frame, frame_own) = closed(after_menu, "frame", ms(110), Duration::ZERO);
+        assert_eq!(
+            frame_own,
+            ms(30),
+            "the frame's own time is what the menu did not take"
+        );
+        assert_eq!(after_frame.longest, (ms(80), "menu"));
+    }
+
+    #[test]
+    fn a_phase_keeps_the_time_it_took_inside_its_enclosing_phase() {
+        let start = Accounts {
+            inside: ms(5),
+            longest: (Duration::ZERO, "window-event"),
+        };
+        // Entered when 5 ms were already inside the turn's phase; takes 50 ms.
+        let (after, own) = closed(start, "pump", ms(50), ms(5));
+        assert_eq!(own, ms(45));
+        assert_eq!(after.inside, ms(55), "the enclosing phase sees all 50 ms");
+        assert_eq!(after.longest, (ms(45), "pump"));
+    }
+
+    #[test]
+    fn the_guards_put_the_phase_back_when_a_turn_ends() {
         let _alone = PHASE_TESTS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let turn = turn("window-event");
         {
             let _f = enter("frame");
-            std::thread::sleep(Duration::from_millis(30));
+            assert_eq!(phase(), "frame");
             {
                 let _m = enter("menu");
-                std::thread::sleep(Duration::from_millis(80));
                 assert_eq!(phase(), "menu");
             }
             assert_eq!(phase(), "frame");
         }
-        assert_eq!(LONGEST.get().1, "menu");
         drop(turn);
         assert_eq!(phase(), "idle");
+    }
+
+    /// `n` milliseconds.
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
     }
 
     #[test]
