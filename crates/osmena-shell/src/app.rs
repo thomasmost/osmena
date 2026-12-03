@@ -1847,6 +1847,7 @@ impl<E: Engine> ProfileApp<E> {
                 if let Some(w) = self.windows.values_mut().find(|w| w.core_id() == window) {
                     w.reset_input(browser);
                 }
+                self.file_noted();
             }
             EngineAction::Page { tab, command } => {
                 if let Some(w) = self.window_for_tab(tab) {

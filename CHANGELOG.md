@@ -343,7 +343,25 @@ All notable changes to the osmena crates. The crates version together.
   `ResetInput`. `ChromeContext` has a `diagnostics` field. A browser
   needs no change.
 
+- `TabHost::reset_input` (defaulted): the engine lets go of what it holds
+  for a view's pointer and keys. The shell calls it for every view of a
+  window on "Reset input" (`Command::ResetInput`).
+  `ChromeState::pointer_holds`, `take_dropped_holds`, `dragging_tabs` and
+  `reset_input`; `PointerCapture::reconcile`, `buttons`, `view` and
+  `held_for`.
+
 ### Fixed
+
+- A mouse button whose release a native menu or a system dialog took is
+  released in the view that got its press, as soon as the menu or dialog
+  returns and on a check once a second (macOS, where the system is asked
+  which buttons are down); until now the capture kept the button and every
+  pointer event went to that view. A folder's list no longer keeps the
+  pointer from the page after its folder has left the window, nor does a
+  list left open on entering full screen. Each is recorded as an
+  `input-wedge` incident. A pointer that moves over the focused window
+  while no pointer event arrives is recorded as `pointer-starved`, with
+  every window of the process (macOS).
 
 - The browser no longer hangs on a click beside the bookmark popover.
   With the popover open (the star, or a chip's "Edit…"), any press

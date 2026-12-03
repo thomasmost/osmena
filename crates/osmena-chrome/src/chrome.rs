@@ -991,6 +991,36 @@ impl ChromeState {
         self.tab_drag = None;
         ctx.stop_dragging();
     }
+
+    /// Whether a drag of tabs is on, for the report "Reset input" writes
+    /// before it calls the drag off.
+    pub fn dragging_tabs(&self) -> bool {
+        self.tab_drag.is_some()
+    }
+
+    /// "Reset input": let go of everything the chrome holds the pointer
+    /// or the keys with, and return the pointer holds that were let go
+    /// of. A drag of tabs is called off; the Launch Panel, a folder's
+    /// list, the address suggestions and the downloads popover close.
+    /// A prompt stays (a question still to be answered, and Escape
+    /// closes it), and so does the Diagnostics panel, which is where
+    /// the reset is asked from: that is `close_overlays`' own rule.
+    pub fn reset_input(&mut self, ctx: &egui::Context) -> Vec<PointerHold> {
+        let let_go: Vec<PointerHold> = self
+            .pointer_holds(false)
+            .into_iter()
+            .filter(|hold| {
+                matches!(
+                    hold,
+                    PointerHold::Launcher | PointerHold::FolderList(_) | PointerHold::Suggestions
+                )
+            })
+            .collect();
+        self.cancel_drag(ctx);
+        self.close_overlays();
+        self.bar_drag = None;
+        let_go
+    }
 }
 
 /// A menu the chrome wants shown, with where to put it (egui points of

@@ -320,6 +320,12 @@ pub trait TabHost {
     /// clicked back into the window, or moved or resized it. Default:
     /// nothing.
     fn close_extension_popups(&self) {}
+    /// Let go of every hold the engine keeps on `view`'s pointer and
+    /// keys: buttons it believes down, a drag, files hovering, a menu
+    /// point, a pause of other views. The user asked for it ("Reset
+    /// input") because input is stuck, so it must not assume its own
+    /// state is coherent. Default: nothing.
+    fn reset_input(&self, _view: TabId) {}
     /// Do `command` to `tab`'s page, where the user opened its context
     /// menu (the engine reported `EngineEvent::ContextMenuRequested` and
     /// remembers the point). An engine advertises what it can do in

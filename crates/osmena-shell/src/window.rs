@@ -400,7 +400,7 @@ impl<E: Engine> BrowserWindow<E> {
         use crate::diagnostics::starvation::{Beat, Verdict};
         use crate::diagnostics::system;
         let modal = std::mem::take(&mut self.modal_since_beat);
-        // Phase 2's tally of every pointer event this window received.
+        // The tally of every pointer event this window received.
         let total = self.pointer_tally.facts(Instant::now()).count;
         let events = total.saturating_sub(self.pointer_events_at_beat);
         self.pointer_events_at_beat = total;
@@ -1026,12 +1026,80 @@ impl<E: Engine> BrowserWindow<E> {
     /// (`EngineAction::ResetInput`): the keys and buttons a page
     /// holds are released in it, a drag of tabs is called off, and
     /// the Launch Panel, a folder's list, the address suggestions and
-    /// the downloads popover are closed. A question and the
-    /// Diagnostics panel stay.
+    /// the downloads popover are closed. The engine's extension popups
+    /// close and the engine lets go of what it holds for each view; what
+    /// was held is put in an `input-wedge` report first. A question and
+    /// the Diagnostics panel stay.
     pub fn reset_input(&mut self, browser: &Browser) {
+        // Read before anything is let go of: the report's own words.
+        // The snapshot the profile takes for it comes later, in
+        // `file_noted`, so what stood is said here in full.
+        let facts = self.input_facts(browser);
+        let capture = match &facts.capture {
+            Some(capture) => format!(
+                "{} for the {}, view {}, held {:.1} s",
+                capture.buttons.join(" + "),
+                side_name(capture.side),
+                capture
+                    .view
+                    .map_or("none".to_string(), |view| view.0.to_string()),
+                capture.held_for.as_secs_f64()
+            ),
+            None => "none".to_string(),
+        };
+        let holds = self
+            .pointer_holds()
+            .iter()
+            .map(hold_name)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let keys = self.page_presses.len();
+        let detail = format!(
+            "Before \"Reset input\":\nCapture: {capture}\nHolds: {holds}\nKeys down in a page: {keys}\n\
+             Buttons the system reports down: {}\nA drag of tabs: {}\nFiles dragged in: {}",
+            facts
+                .system_buttons
+                .as_ref()
+                .map_or("not asked".to_string(), |down| format!("{down:?}")),
+            self.chrome.dragging_tabs(),
+            self.file_drag.active(),
+        );
+        self.noted.push(Noted::Report {
+            kind: IncidentKind::InputWedge,
+            summary: "input reset on request".to_string(),
+            detail,
+            healed: true,
+            forced: true,
+        });
+
+        // Keys and buttons, each released in the view that got its press.
         self.release_held(browser);
-        self.chrome.cancel_drag(&self.egui.egui_ctx);
-        self.chrome.close_overlays();
+        // egui's own idea of the buttons.
+        let release = WindowEvent::MouseInput {
+            device_id: DeviceId::dummy(),
+            state: ElementState::Released,
+            button: MouseButton::Left,
+        };
+        let _ = self.egui.on_window_event(&self.window, &release);
+        // The chrome's holds: the drag of tabs called off and the
+        // overlays closed.
+        self.chrome.reset_input(&self.egui.egui_ctx);
+        // The engine's: its extension popups over this window, then
+        // what it holds for each view of this window.
+        self.host.close_extension_popups();
+        let mut views: Vec<TabId> = browser
+            .window(self.id)
+            .map(|model| model.tabs.iter().map(|tab| tab.id).collect())
+            .unwrap_or_default();
+        views.extend(self.panel.as_ref().map(|panel| panel.view));
+        for view in views {
+            if self.host.has_tab(view) {
+                self.host.reset_input(view);
+            }
+        }
+        self.file_drag = crate::file_drop::FileDrag::default();
+        self.check_capture = false;
+        // The journal line, and the panel shows the window as reset.
         diagnostics::journal(&self.source(), "input reset");
         self.refresh_diagnostics_if_open(browser);
         self.window.request_redraw();

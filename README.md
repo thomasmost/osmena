@@ -185,6 +185,9 @@ The engine contract, in `osmena-engine`:
   allowed once is answered without asking for the rest of the run.
   `diagnose` (defaulted to nothing) gives what the engine holds for one
   view, as `Fact`s, for a diagnostic report's snapshot.
+  `reset_input` (defaulted to nothing) lets go of what the engine holds
+  for one view's pointer and keys: the user's "Reset input" calls it for
+  every view of a window.
   `replace_with_blank` replaces the tab's current history entry with
   `about:blank` when the page it shows has just been blocked, so Back
   skips it (defaulted to a plain navigation, which adds an entry instead,

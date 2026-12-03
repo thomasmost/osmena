@@ -1271,3 +1271,62 @@ fn a_folder_list_closes_when_the_window_enters_full_screen() {
         assert!(!rig.state.popup_open());
     });
 }
+
+/// "Reset input" lets go of every hold the chrome keeps the pointer or
+/// the keys with, and says what it was; a prompt and the Diagnostics
+/// panel, which are answers the user still owes or is reading, stay.
+#[test]
+fn reset_input_lets_go_of_every_hold_but_a_question() {
+    within_limit(|| {
+        let mut rig = Rig::new(4);
+        rig.folder(1, &[2, 3], false);
+        // A drag of a tab, left hanging with no release.
+        let from = rig.tab_rect(4).center();
+        rig.press(from);
+        rig.drag(from, Pos2::new(from.x - 60.0, from.y));
+        assert!(rig.state.tab_drag.is_some());
+        rig.state.downloads_open = true;
+        // The panel first: opening it closes a folder's list
+        // (`open_diagnostics`), and it lies over the strip, so the list
+        // that is to be found open under it is put there directly.
+        rig.state.open_diagnostics();
+        rig.state.open_folder = Some(FolderId(1));
+        assert_eq!(
+            rig.state.pointer_holds(false),
+            vec![
+                PointerHold::Diagnostics,
+                PointerHold::FolderList(FolderId(1))
+            ]
+        );
+
+        let ctx = rig.ctx.clone();
+        let let_go = rig.state.reset_input(&ctx);
+        assert_eq!(let_go, vec![PointerHold::FolderList(FolderId(1))]);
+        assert!(rig.state.tab_drag.is_none());
+        assert!(!rig.state.downloads_open);
+        assert!(rig.state.diagnostics_open(), "the panel stays open");
+        assert_eq!(
+            rig.state.pointer_holds(false),
+            vec![PointerHold::Diagnostics],
+            "the panel the reset was asked from stays"
+        );
+        // The hanging drag drops nothing at the next release.
+        rig.release(Pos2::new(from.x - 60.0, from.y));
+        assert!(rig.moves().is_empty());
+    });
+}
+
+#[test]
+fn reset_input_closes_the_launch_panel_and_the_suggestions() {
+    within_limit(|| {
+        let mut rig = suggesting();
+        rig.state.open_launcher();
+        let ctx = rig.ctx.clone();
+        let let_go = rig.state.reset_input(&ctx);
+        assert_eq!(
+            let_go,
+            vec![PointerHold::Launcher, PointerHold::Suggestions]
+        );
+        assert!(!rig.state.popup_open());
+    });
+}
