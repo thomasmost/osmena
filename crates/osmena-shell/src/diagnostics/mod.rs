@@ -1115,7 +1115,7 @@ mod tests {
                     },
                     tabs: vec![TabFacts {
                         id: TabId(7),
-                        title: "Example".into(),
+                        title_length: 7,
                         address: "https://example.com/".into(),
                         state: vec![],
                     }],
@@ -1347,7 +1347,7 @@ mod tests {
         assert_eq!(steady(&a), steady(&b));
 
         let mut c = a.clone();
-        c.profiles[0].windows[0].tabs[0].title = "Other".into();
+        c.profiles[0].windows[0].tabs[0].title_length = 0;
         assert_ne!(steady(&a), steady(&c));
     }
 

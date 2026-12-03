@@ -553,18 +553,18 @@ impl<E: Engine> ProfileApp<E> {
             .collect()
     }
 
-    /// The open tabs, as `--exit-after` logs them.
-    pub(crate) fn describe_tabs(&self) -> Vec<String> {
+    /// The open tabs, as `--exit-after` names them at quit: their ids, their
+    /// addresses and their titles. The quit line records the titles' lengths
+    /// only (`osmena_core::diagnostics::quit_tabs_text`).
+    pub(crate) fn describe_tabs(&self) -> Vec<osmena_core::diagnostics::QuitTab> {
         self.browser
             .windows
             .iter()
             .flat_map(|w| w.tabs.iter())
-            .map(|t| {
-                format!(
-                    "{:?} at {}",
-                    osmena_core::diagnostics::recorded_title(&t.title, &t.url),
-                    osmena_core::diagnostics::page_address(&t.url)
-                )
+            .map(|t| osmena_core::diagnostics::QuitTab {
+                id: t.id,
+                url: t.url.clone(),
+                title: t.title.clone(),
             })
             .collect()
     }
@@ -722,9 +722,9 @@ impl<E: Engine> ProfileApp<E> {
                 && t.warming
             {
                 log::debug!(
-                    "{tab:?} warmed in {:.1} s: title {:?}, favicon {}",
+                    "{tab:?} warmed in {:.1} s: {}, favicon {}",
                     warm.started.elapsed().as_secs_f32(),
-                    osmena_core::diagnostics::recorded_title(&t.title, &t.url),
+                    osmena_core::diagnostics::title_length_text(t.title.chars().count()),
                     if warm.favicon { "in" } else { "not reported" }
                 );
             }

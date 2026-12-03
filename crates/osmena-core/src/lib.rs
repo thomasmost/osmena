@@ -41,8 +41,8 @@ pub use command::{
 pub use default_browser::DefaultBrowser;
 pub use diagnostics::{
     CaptureFacts, DiagnosticsView, EventCount, Fact, Finding, Incident, IncidentKind, InputFacts,
-    Journal, JournalLine, PointerHold, PointerSide, PointerTest, ProfileFacts, Report, Severity,
-    Snapshot, Stack, SystemWindow, TabFacts, WindowFacts,
+    Journal, JournalLine, PointerHold, PointerSide, PointerTest, ProfileFacts, QuitTab, Report,
+    Severity, Snapshot, Stack, SystemWindow, TabFacts, WindowFacts, WindowTitle,
 };
 pub use download::{
     Download, DownloadId, DownloadPolicy, DownloadReport, DownloadState, Downloads, DownloadsError,

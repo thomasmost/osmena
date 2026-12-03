@@ -126,8 +126,10 @@ pub struct InputFacts {
 pub struct TabFacts {
     /// The tab's id.
     pub id: TabId,
-    /// The tab's title.
-    pub title: String,
+    /// The length of the tab's title in characters. The title's text is
+    /// never held here: a title is the page's own text, and nothing a
+    /// report or a log line writes carries it ([`title_length_text`]).
+    pub title_length: usize,
     /// The address without query and fragment ([`page_address`]).
     pub address: String,
     /// What the model holds for the tab.
@@ -170,8 +172,8 @@ pub struct ProfileFacts {
 pub struct SystemWindow {
     /// The window's class name.
     pub class: String,
-    /// The window's title.
-    pub title: String,
+    /// The window's title, as far as a report may carry it.
+    pub title: WindowTitle,
     /// The window's frame: x, y, width, height.
     pub frame: [f64; 4],
     /// Whether the window is on screen.
@@ -192,6 +194,30 @@ pub struct SystemWindow {
     pub under_pointer: bool,
     /// The browser window it is, when it is one.
     pub browser_window: Option<WindowId>,
+}
+
+/// A system window's title as a snapshot holds it. A browser's own window
+/// keeps its title: the brand and the profile's name, which are not page
+/// text. Any other window of the process holds only its title's length,
+/// because an engine's window, a dialog or a popup may show a page's title
+/// or address.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WindowTitle {
+    /// A browser window's title, as the system has it.
+    Shown(String),
+    /// Another window's title, by its length in characters.
+    Length(usize),
+}
+
+impl WindowTitle {
+    /// The title as a report writes it: quoted for a browser window, its
+    /// length for any other (`title: 12 characters`).
+    pub fn describe(&self) -> String {
+        match self {
+            WindowTitle::Shown(title) => format!("{title:?}"),
+            WindowTitle::Length(length) => format!("title: {length} characters"),
+        }
+    }
 }
 
 /// Everything the browser knows of itself at one moment.
@@ -450,172 +476,60 @@ pub fn page_address(url: &Url) -> String {
     bare.to_string()
 }
 
-/// What a tab's title that is its page's address is recorded as.
-pub const UNTITLED_TITLE: &str = "(untitled)";
+/// The log target of text a page wrote, such as a tab's title. It is for
+/// stderr only: the recorder takes nothing logged under it at info or
+/// debug, so page text is never recorded at those levels, and page text is
+/// never logged at warn or error. The recorder's rule is tested in
+/// `osmena-shell/src/diagnostics/logger.rs`. An engine uses the same
+/// string, so one `RUST_LOG` filter shows the browser's page text too.
+pub const PAGE_TEXT_TARGET: &str = "web_page_text";
 
-/// What a tab's title that looks like an address is recorded as.
-pub const ADDRESS_TITLE: &str = "(an address)";
-
-/// The longest title recorded, in characters; a longer one is cut and ends
-/// in `…`.
-pub const TITLE_LIMIT: usize = 200;
-
-/// A tab's title as it may be recorded in the snapshot, the run log and a
-/// report. A title is text the page wrote, and it is recorded as it is,
-/// except where it would carry an address: a title that, trimmed, is the
-/// page's own address in any form an engine reports for an untitled page
-/// (with or without its scheme, credentials, query, fragment or trailing
-/// `/`, its host compared without case, or wrapped in `view-source:` or
-/// `blob:`) is [`UNTITLED_TITLE`]; a title that looks like an address
-/// (it has `://`, begins with a scheme such as `data:` or `javascript:`,
-/// or is one word holding a `/` or `?` whose part before the first of
-/// those marks is a host with a dot or a port) is [`ADDRESS_TITLE`], since
-/// it may be another page's address. Any other title is one line (control
-/// characters become spaces) and at most [`TITLE_LIMIT`] characters.
-pub fn recorded_title(title: &str, address: &Url) -> String {
-    let trimmed = title.trim();
-    if !trimmed.is_empty() {
-        let key = address_key(trimmed);
-        if page_forms(address)
-            .iter()
-            .any(|form| address_key(form) == key)
-        {
-            return UNTITLED_TITLE.to_string();
-        }
+/// A tab's title as the diagnostics write it: its length in characters and
+/// no text. A title with no characters is `(no title)`.
+pub fn title_length_text(length: usize) -> String {
+    if length == 0 {
+        "(no title)".to_string()
+    } else {
+        format!("(title: {length} characters)")
     }
-    if looks_like_address(trimmed) {
-        return ADDRESS_TITLE.to_string();
-    }
-    bounded_line(title)
 }
 
-/// The schemes whose addresses a title may not begin with.
-const ADDRESS_SCHEMES: &[&str] = &[
-    "data:",
-    "javascript:",
-    "blob:",
-    "view-source:",
-    "file:",
-    "about:",
-    "mailto:",
-    "tel:",
-    "chrome:",
-    "chrome-extension:",
-];
-
-/// The forms an engine reports a page's address in: with and without its
-/// credentials, its query and fragment, and with the scheme's `://` or
-/// without it, each with and without a trailing `/`, and each wrapped in
-/// `view-source:` or `blob:`.
-fn page_forms(address: &Url) -> Vec<String> {
-    let mut forms = Vec::new();
-    for keep_credentials in [true, false] {
-        for keep_query_and_fragment in [true, false] {
-            let mut url = address.clone();
-            if !keep_credentials {
-                let _ = url.set_username("");
-                let _ = url.set_password(None);
-            }
-            if !keep_query_and_fragment {
-                url.set_query(None);
-                url.set_fragment(None);
-            }
-            let full = url.to_string();
-            if let Some((_, rest)) = full.split_once("://") {
-                forms.push(rest.to_string());
-            }
-            forms.push(full);
-        }
-    }
-    let plain = forms.clone();
-    for form in plain {
-        forms.push(format!("view-source:{form}"));
-        forms.push(format!("blob:{form}"));
-    }
-    forms
+/// A tab as `--exit-after` names it at quit: its id, its address and its
+/// title. The title's text reaches only the page-text line
+/// ([`quit_titles_text`]); the recorded line has its length alone
+/// ([`quit_tabs_text`]).
+pub struct QuitTab {
+    /// The tab's id.
+    pub id: TabId,
+    /// The tab's address; [`page_address`] reduces it for a line.
+    pub url: Url,
+    /// The tab's title, as the page wrote it.
+    pub title: String,
 }
 
-/// The comparison key of an address-like text: its scheme and its
-/// authority lowercased, the rest as it is, no trailing `/`. A `view-source:`
-/// or `blob:` wrapper is kept and the text it wraps is keyed the same way.
-fn address_key(text: &str) -> String {
-    for wrapper in ["view-source:", "blob:"] {
-        if text
-            .get(..wrapper.len())
-            .is_some_and(|start| start.eq_ignore_ascii_case(wrapper))
-        {
-            let inner = &text[wrapper.len()..];
-            return format!("{wrapper}{}", address_key(inner));
-        }
-    }
-    let (scheme, rest) = match text.split_once("://") {
-        Some((scheme, rest))
-            if !scheme.is_empty()
-                && scheme
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) =>
-        {
-            (format!("{}://", scheme.to_ascii_lowercase()), rest)
-        }
-        _ => (String::new(), text),
-    };
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let key = format!(
-        "{scheme}{}{}",
-        rest[..end].to_ascii_lowercase(),
-        &rest[end..]
-    );
-    key.trim_end_matches('/').to_string()
+/// The recorded part of the quit line: each tab by its id, its reduced
+/// address and its title's length, in the tabs' order.
+pub fn quit_tabs_text(tabs: &[QuitTab]) -> String {
+    tabs.iter()
+        .map(|tab| {
+            format!(
+                "tab {} at {} {}",
+                tab.id.0,
+                page_address(&tab.url),
+                title_length_text(tab.title.chars().count())
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
-/// Whether a trimmed title reads as an address (see [`recorded_title`]).
-fn looks_like_address(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    if text.contains("://") || ADDRESS_SCHEMES.iter().any(|s| lower.starts_with(s)) {
-        return true;
-    }
-    if text.chars().any(char::is_whitespace) || !text.contains(['/', '?']) {
-        return false;
-    }
-    let head = text.split(['/', '?', '#']).next().unwrap_or("");
-    head_is_host(head)
-}
-
-/// Whether the part of an address before its path reads as a host: a name
-/// with a dot, or a name with a port.
-fn head_is_host(head: &str) -> bool {
-    let (name, port) = match head.rsplit_once(':') {
-        Some((name, port)) => (name, Some(port)),
-        None => (head, None),
-    };
-    if let Some(port) = port
-        && !name.is_empty()
-        && !port.is_empty()
-        && port.chars().all(|c| c.is_ascii_digit())
-    {
-        return true;
-    }
-    name.contains('.')
-        && !name.starts_with('.')
-        && !name.ends_with('.')
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
-}
-
-/// The title as one line of at most [`TITLE_LIMIT`] characters: control
-/// characters become spaces, and a longer title is cut with `…` last.
-fn bounded_line(title: &str) -> String {
-    let line: String = title
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    if line.chars().count() <= TITLE_LIMIT {
-        return line;
-    }
-    let mut cut: String = line.chars().take(TITLE_LIMIT - 1).collect();
-    cut.push('…');
-    cut
+/// The titles of the tabs, each quoted, in the tabs' order. Logged under
+/// [`PAGE_TEXT_TARGET`] and never recorded.
+pub fn quit_titles_text(tabs: &[QuitTab]) -> String {
+    tabs.iter()
+        .map(|tab| format!("{:?}", tab.title))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The name of a value's variant (or of its type, for a struct), from
@@ -1147,8 +1061,8 @@ fn under_pointer_finding(window: &SystemWindow) -> Option<Finding> {
             window.class
         ),
         detail: format!(
-            "Title {:?}, frame {}, alpha {}, level {}{flags}. It gets the pointer events the browser window does not.",
-            window.title,
+            "{}, frame {}, alpha {}, level {}{flags}. It gets the pointer events the browser window does not.",
+            window.title.describe(),
             frame_text(window.frame),
             window.alpha,
             window.level
@@ -1180,8 +1094,8 @@ fn modal_finding(window: &SystemWindow) -> Option<Finding> {
         severity: Severity::Warning,
         title: format!("A modal window is open in this process: {}", window.class),
         detail: format!(
-            "Title {:?}, frame {}. While it is open no other window of the process gets the pointer.",
-            window.title,
+            "{}, frame {}. While it is open no other window of the process gets the pointer.",
+            window.title.describe(),
             frame_text(window.frame)
         ),
         owner: OWNER_DIALOGS,
@@ -1292,9 +1206,9 @@ fn yes_no(flag: bool) -> &'static str {
 /// then the flags that are true of it.
 fn system_window_line(window: &SystemWindow) -> String {
     let mut text = format!(
-        "{} {:?} {} alpha {:.2} level {}",
+        "{} {} {} alpha {:.2} level {}",
         window.class,
-        window.title,
+        window.title.describe(),
         frame_text(window.frame),
         window.alpha,
         window.level
@@ -1442,7 +1356,12 @@ fn window_section(out: &mut String, window: &WindowFacts) {
         line(
             out,
             2,
-            &format!("tab {} {:?} {}", tab.id.0, tab.title, tab.address),
+            &format!(
+                "tab {} {} {}",
+                tab.id.0,
+                tab.address,
+                title_length_text(tab.title_length)
+            ),
         );
         facts_at(out, 3, &tab.state);
     }
@@ -1774,132 +1693,104 @@ mod tests {
         assert_eq!(page_address(&url("javascript:alert(1)")), "javascript:");
     }
 
-    /// Each row is (title, the page's address, what is recorded).
     #[test]
-    fn a_title_that_is_or_looks_like_an_address_is_recorded_as_a_placeholder() {
-        let rows: &[(&str, &str, &str)] = &[
-            // The address itself, in each form an engine reports for an untitled page.
-            (
-                "https://user:pw@example.com/a?token=1#f",
-                "https://user:pw@example.com/a?token=1#f",
-                "(untitled)",
-            ),
-            (
-                "example.com/a?token=1",
-                "https://example.com/a?token=1",
-                "(untitled)",
-            ),
-            (
-                "example.com/a",
-                "https://example.com/a?token=1",
-                "(untitled)",
-            ),
-            ("https://example.com", "https://example.com/", "(untitled)"),
-            ("EXAMPLE.com/a", "https://example.com/a", "(untitled)"),
-            (
-                "view-source:https://example.com/?q=1",
-                "https://example.com/?q=1",
-                "(untitled)",
-            ),
-            ("about:blank", "about:blank", "(untitled)"),
-            (
-                "file:///Users/me/ci/smoke.html?nautilus-address-marker-7c2d=1",
-                "file:///Users/me/ci/smoke.html?nautilus-address-marker-7c2d=1",
-                "(untitled)",
-            ),
-            // A title that is another address, whatever the tab's own address is.
-            (
-                "https://user:pw@example.com/a?token=1#f",
-                "https://other.example/",
-                "(an address)",
-            ),
-            (
-                "example.com/search?q=secret",
-                "https://example.com/",
-                "(an address)",
-            ),
-            (
-                "localhost:8080/x?y=1",
-                "https://example.com/",
-                "(an address)",
-            ),
-            (
-                "data:text/html,<p>x y</p>",
-                "https://example.com/",
-                "(an address)",
-            ),
-            (
-                "javascript:alert(1)",
-                "https://example.com/",
-                "(an address)",
-            ),
-            (
-                "view-source:https://other.example/",
-                "https://example.com/",
-                "(an address)",
-            ),
-            (
-                "data:text/html,<p>nautilus-data-marker-7c2d</p>",
-                "data:text/html,<p>nautilus-data-marker-7c2d</p>",
-                "(untitled)",
-            ),
-            (
-                "data:text/html,<p>nautilus-data-marker-7c2d</p>",
-                "https://example.com/",
-                "(an address)",
-            ),
-            // Ordinary titles are recorded as they are.
-            (
-                "Re: lunch on Friday",
-                "https://example.com/",
-                "Re: lunch on Friday",
-            ),
-            (
-                "Inbox (3) - someone@example.com - Mail",
-                "https://example.com/",
-                "Inbox (3) - someone@example.com - Mail",
-            ),
-            (
-                "C++ and/or Rust?",
-                "https://example.com/",
-                "C++ and/or Rust?",
-            ),
-            ("1/2 done", "https://example.com/", "1/2 done"),
-            ("Smoke test page", "https://example.com/", "Smoke test page"),
-            ("AC/DC", "https://example.com/", "AC/DC"),
-            (
-                "What is a URL? - Wikipedia",
-                "https://example.com/",
-                "What is a URL? - Wikipedia",
-            ),
-            ("", "https://example.com/", ""),
-            ("   ", "https://example.com/", "   "),
-        ];
-        for (title, address, expected) in rows {
-            assert_eq!(
-                recorded_title(title, &url(address)),
-                *expected,
-                "title {title:?} of address {address:?}"
-            );
-        }
+    fn a_title_is_recorded_as_its_length_in_characters() {
+        assert_eq!(title_length_text(0), "(no title)");
+        assert_eq!(title_length_text(1), "(title: 1 characters)");
+        assert_eq!(title_length_text(19), "(title: 19 characters)");
     }
 
     #[test]
-    fn a_title_holding_a_line_break_is_recorded_as_one_line() {
+    fn a_tab_is_named_by_its_id_its_address_and_its_title_length_in_the_recorded_quit_line() {
+        let tabs = [
+            QuitTab {
+                id: TabId(1),
+                url: url("file:///ci/smoke.html?token=1"),
+                title: "Smoke test page".into(),
+            },
+            QuitTab {
+                id: TabId(2),
+                url: url("data:text/html,<p>x</p>"),
+                title: String::new(),
+            },
+        ];
         assert_eq!(
-            recorded_title("Line one\nLine two\t!", &url("https://example.com/")),
-            "Line one Line two !"
+            quit_tabs_text(&tabs),
+            "tab 1 at file:///ci/smoke.html (title: 15 characters), tab 2 at data: (no title)"
         );
     }
 
     #[test]
-    fn a_title_longer_than_the_limit_is_cut_and_ends_in_an_ellipsis() {
-        let long = "a".repeat(TITLE_LIMIT + 50);
-        let recorded = recorded_title(&long, &url("https://example.com/"));
-        assert_eq!(recorded.chars().count(), TITLE_LIMIT);
-        assert!(recorded.ends_with('…'), "{recorded}");
-        let exact = "b".repeat(TITLE_LIMIT);
-        assert_eq!(recorded_title(&exact, &url("https://example.com/")), exact);
+    fn the_titles_line_quotes_each_title_in_the_tabs_order() {
+        let tabs = [
+            QuitTab {
+                id: TabId(1),
+                url: url("file:///ci/smoke.html"),
+                title: "Smoke test page".into(),
+            },
+            QuitTab {
+                id: TabId(2),
+                url: url("data:text/html,<p>x</p>"),
+                title: "a \"quoted\" one".into(),
+            },
+        ];
+        assert_eq!(
+            quit_titles_text(&tabs),
+            "\"Smoke test page\", \"a \\\"quoted\\\" one\""
+        );
+    }
+
+    /// A marker in every title of the test below. No text written to a
+    /// recorded place may hold it; the titles line may.
+    const TITLE_MARKER: &str = "marker-title-4f1c";
+
+    #[test]
+    fn no_title_text_reaches_a_recorded_text_and_only_the_titles_line_holds_it() {
+        let title = format!("Results {TITLE_MARKER} for data:text/html,<p>x</p>");
+        let mut window = window();
+        window.tabs[0].title_length = title.chars().count();
+        window.tabs[1].title_length = title.chars().count();
+        let mut snapshot = snapshot(window);
+        snapshot.system_windows.push(system_window("NSPanel"));
+        snapshot.system_windows[0].title = WindowTitle::Length(title.chars().count());
+        snapshot.system_windows[0].modal = true;
+        let incident = Incident {
+            kind: IncidentKind::Hang,
+            at_unix: 0,
+            uptime: Duration::from_secs(1),
+            summary: "The main thread stopped answering.".into(),
+            healed: false,
+            report: None,
+        };
+        let rendered = render(&report(&incident, Some(&snapshot)));
+        let tabs = [
+            QuitTab {
+                id: TabId(1),
+                url: url("https://example.com/a?token=1"),
+                title: title.clone(),
+            },
+            QuitTab {
+                id: TabId(2),
+                url: url("data:text/html,<p>x</p>"),
+                title: title.clone(),
+            },
+        ];
+        let recorded_quit = quit_tabs_text(&tabs);
+        let page_text = quit_titles_text(&tabs);
+        let snapshot_text = render_snapshot(&snapshot);
+        for (place, text) in [
+            ("the snapshot", snapshot_text.as_str()),
+            ("the report", rendered.as_str()),
+            ("the recorded quit line", recorded_quit.as_str()),
+        ] {
+            assert!(
+                !text.contains(TITLE_MARKER),
+                "{place} holds the title: {text}"
+            );
+        }
+        assert!(page_text.contains(TITLE_MARKER), "{page_text}");
+        let length = title_length_text(title.chars().count());
+        assert!(snapshot_text.contains(&length), "{snapshot_text}");
     }
 
     #[test]
@@ -2209,7 +2100,7 @@ mod tests {
     fn tab(id: u64) -> TabFacts {
         TabFacts {
             id: TabId(id),
-            title: format!("Page {id}"),
+            title_length: format!("Page {id}").chars().count(),
             address: format!("https://site{id}.example/"),
             state: Vec::new(),
         }
@@ -2254,7 +2145,7 @@ mod tests {
     fn system_window(class: &str) -> SystemWindow {
         SystemWindow {
             class: class.into(),
-            title: String::new(),
+            title: WindowTitle::Length(0),
             frame: [0.0, 0.0, 800.0, 600.0],
             visible: true,
             alpha: 1.0,
@@ -2952,9 +2843,9 @@ mod tests {
             "cursor: (10.0, 10.0)",
             "chrome",
             "dragged: nothing",
-            "tab 1 \"Page 1\" https://site1.example/",
+            "tab 1 https://site1.example/ (title: 6 characters)",
             "folder: 4",
-            "tab 2 \"Page 2\" https://site2.example/",
+            "tab 2 https://site2.example/ (title: 6 characters)",
             "view 1",
             "focused: true",
         ] {
@@ -2994,7 +2885,7 @@ mod tests {
     #[test]
     fn the_systems_windows_are_listed_with_what_is_true_of_them() {
         let mut browser = system_window("NSWindow");
-        browser.title = "Example Domain".into();
+        browser.title = WindowTitle::Shown("Example Domain".into());
         browser.key = true;
         browser.under_pointer = true;
         browser.browser_window = Some(WindowId(1));

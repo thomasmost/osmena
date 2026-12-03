@@ -869,7 +869,7 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
             AppEvent::ExitAfter(delay) => {
                 // What a smoke test reads: did the pages load.
                 let now = Instant::now();
-                let mut tabs: Vec<String> = Vec::new();
+                let mut tabs = Vec::new();
                 for app in &mut self.profiles {
                     if let Some(described) =
                         app.turn(&mut self.faults, now, |app| app.describe_tabs())
@@ -877,11 +877,19 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
                         tabs.extend(described);
                     }
                 }
+                // The recorded line names each tab by its id, its address
+                // and its title's length; the titles themselves go on their
+                // own line under the page-text target, which is not recorded.
                 log::info!(
                     "--exit-after {:.1}s: quitting with {} tab(s): {}",
                     delay.as_secs_f64(),
                     tabs.len(),
-                    tabs.join(", ")
+                    osmena_core::diagnostics::quit_tabs_text(&tabs)
+                );
+                log::info!(
+                    target: osmena_core::diagnostics::PAGE_TEXT_TARGET,
+                    "--exit-after: the tabs' titles: {}",
+                    osmena_core::diagnostics::quit_titles_text(&tabs)
                 );
                 if let Some(index) = self.front() {
                     self.turn(index, |app| {

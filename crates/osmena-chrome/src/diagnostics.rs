@@ -14,7 +14,7 @@ use egui::{
 };
 use osmena_core::diagnostics::{
     DiagnosticsView, Fact, Finding, Incident, InputFacts, PointerTest, Severity, WindowFacts,
-    hold_name, side_name,
+    hold_name, side_name, title_length_text,
 };
 use osmena_core::{Command, Window, WindowId};
 
@@ -1494,7 +1494,7 @@ fn tab_lines(view: &DiagnosticsView, profile: &str, window: WindowId) -> Vec<Row
         for tab in &facts.tabs {
             rows.push(Row::Line {
                 label: format!("Tab {}", tab.id.0),
-                value: format!("{} ({})", tab.title, tab.address),
+                value: format!("{} {}", tab.address, title_length_text(tab.title_length)),
                 tone: Tone::Plain,
             });
             rows.extend(tab.state.iter().map(fact_line));
@@ -1623,13 +1623,13 @@ pub(crate) fn sample_view() -> DiagnosticsView {
                     tabs: vec![
                         TabFacts {
                             id: TabId(1),
-                            title: "Page 1".into(),
+                            title_length: 6,
                             address: "https://site1.example/".into(),
                             state: vec![fact("loading", "no")],
                         },
                         TabFacts {
                             id: TabId(2),
-                            title: "Page 2".into(),
+                            title_length: 6,
                             address: "https://site2.example/".into(),
                             state: Vec::new(),
                         },
@@ -2308,7 +2308,7 @@ mod tests {
         let system = |class: &str, under_pointer: bool, modal: bool, browser: Option<WindowId>| {
             SystemWindow {
                 class: class.into(),
-                title: String::new(),
+                title: osmena_core::diagnostics::WindowTitle::Length(0),
                 frame: [0.0, 0.0, 10.0, 10.0],
                 visible: true,
                 alpha: 1.0,
@@ -2358,7 +2358,7 @@ mod tests {
             },
             tabs: vec![TabFacts {
                 id: TabId(active),
-                title: "Page".into(),
+                title_length: 4,
                 address: "https://a.example/".into(),
                 state: Vec::new(),
             }],

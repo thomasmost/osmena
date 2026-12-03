@@ -22,7 +22,7 @@ use osmena_chrome::routing::{
 use osmena_chrome::{icon, input, keyutils, menus, native_menu, theme};
 use osmena_core::diagnostics::{
     CaptureFacts, DiagnosticsView, Fact, IncidentKind, InputFacts, PointerHold, PointerTest,
-    TabFacts, WindowFacts, hold_name, page_address, recorded_title, side_name, variant_name,
+    TabFacts, WindowFacts, hold_name, page_address, side_name, variant_name,
 };
 use osmena_core::{
     Brand, Browser, Command, Cursor, EngineInfo, EngineInput, Favicon, KeyInput, Keymap,
@@ -633,7 +633,7 @@ impl<E: Engine> BrowserWindow<E> {
                 .iter()
                 .map(|tab| TabFacts {
                     id: tab.id,
-                    title: recorded_title(&tab.title, &tab.url),
+                    title_length: tab.title.chars().count(),
                     address: page_address(&tab.url),
                     state: lines::tab_state(tab),
                 })

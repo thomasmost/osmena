@@ -403,6 +403,38 @@ mod tests {
     }
 
     #[test]
+    fn page_text_is_never_recorded_at_info_or_debug_whatever_the_prefixes() {
+        use osmena_core::diagnostics::PAGE_TEXT_TARGET;
+        // Sample prefixes an engine crate and a binary crate would add.
+        let prefixes: Vec<String> = ["engine_crate", "binary_crate"]
+            .iter()
+            .map(|p| p.to_string())
+            .collect();
+        for level in [Level::Info, Level::Debug] {
+            assert!(
+                !records(PAGE_TEXT_TARGET, level, &prefixes),
+                "{level} page text recorded under the sample prefixes"
+            );
+            assert!(
+                !records(PAGE_TEXT_TARGET, level, &[]),
+                "{level} page text recorded with no prefixes"
+            );
+        }
+        assert!(
+            !PAGE_TEXT_TARGET.starts_with("osmena_"),
+            "{PAGE_TEXT_TARGET} is an osmena target"
+        );
+        // A prefix that the page-text target starts with would take it, so
+        // a crate's prefix must not be one (the constant's doc says so).
+        for prefix in &prefixes {
+            assert!(
+                !PAGE_TEXT_TARGET.starts_with(prefix.as_str()),
+                "{prefix} would take the page text"
+            );
+        }
+    }
+
+    #[test]
     fn a_types_crate_is_the_first_segment_of_its_path() {
         assert_eq!(
             crate_of("engine_crate::engine::Engine"),

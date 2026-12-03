@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use osmena_core::WindowId;
-use osmena_core::diagnostics::SystemWindow;
+use osmena_core::diagnostics::{SystemWindow, WindowTitle};
 use winit::event::MouseButton;
 
 /// The longest part of a sample a report quotes.
@@ -185,12 +185,18 @@ pub(crate) fn button_name(button: MouseButton) -> String {
     format!("{button:?}")
 }
 
-/// A system window's title as a snapshot records it: scrubbed as a log
-/// line is, since a window of this process that is not a browser window
-/// may show an address with its query in its title.
-#[cfg(target_os = "macos")]
-pub(crate) fn window_title(raw: &str) -> String {
-    super::logger::scrub(raw)
+/// A window of this process as a snapshot holds its title. A browser's own
+/// window keeps its title, which is the brand and the profile's name and
+/// not page text. Any other window (an engine's, a dialog's, a popup's)
+/// may show a page's title or address, so only the title's length is kept:
+/// no text of it is held, whatever it says.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn window_title(raw: &str, browser_window: bool) -> WindowTitle {
+    if browser_window {
+        WindowTitle::Shown(raw.to_string())
+    } else {
+        WindowTitle::Length(raw.chars().count())
+    }
 }
 
 /// The mouse buttons the system reports down right now, whatever the
@@ -330,9 +336,13 @@ pub(crate) fn listed(
             let key: bool = msg_send![window_ref, isKeyWindow];
             let sheet: *mut AnyObject = msg_send![window_ref, attachedSheet];
             let number: isize = msg_send![window_ref, windowNumber];
+            let browser_window = browser
+                .iter()
+                .find(|(n, _)| *n == number)
+                .map(|(_, id)| *id);
             list.push(SystemWindow {
                 class: text(class_name),
-                title: window_title(&text(title)),
+                title: window_title(&text(title), browser_window.is_some()),
                 frame: [
                     frame.origin.x,
                     frame.origin.y,
@@ -347,10 +357,7 @@ pub(crate) fn listed(
                 has_sheet: !sheet.is_null(),
                 modal: !modal.is_null() && std::ptr::eq(modal, window),
                 under_pointer: topmost == Some(number),
-                browser_window: browser
-                    .iter()
-                    .find(|(n, _)| *n == number)
-                    .map(|(_, id)| *id),
+                browser_window,
             });
         }
     }
@@ -531,15 +538,22 @@ Total number in stack (recursive counted multiple, when >=5):
         }
     }
 
-    /// A window's title in the snapshot loses the query of an address it
-    /// shows, as a log line does.
-    #[cfg(target_os = "macos")]
+    /// A browser window's title is shown; any other window's title is held
+    /// by its length alone, and no text of it reaches the snapshot.
     #[test]
-    fn a_system_window_title_is_scrubbed() {
-        let title = window_title("Results for https://example.com/search?token=abc123#top");
-        assert!(title.contains("example.com"), "{title}");
-        assert!(!title.contains("token"), "{title}");
-        assert!(!title.contains("abc123"), "{title}");
+    fn a_browser_windows_title_is_shown_and_any_other_windows_title_is_only_counted() {
+        use osmena_core::diagnostics::WindowTitle;
+        assert_eq!(
+            window_title("Brand - Work", true),
+            WindowTitle::Shown("Brand - Work".to_string())
+        );
+        let raw = "Results for https://example.com/search?token=abc123#top";
+        let other = window_title(raw, false);
+        assert_eq!(other, WindowTitle::Length(raw.chars().count()));
+        let text = other.describe();
+        assert_eq!(text, format!("title: {} characters", raw.chars().count()));
+        assert!(!text.contains("token"), "{text}");
+        assert!(!text.contains("example"), "{text}");
     }
 
     /// The two class-method probes answer on a Mac with nobody at the
