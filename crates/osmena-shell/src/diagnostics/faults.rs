@@ -19,12 +19,16 @@ pub(crate) enum Fault {
     Panic,
     /// The main thread asleep for this long.
     Block(Duration),
-    /// A press recorded in the front window's pointer capture with no
-    /// release to follow: the wedge a native menu leaves behind.
+    /// A press recorded in the pointer capture of the profile's first
+    /// window with no release to follow: the wedge a native menu leaves
+    /// behind. The first window is the model's, not the focused one; a
+    /// scripted run has one window.
     Wedge,
-    /// Run `Command::ShowDiagnostics` for the front window.
+    /// Run `Command::ShowDiagnostics` for the profile's first window (the
+    /// model's, not the focused one; a scripted run has one window).
     Show,
-    /// Run `Command::SaveDiagnosticReport` for the front window.
+    /// Run `Command::SaveDiagnosticReport` for the profile's first window
+    /// (the model's, not the focused one; a scripted run has one window).
     Save,
 }
 
