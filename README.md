@@ -191,7 +191,12 @@ The engine contract, in `osmena-engine`:
   `None` while none has it. `diagnose` (defaulted to nothing) gives what
   the engine holds for itself, as `Fact`s, for a diagnostic report's
   snapshot; the shell calls it each time it publishes a snapshot (at most
-  once a second) and for every report it writes on the main thread.
+  once a second) and for each report that takes a fresh snapshot on the
+  main thread (`ProfileApp::fresh_snapshot`: a tab's crash or unresponsive
+  page, a window's noted input incident, the user's request to save a
+  report). A panic's report, written by the panic hook on the panicking
+  thread, and a hang's or stall's, written by the watchdog, take no fresh
+  snapshot: they carry the last one published.
 - `TabHost`: create, adopt, close, navigate, history, show and hide,
   focus, resize, input (every pointer event carries the keyboard modifiers
   held at that moment, from the window's own state; an engine never infers
@@ -215,7 +220,9 @@ The engine contract, in `osmena-engine`:
   `diagnose` (defaulted to nothing) gives what the engine holds for one
   view, as `Fact`s, for a diagnostic report's snapshot; the shell calls
   it for each view in the same calls as `Engine::diagnose`: each published
-  snapshot (at most once a second) and every report.
+  snapshot (at most once a second) and each fresh snapshot a report takes
+  on the main thread (the same reports as `Engine::diagnose`; a panic's and
+  a hang's do not call it).
   `reset_input` (defaulted to nothing) lets go of what the engine holds
   for one view's pointer and keys: the user's "Reset input" calls it for
   every view of a window.
@@ -754,15 +761,21 @@ open, beside what the system reports of the pointer (macOS).
 A panic in one profile's turn of the event loop restarts that profile
 from its session. The profile's windows close and open again, and the
 status area says what became of the fault's report: where it was saved;
-or that a report of the same place was saved earlier in the run, and
+or that a fault at the same place was reported earlier in the run, and
 where; or that none could be saved. A second fault within a minute of
-that reopening leaves the profile closed. With nothing left open, the
-browser exits with a failure code. A panic outside a profile's turn still
-ends the process; its report is still written. So does a panic that has
-to unwind through an engine's C frames, such as one raised inside a
-callback the engine calls, since Rust aborts rather than unwinds through
-them, and a `Drop` that panics while a panic is unwinding aborts the
-process as well.
+that reopening leaves the profile closed. A fault that comes while the
+profile is closing (a Quit under way, or its last window gone) is not
+reopened: the profile ends. A reopening the engine refuses on its last
+try, and a profile that stays closed, are said in the status area of the
+profile in front. A fault that ends a closing profile makes the exit code
+a failure, even when other profiles stay open; with nothing left open or
+waiting to be reopened, the browser ends with a failure code.
+A panic outside a profile's turn still ends the process; its report is
+still written. So does a panic that reaches the boundary of a callback
+declared `extern "C"`, which aborts the process. A `Drop` that panics
+while a panic is unwinding aborts the process as well. The status area
+wraps a long notice or engine error inside the window, and its dismiss
+button stays in the window at the smallest window size.
 
 A page whose engine has reported it unresponsive shows a bar over its tab
 in the window's top panel, for the active tab, with Wait and Stop. Stop

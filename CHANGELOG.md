@@ -364,12 +364,16 @@ All notable changes to the osmena crates. The crates version together.
 - A panic inside one profile's turn of the event loop no longer ends the
   browser. The profile's windows close and open again from its session.
   The status area says where the fault's report was saved, or that a
-  report of that place was saved earlier in the run and where, or that no
-  report could be saved. A second fault within a minute of the reopening
-  leaves the profile closed. The browser exits with a failure code only
-  when nothing is left open. A panic outside a profile's turn still ends
-  the process, and so does one that cannot be caught: one that must unwind
-  through a C frame, or a `Drop` that panics during an unwind. No
+  fault at the same place was reported earlier in the run and where, or
+  that no report could be saved. A second fault within a minute of the
+  reopening leaves the profile closed. A fault that comes while the profile
+  is closing (a Quit under way, or its last window gone) is not reopened:
+  the profile ends, and a fault that ends a closing profile makes the exit
+  code a failure, even when other profiles stay open. A reopening refused
+  on its last try, and a profile that stays closed, are said in the status
+  area of the profile in front. A panic outside a profile's turn still ends
+  the process, and so does one that reaches the boundary of a callback
+  declared `extern "C"`, and a `Drop` that panics during an unwind. No
   browser's code changes for this (`boundary.rs`,
   `ProfileApp::teardown_after_panic`).
 - `EngineEvent::TabUnresponsive { tab, unresponsive }`, `Tab::unresponsive`,
@@ -390,6 +394,10 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Fixed
 
+- The status area's text wraps inside the window. A long restart notice, or
+  an engine's error with a long address, ran off the window and took its
+  dismiss button with it; now the text breaks onto further lines, and the
+  button stays in the window down to its smallest size.
 - A mouse button whose release a native menu or a system dialog took is
   released in the view that got its press (macOS, where the system is
   asked which buttons are down). A check runs as soon as the menu or

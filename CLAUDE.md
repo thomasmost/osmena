@@ -961,10 +961,18 @@ No engine is needed; the workspace builds in under a minute.
   impl, called by `Shell::settle_faults` and by `Shell::beat`): it runs to a
   fixed point, so nothing is pending when it returns; a refused reopening is
   queued once for the next beat, and a fault that stays closed leaves the
-  queue. A new call from `Shell` into a profile is a turn. The policy's tests
-  are in `boundary.rs` (`settle` on a stand-in), and the note's in
-  `diagnostics/mod.rs`; the wiring has none, and its check is a scripted panic
-  in a browser, which is not yet run.
+  queue. A fault records `closing`, which `Guarded::turn` reads from
+  `Contained::is_exiting` before the teardown: a closing fault is ended and
+  never opened or queued, whatever its verdict, and the browser fails when
+  nothing is left (`Shell` keeps `failed` for a closing fault, which only
+  ever sets it, so `reap`'s exit does not clear it). A refusal on the last
+  try, and a fault that stays closed, are told to the front profile
+  (`Shell::tell_not_reopened`). A new call from `Shell` into a profile is a
+  turn. The policy's tests are in `boundary.rs` (`settle` on a stand-in);
+  the note's are in `diagnostics/mod.rs`, and the hook's call that leaves
+  the note is tested in `diagnostics/panic.rs`, which installs the hook and
+  catches its panic through `contain_noted`. A scripted panic in a browser
+  is still to be run.
 - **Version pins move together.** `winit`, `egui`, `egui-winit`,
   `egui_glow`, and `glow` are pinned exactly in the workspace `Cargo.toml`
   because the engines share a GL context and window handles with them. A
@@ -1021,28 +1029,40 @@ has an entry for each part that a browser sees):
    (`EngineEvent::TabUnresponsive`, `TabHost::end_unresponsive`, the bar)
    and the notice in the status area (`Browser::notice`).
 
-**Verified**: at the last commit that changes code (`8a95329`), and this
-commit changes none; the gate was run on that tree, and the counts are its
-own:
+**Review pass (cycle 2)**: the status area wraps its text inside the
+window (`chrome.rs`, `status_text`, `dismiss_button`), and its notice names
+the report's path in full; a profile that faults while it is closing is
+ended, not reopened (`boundary::Fault::closing`, read before the teardown;
+`Settles::ended_closing`), and a fault that ends a closing profile makes the
+exit code a failure (`Shell::failed`, which only ever sets); a reopening
+refused on its last try, or a profile that stays closed, is said to the
+front profile (`Shell::tell_not_reopened`). The hook's call that leaves the
+panic's note is tested through the installed hook (`diagnostics/panic.rs`).
+
+**Verified**: at the last commit that changes code (`d68a062`, a
+formatting-only commit over `88e393e`); the gate was run on that tree, and
+the counts are its own:
 
 - `cargo fmt --all --check`: clean.
 - `cargo clippy --workspace --all-targets --features osmena-engine/glutin -- -D warnings`:
   clean, and the same with `--features osmena-engine/glutin,osmena-shell/test-hooks`
   and `cargo clippy -p osmena-shell --all-targets --features test-hooks -- -D warnings`: clean.
 - `cargo test --workspace --features osmena-engine/glutin`: osmena-core 375 passed;
-  osmena-chrome 337 passed, 7 ignored; osmena-shell 302 passed, 3 ignored;
+  osmena-chrome 341 passed, 7 ignored; osmena-shell 311 passed, 3 ignored;
   osmena-engine 7 passed; osmena-xtask 6 passed; no failures.
 - `cargo test --workspace --features osmena-engine/glutin,osmena-shell/test-hooks`:
-  osmena-shell 307 passed, 3 ignored; the other crates as above.
-- `cargo test -p osmena-chrome` and `cargo test -p osmena-shell --features
-  osmena-engine/glutin`, five runs each: the same counts every time.
-- The sheet tests (`-- --ignored`) were not run in this pass.
+  osmena-shell 316 passed, 3 ignored; the other crates as above.
+- `cargo test -p osmena-shell --features osmena-engine/glutin`: 20 runs in a row
+  and once with `-- --test-threads=1`, and `--release` once: 311 passed each time.
+  `cargo test -p osmena-chrome`: five runs, 341 passed each time.
+- `cargo test -p osmena-chrome sheet -- --ignored`: 7 passed. No sheet sets a
+  notice or an engine error, so none draws the status area.
 
 **Not verified**: nothing here was run in a browser. No engine implements
 the new methods yet, so none of them has been called by a real engine. The
-note the panic hook leaves is tested with the recorder and with a stand-in
-for the hook; no test panics through the installed hook into `contain_noted`.
-Not
+note the panic hook leaves is tested through the installed hook into
+`contain_noted`, with a real panic on a named thread; a panic in an engine's
+own callback has not been run. Not
 verified: the reopening of a profile by a real engine (whether Chromium
 lets a profile open again in the turn that closed it); a real hang's
 samples; the exit watcher under a real run; the post-mortem after a kill; a
@@ -1060,9 +1080,8 @@ engine is not built.
 - No bar in full screen: full screen draws the overlays only, not the
   strip or the bar.
 - A panic outside a profile's turn still ends the process.
-- A panic that must unwind through an engine's C frames, such as one raised
-  inside an engine's callback, is not caught and ends the process: Rust
-  aborts there rather than unwinds.
+- A panic that reaches the boundary of a callback declared `extern "C"`
+  aborts the process.
 - A `Drop` that panics while a panic is unwinding aborts the process; nothing
   here catches it.
 - The worst case from a wedge forming to its release on a beat is about
@@ -1889,14 +1908,14 @@ so the engine fetches the blocked site to show its source; whether
 Restored tabs are warmed: after a session restore the deferred tabs
 load one after another in hidden engine tabs, half a second apart in
 strip order, each let go once its page has loaded and reported its
-favicon (`App::tick_warms` in osmena-shell; `WARM_SPACING` 500 ms,
+favicon (`ProfileApp::tick_warms` in osmena-shell; `WARM_SPACING` 500 ms,
 `WARM_GRACE` 3 s after the load with no favicon, `WARM_LIMIT` 20 s).
 The model side is `Tab::warming`, only ever set with `deferred`:
 `show_tab` shows rather than creates a warming tab, `close_tab` and
 `close_window` close its engine tab, `apply` counts a warming tab's
 load as no visit and ends the warm on `TabClosed` or `TabCrashed`
 (`command::end_warm`). Before its turn a restored tab shows the icon
-on disk for its site (`App::warm_tabs`). Verified with the debug
+on disk for its site (`ProfileApp::warm_tabs`). Verified with the debug
 Nautilus on a six-tab session: the five warms started 0.5 s apart,
 four ended in under a second with title and favicon, example.com (no
 favicon) after the 3 s grace, and the strip showed every icon; the
