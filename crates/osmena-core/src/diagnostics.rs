@@ -8,6 +8,7 @@
 //! fragment ([`page_address`]), and typed text is never recorded at all
 //! (no type below has a place for it).
 
+use std::collections::VecDeque;
 use std::fmt::{self, Write as _};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -480,6 +481,161 @@ pub fn span(length: Duration) -> String {
     }
 }
 
+impl JournalLine {
+    /// The line as the run log holds it: milliseconds since start in
+    /// seven digits or more, the source in nine columns, the text.
+    pub fn to_log_line(&self) -> String {
+        format!(
+            "{:07} {:<9} {}",
+            self.at.as_millis(),
+            self.source,
+            self.text.replace('\n', "\\n")
+        )
+    }
+
+    /// A run log's line read back. `None` for the header, a snapshot
+    /// copy, the end mark, and a line cut off before its text.
+    pub fn parse(line: &str) -> Option<JournalLine> {
+        let (millis, rest) = line.split_once(' ')?;
+        if millis.len() < 7 || !millis.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let (source, text) = rest.split_once(' ')?;
+        let text = text.trim_start();
+        if source.is_empty() || text.is_empty() {
+            return None;
+        }
+        Some(JournalLine {
+            at: Duration::from_millis(millis.parse().ok()?),
+            source: source.to_string(),
+            text: text.to_string(),
+        })
+    }
+}
+
+/// Counts of one thing from one source, not yet a line of their own.
+#[derive(Clone, Debug)]
+struct Pending {
+    at: Duration,
+    source: String,
+    what: String,
+    count: u64,
+    last: String,
+}
+
+impl Pending {
+    fn line(&self) -> JournalLine {
+        let text = if self.last.is_empty() {
+            format!("{} x{}", self.what, self.count)
+        } else {
+            format!("{} x{}, last {}", self.what, self.count, self.last)
+        };
+        JournalLine {
+            at: self.at,
+            source: self.source.clone(),
+            text,
+        }
+    }
+}
+
+/// The newest lines of what was recorded, with counted events folded
+/// into one line per burst.
+#[derive(Clone, Debug)]
+pub struct Journal {
+    capacity: usize,
+    lines: VecDeque<JournalLine>,
+    pending: Option<Pending>,
+}
+
+impl Journal {
+    /// A journal that keeps its newest `capacity` lines (at least one).
+    pub fn new(capacity: usize) -> Journal {
+        Journal {
+            capacity: capacity.max(1),
+            lines: VecDeque::new(),
+            pending: None,
+        }
+    }
+
+    fn keep(&mut self, line: JournalLine) {
+        if self.lines.len() == self.capacity {
+            self.lines.pop_front();
+        }
+        self.lines.push_back(line);
+    }
+
+    /// A line of its own. Returns what is now final and must be written
+    /// to the run log: a pending count line that this one closes, then
+    /// the line.
+    pub fn record(&mut self, at: Duration, source: &str, text: &str) -> Vec<JournalLine> {
+        let mut done = self.flush();
+        let line = JournalLine {
+            at,
+            source: source.to_string(),
+            text: text.to_string(),
+        };
+        self.keep(line.clone());
+        done.push(line);
+        done
+    }
+
+    /// One more of something that is only counted (`what`: "moves",
+    /// "keys"). Folded into the pending count line of the same source
+    /// and `what`; returns a count line it closed, if it closed another.
+    pub fn count(
+        &mut self,
+        at: Duration,
+        source: &str,
+        what: &str,
+        last: &str,
+    ) -> Vec<JournalLine> {
+        if let Some(pending) = &mut self.pending
+            && pending.source == source
+            && pending.what == what
+        {
+            pending.at = at;
+            pending.count += 1;
+            pending.last = last.to_string();
+            return Vec::new();
+        }
+        let done = self.flush();
+        self.pending = Some(Pending {
+            at,
+            source: source.to_string(),
+            what: what.to_string(),
+            count: 1,
+            last: last.to_string(),
+        });
+        done
+    }
+
+    /// Makes the pending count line final and returns it.
+    pub fn flush(&mut self) -> Vec<JournalLine> {
+        match self.pending.take() {
+            Some(pending) => {
+                let line = pending.line();
+                self.keep(line.clone());
+                vec![line]
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// The newest `lines` lines, oldest first, a pending count among
+    /// them as the last.
+    pub fn tail(&self, lines: usize) -> Vec<JournalLine> {
+        let pending = self.pending.as_ref().map(Pending::line);
+        let kept = lines.saturating_sub(usize::from(pending.is_some()));
+        let skip = self.lines.len().saturating_sub(kept);
+        self.lines
+            .iter()
+            .skip(skip)
+            .cloned()
+            .chain(pending)
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -625,5 +781,180 @@ mod tests {
         assert_eq!(span(Duration::from_secs(59)), "59.0 s");
         assert_eq!(span(Duration::from_secs(192)), "3 min 12 s");
         assert_eq!(span(Duration::from_secs(7260)), "2 h 1 min");
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    fn texts(lines: &[JournalLine]) -> Vec<String> {
+        lines.iter().map(|line| line.text.clone()).collect()
+    }
+
+    #[test]
+    fn a_line_is_written_with_its_time_and_its_padded_source() {
+        let line = JournalLine {
+            at: ms(4567),
+            source: "window:1".into(),
+            text: "press Left".into(),
+        };
+        assert_eq!(line.to_log_line(), "0004567 window:1  press Left");
+        let late = JournalLine {
+            at: ms(12_345_678),
+            source: "window:1".into(),
+            text: "press Left".into(),
+        };
+        assert!(late.to_log_line().starts_with("12345678 "));
+        let long = JournalLine {
+            at: ms(4567),
+            source: "profile:work".into(),
+            text: "press Left".into(),
+        };
+        assert_eq!(long.to_log_line(), "0004567 profile:work press Left");
+    }
+
+    #[test]
+    fn a_line_reads_back_as_it_was_written() {
+        let lines = [
+            JournalLine {
+                at: ms(4567),
+                source: "window:1".into(),
+                text: "press Left".into(),
+            },
+            JournalLine {
+                at: ms(12_345),
+                source: "profile:work".into(),
+                text: "press Left".into(),
+            },
+            JournalLine {
+                at: ms(9),
+                source: "window:2".into(),
+                text: "press  Left (412, 388) -> page tab 7".into(),
+            },
+        ];
+        for line in lines {
+            assert_eq!(JournalLine::parse(&line.to_log_line()), Some(line));
+        }
+    }
+
+    #[test]
+    fn what_is_not_a_line_reads_back_as_nothing() {
+        assert_eq!(JournalLine::parse("# clean exit"), None);
+        assert_eq!(JournalLine::parse(""), None);
+        assert_eq!(JournalLine::parse("123 shell x"), None);
+        assert_eq!(JournalLine::parse("00x4567 shell x"), None);
+        assert_eq!(JournalLine::parse("0004567"), None);
+        assert_eq!(JournalLine::parse("0004567 shell"), None);
+    }
+
+    #[test]
+    fn a_line_break_in_a_text_stays_on_the_line() {
+        let line = JournalLine {
+            at: ms(1),
+            source: "shell".into(),
+            text: "a\nb".into(),
+        };
+        let written = line.to_log_line();
+        assert!(!written.contains('\n'));
+        assert!(written.ends_with("a\\nb"));
+    }
+
+    #[test]
+    fn a_recorded_line_is_returned_for_the_run_log() {
+        let mut journal = Journal::new(10);
+        let done = journal.record(ms(1), "shell", "started");
+        let line = JournalLine {
+            at: ms(1),
+            source: "shell".into(),
+            text: "started".into(),
+        };
+        assert_eq!(done, vec![line.clone()]);
+        assert_eq!(journal.tail(10), vec![line]);
+    }
+
+    #[test]
+    fn counts_of_one_thing_fold_into_one_line() {
+        let mut journal = Journal::new(10);
+        assert!(
+            journal
+                .count(ms(10), "window:1", "moves", "(1, 1)")
+                .is_empty()
+        );
+        assert!(
+            journal
+                .count(ms(20), "window:1", "moves", "(2, 2)")
+                .is_empty()
+        );
+        assert!(
+            journal
+                .count(ms(30), "window:1", "moves", "(3, 3)")
+                .is_empty()
+        );
+        let tail = journal.tail(10);
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].source, "window:1");
+        assert_eq!(tail[0].at, ms(30));
+        assert_eq!(tail[0].text, "moves x3, last (3, 3)");
+    }
+
+    #[test]
+    fn a_line_of_its_own_closes_the_count_before_it() {
+        let mut journal = Journal::new(10);
+        journal.count(ms(10), "window:1", "moves", "(1, 1)");
+        journal.count(ms(20), "window:1", "moves", "(2, 2)");
+        journal.count(ms(30), "window:1", "moves", "(3, 3)");
+        let done = journal.record(ms(40), "window:1", "press Left");
+        assert_eq!(done.len(), 2);
+        assert_eq!(done[0].at, ms(30));
+        assert_eq!(done[0].text, "moves x3, last (3, 3)");
+        assert_eq!(done[1].text, "press Left");
+        journal.count(ms(41), "window:1", "moves", "(4, 4)");
+        assert_eq!(
+            texts(&journal.tail(10)).last().map(String::as_str),
+            Some("moves x1, last (4, 4)")
+        );
+    }
+
+    #[test]
+    fn a_count_of_another_thing_or_source_closes_the_one_before() {
+        let mut journal = Journal::new(10);
+        journal.count(ms(10), "window:1", "moves", "a");
+        journal.count(ms(20), "window:1", "moves", "b");
+        let closed = journal.count(ms(30), "window:1", "keys", "");
+        assert_eq!(texts(&closed), ["moves x2, last b"]);
+        let closed = journal.count(ms(40), "window:2", "keys", "");
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].source, "window:1");
+        assert_eq!(closed[0].text, "keys x1");
+    }
+
+    #[test]
+    fn a_count_with_nothing_to_show_last_says_only_how_many() {
+        let mut journal = Journal::new(10);
+        journal.count(ms(5), "window:1", "keys", "");
+        let flushed = journal.flush();
+        assert_eq!(texts(&flushed), ["keys x1"]);
+    }
+
+    #[test]
+    fn flushing_returns_the_pending_count_once() {
+        let mut journal = Journal::new(10);
+        journal.count(ms(10), "window:1", "moves", "a");
+        journal.count(ms(20), "window:1", "moves", "b");
+        assert_eq!(journal.flush().len(), 1);
+        assert!(journal.flush().is_empty());
+        assert_eq!(texts(&journal.tail(10)), ["moves x2, last b"]);
+    }
+
+    #[test]
+    fn the_journal_keeps_only_its_newest_lines() {
+        let mut journal = Journal::new(3);
+        for text in ["a", "b", "c", "d"] {
+            journal.record(ms(1), "shell", text);
+        }
+        assert_eq!(texts(&journal.tail(10)), ["b", "c", "d"]);
+        assert_eq!(texts(&journal.tail(2)), ["c", "d"]);
+        journal.count(ms(2), "window:1", "moves", "p");
+        assert_eq!(texts(&journal.tail(2)), ["d", "moves x1, last p"]);
     }
 }
