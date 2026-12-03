@@ -707,6 +707,9 @@ pub struct ChromeState {
     /// Where the toolbar's star was in the last frame: the bookmark
     /// popover opens under it.
     star_rect: Option<Rect>,
+    /// Where the buttons of the bar over an unresponsive tab were drawn
+    /// this frame; `None` when no bar was drawn.
+    pub unresponsive_bar: Option<UnresponsiveBar>,
     /// Where a bookmarks-bar chip whose menu asked to edit was, so the
     /// popover opens under that chip instead of the star.
     bookmark_anchor: Option<Rect>,
@@ -1260,6 +1263,15 @@ pub struct ChromeContext<'a> {
     pub diagnostics: Option<&'a osmena_core::diagnostics::DiagnosticsView>,
 }
 
+/// The buttons of the bar over a tab whose page has stopped answering.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UnresponsiveBar {
+    /// The Wait button: the page is given more time.
+    pub wait: Rect,
+    /// The Stop button: the page's process is ended.
+    pub stop: Rect,
+}
+
 /// Something the chrome asks of the native window, recorded while drawing
 /// and taken by the window after the frame (see
 /// [`ChromeState::take_window_request`]).
@@ -1333,6 +1345,7 @@ pub fn draw(
     state.drop_stale_holds(window);
     sync_address_text(state, active.id, &active.url);
     state.star_rect = None;
+    state.unresponsive_bar = None;
     state
         .favicons
         .retain(|tab, _| window.index_of(*tab).is_some());
@@ -1771,6 +1784,41 @@ pub fn draw(
                 });
             });
         });
+
+    // A page that stopped answering: its tab's bar offers to wait for it or
+    // to stop it. The bar holds no pointer; the page under it is hung.
+    if active.unresponsive {
+        let frame = Frame::new()
+            .fill(palette.toolbar)
+            .inner_margin(Margin::symmetric(10, 6));
+        Panel::top("unresponsive-bar")
+            .frame(frame)
+            .show_inside(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("This page isn't responding.");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let stop = ui.button("Stop").on_hover_text("End the page's process");
+                        let wait = ui.button("Wait");
+                        if stop.clicked() {
+                            commands.push(Command::EndUnresponsive {
+                                tab: active.id,
+                                stop: true,
+                            });
+                        }
+                        if wait.clicked() {
+                            commands.push(Command::EndUnresponsive {
+                                tab: active.id,
+                                stop: false,
+                            });
+                        }
+                        state.unresponsive_bar = Some(UnresponsiveBar {
+                            wait: wait.rect,
+                            stop: stop.rect,
+                        });
+                    });
+                });
+            });
+    }
 
     if context.restore_offer {
         let frame = Frame::new()

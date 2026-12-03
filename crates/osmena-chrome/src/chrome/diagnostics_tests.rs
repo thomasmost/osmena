@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use egui::{Event, Key, Modifiers};
 use osmena_core::diagnostics::{Finding, Severity};
-use osmena_core::dispatch;
+use osmena_core::{EngineEvent, apply, dispatch};
 
 use super::drag_tests::{Rig, within_limit};
 use super::*;
@@ -1452,4 +1452,79 @@ fn a_notice_is_drawn_in_the_status_area_until_dismissed() {
     rig.browser.notice = rig.notice.clone();
     dispatch(&mut rig.browser, &Command::DismissNotice);
     assert_eq!(rig.browser.notice, None);
+}
+
+/// A window of `tabs` tabs whose first, active page has stopped answering,
+/// drawn once.
+fn unresponsive(tabs: u64) -> Rig {
+    let mut rig = Rig::new(tabs);
+    rig.browser.windows[0].tabs[0].unresponsive = true;
+    rig.frame(vec![]);
+    rig
+}
+
+/// Presses and releases the primary button at `at`.
+fn click_at(rig: &mut Rig, at: Pos2) {
+    rig.press(at);
+    rig.release(at);
+}
+
+#[test]
+fn an_unresponsive_active_tab_shows_the_bar_and_another_tabs_does_not() {
+    within_limit(|| {
+        let rig = unresponsive(2);
+        assert!(rig.state.unresponsive_bar.is_some());
+        assert!(
+            rig.state.pointer_holds(false).is_empty(),
+            "the bar holds no pointer"
+        );
+        let mut other = Rig::new(2);
+        other.browser.windows[0].tabs[1].unresponsive = true;
+        other.frame(vec![]);
+        assert!(
+            other.state.unresponsive_bar.is_none(),
+            "tab 2 is not the active one"
+        );
+    });
+}
+
+/// Clicks Wait, then Stop, on the bar over an unresponsive page.
+#[test]
+fn wait_and_stop_answer_for_the_tab_and_the_bar_goes() {
+    for stop in [false, true] {
+        within_limit(move || {
+            let mut rig = unresponsive(2);
+            let bar = rig.state.unresponsive_bar.expect("the bar is drawn");
+            let button = if stop { bar.stop } else { bar.wait };
+            click_at(&mut rig, button.center());
+            assert!(
+                rig.answered.contains(&Command::EndUnresponsive {
+                    tab: TabId(1),
+                    stop
+                }),
+                "{:?}",
+                rig.answered
+            );
+            rig.frame(vec![]);
+            assert!(rig.state.unresponsive_bar.is_none());
+            assert!(!rig.browser.windows[0].tabs[0].unresponsive);
+        });
+    }
+}
+
+#[test]
+fn the_bar_goes_when_the_page_answers_again() {
+    within_limit(|| {
+        let mut rig = unresponsive(1);
+        assert!(rig.state.unresponsive_bar.is_some());
+        apply(
+            &mut rig.browser,
+            &EngineEvent::TabUnresponsive {
+                tab: TabId(1),
+                unresponsive: false,
+            },
+        );
+        rig.frame(vec![]);
+        assert!(rig.state.unresponsive_bar.is_none());
+    });
 }
