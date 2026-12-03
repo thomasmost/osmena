@@ -1438,20 +1438,38 @@ fn status_area(rig: &Rig) -> Option<Rect> {
 
 #[test]
 fn a_notice_is_drawn_in_the_status_area_until_dismissed() {
-    let mut rig = Rig::new(2);
-    rig.frame(vec![]);
-    let before = status_area(&rig);
-    rig.notice = Some("This profile was restarted after a fault.".to_string());
-    rig.frame(vec![]);
-    rig.frame(vec![]);
-    let shown = status_area(&rig).expect("the status area is drawn for a notice");
-    assert!(shown.width() > 100.0, "{shown:?}");
-    assert_ne!(Some(shown), before, "it was not there before the notice");
-    // The model's side of the dismissal (the button's click is the same
-    // `popup_glyph_button` every dismissible status has).
-    rig.browser.notice = rig.notice.clone();
-    dispatch(&mut rig.browser, &Command::DismissNotice);
-    assert_eq!(rig.browser.notice, None);
+    within_limit(|| {
+        let notice = "This profile was restarted after a fault.";
+        let mut rig = Rig::new(2);
+        rig.frame(vec![]);
+        let before = status_area(&rig);
+        rig.notice = Some(notice.to_string());
+        rig.frame(vec![]);
+        rig.frame(vec![]);
+        let shown = status_area(&rig).expect("the status area is drawn for a notice");
+        assert!(shown.width() > 100.0, "{shown:?}");
+        assert_ne!(Some(shown), before, "it was not there before the notice");
+        assert!(
+            painted(&rig)
+                .iter()
+                .any(|(_, text, _)| *text == squeezed(notice)),
+            "the notice's words are painted"
+        );
+        // The model's side of the dismissal (the button's click is the same
+        // `popup_glyph_button` every dismissible status has), then a frame
+        // whose notice is what the model holds: the words are gone.
+        rig.browser.notice = rig.notice.clone();
+        dispatch(&mut rig.browser, &Command::DismissNotice);
+        assert_eq!(rig.browser.notice, None);
+        rig.notice = rig.browser.notice.clone();
+        rig.frame(vec![]);
+        assert!(
+            !painted(&rig)
+                .iter()
+                .any(|(_, text, _)| *text == squeezed(notice)),
+            "the dismissed notice is no longer painted"
+        );
+    });
 }
 
 /// A window of `tabs` tabs whose first, active page has stopped answering,
