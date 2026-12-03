@@ -3,7 +3,7 @@
 Written on 2026-12-03 against osmena `a98be7b` and nautilus `e10c884` (pushed as build 109).
 Design: `docs/design-plans/2026-12-02-diagnostics.md`. Plan: `docs/implementation-plans/2026-12-02-diagnostics/`.
 
-Coverage: 49 criteria. 44 held by an automated test (10 of them also by a scripted launch); 4 by the scripted run only (AC7.1 to AC7.4); 0 seen by hand; 1 not checked at all (AC6.7). Nineteen criteria also name a hand step that is not yet performed, and their hand part is not checked. Three criteria have a part with no test found by name (AC3.10's event-to-report wiring for its three kinds, AC5.2's reconciliation after a menu, AC6.2's exit code); see "Not checked, and why".
+Coverage: 49 criteria. 44 held by an automated test (10 of them also by a scripted launch); 4 by the scripted run only (AC7.1 to AC7.4); 0 seen by hand; 1 not checked at all (AC6.7). Nineteen criteria also name a hand step that is not yet performed, and their hand part is not checked. Five criteria have a part that no test holds (AC3.10's event-to-report wiring for its three kinds, AC4.4's copy to the clipboard and opening of the folder in the shell, AC5.1's one-second figure, AC5.2's reconciliation after a menu, AC6.2's exit code); see "Not checked, and why".
 
 ## How it was run
 
@@ -144,6 +144,7 @@ Against "a few megabytes a day": ordinary browsing is far under it; an extension
 - Linux: nothing run.
 - Paladin: not built against this revision; its pin is behind. It gets the journal, reports, panel, watchdog and the profile boundary at its next pin bump, with no log, no watcher and no engine facts.
 - AC5.2 for a menu, after the menu closes: no test by name covers the journal after a native menu returns; the pure reconciliation tests hold the rest, and hand step 8 has not been performed. For a system dialog (a file dialog, the microphone question): the reconciliation after a dialog shares its code with the one after a menu; no dialog was held open over a pressed button.
+- AC4.4: the panel's actions are tested as commands, and the scripted `wedge` launch saw Save's report; the shell's copy to the clipboard and its opening of the folder (`app.rs`, the `CopyDiagnosticReport` and `RevealDiagnostics` arms) have no test: not checked.
 - AC5.1: the scripted `wedge` check passed with its bound of 6000 ms, not the one second the criterion names; no test by name fixes the one-second figure.
 - AC3.5 and AC3.6 in a real run: no menu was held open for a minute and no sleep was tried; the judge's tests hold them.
 - AC6.2's exit code: the verdict `Outcome::Fail` for the last profile is tested (`osmena_shell::boundary::tests::with_nothing_open_and_nothing_to_reopen_the_browser_fails`, `osmena_shell::boundary::tests::a_fault_whose_reopening_faults_with_no_other_profile_leaves_the_browser_to_fail`); the step from that verdict to the process's failure code (`Shell::failed` in `shell.rs`, `ExitCode::FAILURE` in `lib.rs`) has no test: not checked.
@@ -152,5 +153,5 @@ Against "a few megabytes a day": ordinary browsing is far under it; an extension
 - A real `pointer-starved` wedge: the cause is unknown and cannot be induced; the check is held by its unit tests.
 - A native crash with an `.ips` file from the system: the reader is tested against a recorded file; no crash was induced.
 - Hand steps not yet performed, by number: 1 to 12 (the twelve steps of `phase_08.md`, Task 3). The criteria whose hand part waits on them: AC1.1, AC1.4, AC2.1, AC3.9, AC3.10, AC4.1 to AC4.8, AC5.1, AC5.2, AC5.4, AC5.7, AC6.1, AC6.6.
-- Criteria whose test was not found in the search: AC3.10's event-to-report wiring for its three kinds, AC5.2's reconciliation after a menu and AC6.2's exit code (each a part of its criterion, listed above); AC6.7 (not checked at all).
+- Criteria with a part that no test holds: AC3.10's event-to-report wiring for its three kinds, AC4.4's copy to the clipboard and opening of the folder, AC5.1's one-second figure, AC5.2's reconciliation after a menu and AC6.2's exit code (each a part of its criterion, listed above); AC6.7 (not checked at all).
 - From earlier scripted runs of 2026-12-03 (osmena `CLAUDE.md`, "Seen in a browser since"): a profile reopened 34 ms after an induced panic; an induced wedge healed after 153 ms. From this run: the hang report was on disk before the 20 s block ended (`block: the hang report is written before the block can end`); the post-mortem appeared 10.2 s after `kill -9` (`kill: the post-mortem appeared 10.2 s after the kill`).
