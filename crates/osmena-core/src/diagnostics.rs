@@ -495,9 +495,8 @@ pub fn title_length_text(length: usize) -> String {
 }
 
 /// A tab as `--exit-after` names it at quit: its id, its address and its
-/// title. The title's text reaches only the page-text line
-/// ([`quit_titles_text`]); the recorded line has its length alone
-/// ([`quit_tabs_text`]).
+/// title. The title's text reaches only the page-text line of
+/// [`quit_lines`]; the recorded line has its length alone.
 pub struct QuitTab {
     /// The tab's id.
     pub id: TabId,
@@ -507,9 +506,41 @@ pub struct QuitTab {
     pub title: String,
 }
 
+/// One line that `--exit-after` logs at quit: the text, and the log target
+/// it is logged under.
+pub struct QuitLine {
+    /// The log target. `None` is the caller's own module target; the
+    /// titles line has [`PAGE_TEXT_TARGET`], so the recorder never takes it.
+    pub target: Option<&'static str>,
+    /// The line's text, without a target or a level.
+    pub text: String,
+}
+
+/// The two lines `--exit-after` logs at quit, in order: first the recorded
+/// line, which names each tab by its id, its reduced address and its
+/// title's length, then the titles line, which quotes each title under
+/// [`PAGE_TEXT_TARGET`]. `after` is the delay the run was given.
+pub fn quit_lines(after: Duration, tabs: &[QuitTab]) -> [QuitLine; 2] {
+    [
+        QuitLine {
+            target: None,
+            text: format!(
+                "--exit-after {:.1}s: quitting with {} tab(s): {}",
+                after.as_secs_f64(),
+                tabs.len(),
+                quit_tabs_text(tabs)
+            ),
+        },
+        QuitLine {
+            target: Some(PAGE_TEXT_TARGET),
+            text: format!("--exit-after: the tabs' titles: {}", quit_titles_text(tabs)),
+        },
+    ]
+}
+
 /// The recorded part of the quit line: each tab by its id, its reduced
 /// address and its title's length, in the tabs' order.
-pub fn quit_tabs_text(tabs: &[QuitTab]) -> String {
+fn quit_tabs_text(tabs: &[QuitTab]) -> String {
     tabs.iter()
         .map(|tab| {
             format!(
@@ -525,7 +556,7 @@ pub fn quit_tabs_text(tabs: &[QuitTab]) -> String {
 
 /// The titles of the tabs, each quoted, in the tabs' order. Logged under
 /// [`PAGE_TEXT_TARGET`] and never recorded.
-pub fn quit_titles_text(tabs: &[QuitTab]) -> String {
+fn quit_titles_text(tabs: &[QuitTab]) -> String {
     tabs.iter()
         .map(|tab| format!("{:?}", tab.title))
         .collect::<Vec<_>>()
@@ -1737,6 +1768,83 @@ mod tests {
         assert_eq!(
             quit_titles_text(&tabs),
             "\"Smoke test page\", \"a \\\"quoted\\\" one\""
+        );
+    }
+
+    /// The two quit lines' targets and texts for the given tabs, after a
+    /// delay of two seconds.
+    fn quit_lines_for(tabs: &[QuitTab]) -> [QuitLine; 2] {
+        quit_lines(Duration::from_secs(2), tabs)
+    }
+
+    #[test]
+    fn the_recorded_quit_line_takes_the_callers_own_target_and_holds_no_title() {
+        let title = "Marker quit-title-7a2e in a title";
+        let tabs = [QuitTab {
+            id: TabId(1),
+            url: url("https://example.com/a?token=1"),
+            title: title.into(),
+        }];
+        let [recorded, _] = quit_lines_for(&tabs);
+        assert_eq!(recorded.target, None);
+        assert!(
+            !recorded.text.contains("quit-title-7a2e"),
+            "{}",
+            recorded.text
+        );
+    }
+
+    #[test]
+    fn the_titles_line_takes_exactly_the_page_text_target_and_holds_every_title() {
+        let tabs = [
+            QuitTab {
+                id: TabId(1),
+                url: url("file:///ci/smoke.html"),
+                title: "Marker first-title-3c9d".into(),
+            },
+            QuitTab {
+                id: TabId(2),
+                url: url("data:text/html,<p>x</p>"),
+                title: "Marker second-title-8b1f".into(),
+            },
+        ];
+        let [_, titles] = quit_lines_for(&tabs);
+        assert_eq!(titles.target, Some(PAGE_TEXT_TARGET));
+        assert!(titles.text.contains("first-title-3c9d"), "{}", titles.text);
+        assert!(titles.text.contains("second-title-8b1f"), "{}", titles.text);
+    }
+
+    #[test]
+    fn with_no_tabs_both_quit_lines_are_well_formed_as_before() {
+        let [recorded, titles] = quit_lines_for(&[]);
+        assert_eq!(recorded.target, None);
+        assert_eq!(recorded.text, "--exit-after 2.0s: quitting with 0 tab(s): ");
+        assert_eq!(titles.target, Some(PAGE_TEXT_TARGET));
+        assert_eq!(titles.text, "--exit-after: the tabs' titles: ");
+    }
+
+    #[test]
+    fn the_quit_lines_keep_their_texts_byte_for_byte() {
+        let tabs = [
+            QuitTab {
+                id: TabId(1),
+                url: url("file:///ci/smoke.html?token=1"),
+                title: "Nautilus smoke test".into(),
+            },
+            QuitTab {
+                id: TabId(2),
+                url: url("data:text/html,<p>x</p>"),
+                title: "data:text/html,<p>x</p>".into(),
+            },
+        ];
+        let [recorded, titles] = quit_lines(Duration::from_millis(18_000), &tabs);
+        assert_eq!(
+            recorded.text,
+            "--exit-after 18.0s: quitting with 2 tab(s): tab 1 at file:///ci/smoke.html (title: 19 characters), tab 2 at data: (title: 23 characters)"
+        );
+        assert_eq!(
+            titles.text,
+            "--exit-after: the tabs' titles: \"Nautilus smoke test\", \"data:text/html,<p>x</p>\""
         );
     }
 

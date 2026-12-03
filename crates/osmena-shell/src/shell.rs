@@ -878,19 +878,16 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
                     }
                 }
                 // The recorded line names each tab by its id, its address
-                // and its title's length; the titles themselves go on their
-                // own line under the page-text target, which is not recorded.
-                log::info!(
-                    "--exit-after {:.1}s: quitting with {} tab(s): {}",
-                    delay.as_secs_f64(),
-                    tabs.len(),
-                    osmena_core::diagnostics::quit_tabs_text(&tabs)
-                );
-                log::info!(
-                    target: osmena_core::diagnostics::PAGE_TEXT_TARGET,
-                    "--exit-after: the tabs' titles: {}",
-                    osmena_core::diagnostics::quit_titles_text(&tabs)
-                );
+                // and its title's length; the titles go on their own line
+                // under the page-text target, which is not recorded.
+                for osmena_core::diagnostics::QuitLine { target, text } in
+                    osmena_core::diagnostics::quit_lines(delay, &tabs)
+                {
+                    match target {
+                        Some(target) => log::info!(target: target, "{text}"),
+                        None => log::info!("{text}"),
+                    }
+                }
                 if let Some(index) = self.front() {
                     self.turn(index, |app| {
                         app.run_commands(vec![Command::Quit], event_loop)
