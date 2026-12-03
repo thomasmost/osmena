@@ -920,7 +920,9 @@ No engine is needed; the workspace builds in under a minute.
   engines see plain data (`Fact`, `DiagnosticsView`, and the `Snapshot`
   the shell publishes). Other statics there hold what a hook or a thread
   needs alone (the logger's targets, the modal flag, the watchdog's
-  counters, the watcher's flag). A run log line is one `write` with no
+  counters, the watcher's flag, the main thread's phase (read by the
+  watchdog and the panic hook), and, under `test-hooks` only, the faults
+  still to come). A run log line is one `write` with no
   buffer, so it is in the kernel before the call that recorded it returns.
   Nothing recorded holds typed text or an unmodified key's name (`lines.rs`,
   `key_text`), and no title text is recorded (the owner's decision,
