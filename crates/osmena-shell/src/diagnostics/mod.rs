@@ -5,6 +5,8 @@
 //! this module owns the files and the process-wide state.
 
 #[allow(dead_code)]
+mod retention;
+#[allow(dead_code)]
 mod run_log;
 
 /// What a run log's first two lines say.
