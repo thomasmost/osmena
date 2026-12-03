@@ -66,7 +66,7 @@ struct Warm {
     favicon: bool,
 }
 /// How long after the start a link the system hands over still counts as
-/// the one the browser was launched for (`App::startup_tab`).
+/// the one the browser was launched for (`ProfileApp::startup_tab`).
 const LAUNCH_URL_WINDOW: Duration = Duration::from_secs(10);
 
 /// The user events: the engine asked us to spin its message loop, the
