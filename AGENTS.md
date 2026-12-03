@@ -1058,9 +1058,10 @@ no minimum height). A notice names the report's path in full
 (`restart_notice`). The hook's call that leaves the panic's note is tested
 through the installed hook (`diagnostics/panic.rs`).
 
-**Verified**: at the last commit that changes code (`c965fab`; the chrome
-part is `6765133`, before it). The gate was run on that tree, and the counts
-are its own:
+**Verified**: at the last commit that changes code (`0dca1fa`, which changes
+one comment in a test; the code commits are `6765133` for the chrome and
+`c965fab` for the shell). The gate was run on that tree, and the counts are
+its own:
 
 - `cargo fmt --all --check`: clean.
 - `cargo clippy --workspace --all-targets --features osmena-engine/glutin -- -D warnings`:
