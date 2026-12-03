@@ -4,6 +4,7 @@
 //! (a blit from its own framebuffer, or a frame of pixels).
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -20,7 +21,8 @@ use osmena_chrome::routing::{
 };
 use osmena_chrome::{icon, input, keyutils, menus, native_menu, theme};
 use osmena_core::diagnostics::{
-    CaptureFacts, Fact, InputFacts, PointerHold, TabFacts, WindowFacts, page_address, variant_name,
+    CaptureFacts, DiagnosticsView, Fact, InputFacts, PointerHold, PointerTest, TabFacts,
+    WindowFacts, page_address, variant_name,
 };
 use osmena_core::{
     Brand, Browser, Command, Cursor, EngineInfo, EngineInput, Favicon, KeyInput, Keymap,
@@ -79,6 +81,12 @@ pub struct BrowserWindow<E: Engine> {
     brand: &'static Brand,
     engine_info: &'static EngineInfo,
     chrome: ChromeState,
+    /// What the Diagnostics panel draws, while it is open.
+    diagnostics_view: Option<DiagnosticsView>,
+    /// What arrived of the pointer since the panel opened.
+    pointer_counts: diagnostics::panel::PointerTestCounts,
+    /// The report "Save report" last wrote, for the panel to show.
+    last_saved: Option<PathBuf>,
     modifiers: ModifiersState,
     cursor: Option<PhysicalPosition<f64>>,
     /// The window has no system title bar: the chrome's tab strip stands
@@ -207,6 +215,9 @@ impl<E: Engine> BrowserWindow<E> {
             brand,
             engine_info,
             chrome: ChromeState::default(),
+            diagnostics_view: None,
+            pointer_counts: Default::default(),
+            last_saved: None,
             zoom_wheel: ZoomSteps::default(),
             zoom_pinch: ZoomSteps::default(),
             modifiers: ModifiersState::default(),
@@ -282,6 +293,9 @@ impl<E: Engine> BrowserWindow<E> {
         }
         if self.chrome.has_launcher() {
             holds.push(PointerHold::Launcher);
+        }
+        if self.chrome.diagnostics_open() {
+            holds.push(PointerHold::Diagnostics);
         }
         if let Some(folder) = self.chrome.open_folder() {
             holds.push(PointerHold::FolderList(folder));
@@ -730,6 +744,106 @@ impl<E: Engine> BrowserWindow<E> {
         self.window.request_redraw();
     }
 
+    /// Open the Diagnostics panel over this window, or close it
+    /// (`EngineAction::ShowDiagnostics`). Opening starts the pointer
+    /// test and builds the panel's first view.
+    pub fn toggle_diagnostics(&mut self, browser: &Browser) {
+        self.chrome.toggle_diagnostics();
+        if self.chrome.diagnostics_open() {
+            self.pointer_counts.reset();
+            self.last_saved = None;
+            self.refresh_diagnostics(browser);
+            diagnostics::journal(&self.source(), "diagnostics panel opened");
+        } else {
+            self.diagnostics_view = None;
+            diagnostics::journal(&self.source(), "diagnostics panel closed");
+        }
+        self.window.request_redraw();
+    }
+
+    /// The pointer test as it stands: what arrived since the panel
+    /// opened, and where the system says the pointer is.
+    pub fn pointer_test(&self) -> PointerTest {
+        let scale = self.window.scale_factor();
+        let place = |p: PhysicalPosition<f64>| format!("({:.0}, {:.0})", p.x / scale, p.y / scale);
+        let system = vec![
+            Fact {
+                label: "pointer in window (system)".to_string(),
+                value: match crate::file_drop::pointer_in(&self.window) {
+                    Some(p) => place(p),
+                    None => "not asked on this system".to_string(),
+                },
+                concern: None,
+            },
+            Fact {
+                label: "pointer in window (events)".to_string(),
+                value: self
+                    .cursor
+                    .map(place)
+                    .unwrap_or_else(|| "outside".to_string()),
+                concern: None,
+            },
+        ];
+        self.pointer_counts.test(system)
+    }
+
+    /// Build the panel's view again from this window as it is now.
+    fn refresh_diagnostics(&mut self, browser: &Browser) {
+        let Some(facts) = self.facts(browser) else {
+            return;
+        };
+        let snapshot = diagnostics::panel::with_window(
+            diagnostics::last_snapshot(),
+            diagnostics::uptime(),
+            &browser.profile.name,
+            facts,
+        );
+        self.diagnostics_view = Some(diagnostics::panel::view(
+            snapshot,
+            diagnostics::incidents(),
+            self.pointer_test(),
+            self.last_saved.clone(),
+            diagnostics::dir().is_some(),
+        ));
+    }
+
+    /// The main thread answered a beat (once a second): an open
+    /// panel shows the window as it is now.
+    pub fn beat(&mut self, browser: &Browser) {
+        if self.chrome.diagnostics_open() {
+            self.refresh_diagnostics(browser);
+            self.window.request_redraw();
+        }
+    }
+
+    /// "Save report" wrote `path`: the panel shows it.
+    pub fn report_saved(&mut self, path: PathBuf, browser: &Browser) {
+        self.last_saved = Some(path);
+        self.refresh_diagnostics(browser);
+        self.window.request_redraw();
+    }
+
+    /// Let go of what this window holds of the pointer and the keys
+    /// (`EngineAction::ResetInput`): the keys and buttons a page
+    /// holds are released in it, a drag of tabs is called off, and
+    /// the Launch Panel, a folder's list, the address suggestions and
+    /// the downloads popover are closed. A question and the
+    /// Diagnostics panel stay.
+    pub fn reset_input(&mut self, browser: &Browser) {
+        self.release_held(browser);
+        self.chrome.cancel_drag(&self.egui.egui_ctx);
+        self.chrome.close_overlays();
+        diagnostics::journal(&self.source(), "input reset");
+        self.refresh_diagnostics_if_open(browser);
+        self.window.request_redraw();
+    }
+
+    fn refresh_diagnostics_if_open(&mut self, browser: &Browser) {
+        if self.chrome.diagnostics_open() {
+            self.refresh_diagnostics(browser);
+        }
+    }
+
     pub fn set_fullscreen(&self, fullscreen: bool) {
         self.window
             .set_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
@@ -1058,6 +1172,9 @@ impl<E: Engine> BrowserWindow<E> {
                 self.file_drag.dropped(path.clone());
             }
             WindowEvent::CursorMoved { position, .. } => {
+                if self.chrome.diagnostics_open() {
+                    self.pointer_counts.note_move();
+                }
                 // egui always sees cursor movement so it can hide tooltips
                 // and hover state when the pointer leaves the chrome.
                 self.cursor = Some(*position);
@@ -1110,6 +1227,9 @@ impl<E: Engine> BrowserWindow<E> {
                 button: MouseButton::Left,
                 ..
             } if self.resize_edge.is_some() => {
+                if self.chrome.diagnostics_open() {
+                    self.pointer_counts.note_press();
+                }
                 let edge = self.resize_edge.expect("checked by the guard");
                 forward_to_egui = false;
                 self.pointer_tally.note(Instant::now());
@@ -1124,6 +1244,9 @@ impl<E: Engine> BrowserWindow<E> {
                 button: button @ (MouseButton::Back | MouseButton::Forward),
                 ..
             } => {
+                if *state == ElementState::Pressed && self.chrome.diagnostics_open() {
+                    self.pointer_counts.note_press();
+                }
                 forward_to_egui = false;
                 self.pointer_tally.note(Instant::now());
                 if *state == ElementState::Pressed
@@ -1137,6 +1260,9 @@ impl<E: Engine> BrowserWindow<E> {
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                if *state == ElementState::Pressed && self.chrome.diagnostics_open() {
+                    self.pointer_counts.note_press();
+                }
                 let current = self.pointer_target();
                 // The side this event belongs to is the capture's while
                 // one is held; its view and the point in it are read
@@ -1215,6 +1341,9 @@ impl<E: Engine> BrowserWindow<E> {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                if self.chrome.diagnostics_open() {
+                    self.pointer_counts.note_wheel();
+                }
                 let target = self.pointer_target();
                 self.pointer_tally.note(Instant::now());
                 diagnostics::count(
@@ -1533,6 +1662,7 @@ impl<E: Engine> BrowserWindow<E> {
             egui,
             host,
             chrome: chrome_state,
+            diagnostics_view,
             textures,
             window,
             ..
@@ -1561,7 +1691,7 @@ impl<E: Engine> BrowserWindow<E> {
                 launch: &browser.launch,
                 launch_settings: &browser.settings.launch,
                 search: &browser.settings.search,
-                diagnostics: None,
+                diagnostics: diagnostics_view.as_ref(),
             };
             commands = chrome::draw(ui, model, &context, chrome_state, keymap);
             let ppp = ui.pixels_per_point();
@@ -1625,6 +1755,10 @@ impl<E: Engine> BrowserWindow<E> {
         });
         self.content_top_px = content_top_px;
         self.content_is_egui = crashed.is_some() || blocked.is_some();
+        // Closed from inside (Escape): the view is dropped with it.
+        if !self.chrome.diagnostics_open() {
+            self.diagnostics_view = None;
+        }
         let drawn = panel_now.map(|panel| panel.view);
         if self.keyboard_in_panel.is_some() && self.keyboard_in_panel != drawn {
             // The panel that had the keyboard is not drawn any more

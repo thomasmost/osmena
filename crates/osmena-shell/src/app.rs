@@ -1700,11 +1700,98 @@ impl<E: Engine> ProfileApp<E> {
                     self.report_error(format!("cannot show {}: {e}", path.display()), event_loop);
                 }
             }
-            // The window's part of these is Task 9 of the plan's Phase 4.
-            EngineAction::ShowDiagnostics(_)
-            | EngineAction::SaveDiagnosticReport(_)
-            | EngineAction::CopyDiagnosticReport(_)
-            | EngineAction::ResetInput(_) => {}
+            EngineAction::ShowDiagnostics(window) => {
+                let browser = &self.browser;
+                if let Some(w) = self.windows.values_mut().find(|w| w.core_id() == window) {
+                    w.toggle_diagnostics(browser);
+                }
+            }
+            EngineAction::SaveDiagnosticReport(window) => {
+                let Some(test) = self
+                    .windows
+                    .values()
+                    .find(|w| w.core_id() == window)
+                    .map(|w| w.pointer_test())
+                else {
+                    return;
+                };
+                let snapshot = diagnostics::panel::with_profile(
+                    diagnostics::last_snapshot(),
+                    diagnostics::uptime(),
+                    self.facts(),
+                );
+                let saved = diagnostics::report(
+                    IncidentKind::Requested,
+                    diagnostics::panel::REQUESTED,
+                    ReportParts {
+                        detail: String::new(),
+                        snapshot: Some(snapshot),
+                        pointer_test: Some(test),
+                        stacks: Vec::new(),
+                        healed: false,
+                        forced: true,
+                    },
+                );
+                match saved {
+                    Some(path) => {
+                        clipboard::set_text(&path.display().to_string());
+                        let browser = &self.browser;
+                        if let Some(w) = self.windows.values_mut().find(|w| w.core_id() == window) {
+                            w.report_saved(path, browser);
+                        }
+                    }
+                    // No folder: the panel says so already. A folder
+                    // that took no file is worth a line of its own.
+                    None if diagnostics::dir().is_some() => self
+                        .report_error("cannot write the diagnostic report".to_string(), event_loop),
+                    None => {}
+                }
+            }
+            EngineAction::CopyDiagnosticReport(window) => {
+                let Some(test) = self
+                    .windows
+                    .values()
+                    .find(|w| w.core_id() == window)
+                    .map(|w| w.pointer_test())
+                else {
+                    return;
+                };
+                let snapshot = diagnostics::panel::with_profile(
+                    diagnostics::last_snapshot(),
+                    diagnostics::uptime(),
+                    self.facts(),
+                );
+                let bare = diagnostics::panel::bare_report(
+                    &snapshot,
+                    &test,
+                    osmena_core::history::unix_now(),
+                );
+                let parts = ReportParts {
+                    detail: String::new(),
+                    snapshot: Some(snapshot),
+                    pointer_test: Some(test),
+                    stacks: Vec::new(),
+                    healed: false,
+                    forced: true,
+                };
+                // Phase 2's `compose`: the text `report` would write, with
+                // the journal's and the log's tails; `None` only when no
+                // recorder was started, and then the bare report stands in.
+                let text = diagnostics::compose(
+                    IncidentKind::Requested,
+                    diagnostics::panel::REQUESTED,
+                    &parts,
+                )
+                .unwrap_or(bare);
+                clipboard::set_text(&text);
+                diagnostics::journal("shell", "diagnostic report copied");
+            }
+            EngineAction::ResetInput(window) => {
+                let browser = &self.browser;
+                if let Some(w) = self.windows.values_mut().find(|w| w.core_id() == window) {
+                    w.reset_input(browser);
+                }
+            }
             EngineAction::Page { tab, command } => {
                 if let Some(w) = self.window_for_tab(tab) {
                     w.host().page_command(tab, command);
@@ -2405,6 +2492,10 @@ impl<E: Engine> ProfileApp<E> {
         }
         #[cfg(not(feature = "test-hooks"))]
         let _ = event_loop;
+        let browser = &self.browser;
+        for window in self.windows.values_mut() {
+            window.beat(browser);
+        }
     }
 
     /// Carry out a scripted run's fault, in this profile's turn.

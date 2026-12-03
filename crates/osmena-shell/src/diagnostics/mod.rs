@@ -23,6 +23,7 @@ use osmena_core::diagnostics::{
 pub(crate) mod faults;
 pub(crate) mod lines;
 mod logger;
+pub(crate) mod panel;
 pub(crate) mod post_mortem;
 mod retention;
 mod run_log;
@@ -728,8 +729,6 @@ pub(crate) fn report(kind: IncidentKind, summary: &str, parts: ReportParts) -> O
 
 /// The text a report would have now, with no file written. `None` only
 /// when no recorder was started.
-// The Diagnostics panel's "Copy report" calls this; nothing calls it yet.
-#[allow(dead_code)]
 pub(crate) fn compose(kind: IncidentKind, summary: &str, parts: &ReportParts) -> Option<String> {
     recorder().map(|r| r.compose(kind, summary, parts))
 }
@@ -755,8 +754,6 @@ pub(crate) fn last_snapshot() -> Option<Snapshot> {
 }
 
 /// The incidents of this run; empty without a recorder.
-// The Diagnostics panel lists them; nothing calls this yet.
-#[allow(dead_code)]
 pub(crate) fn incidents() -> Vec<Incident> {
     recorder().map(|r| r.incidents()).unwrap_or_default()
 }
