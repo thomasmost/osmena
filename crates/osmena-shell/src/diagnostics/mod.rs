@@ -37,6 +37,11 @@ pub(crate) use logger::{crate_of, record_targets, scrub};
 /// Installs the recorder's panic hook over whatever hook is there.
 pub(crate) use panic::install_panic_hook;
 
+/// The first line of a browser's `main`: when this process was started as
+/// the exit watcher of a run log, it writes that run's post-mortem if the
+/// browser ended without saying so, and returns the code to exit with.
+pub use post_mortem::watch_if_asked;
+
 /// What a run log's first two lines say.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RunHeader {
@@ -748,8 +753,6 @@ pub(crate) fn incidents() -> Vec<Incident> {
 /// The run log's first part's path; `None` before `start` and without a
 /// run log.
 // Task 7 (the post-mortem) and Task 8 (the exit watcher) call this; nothing
-// before them does. The attribute goes in the task that adds the first caller.
-#[allow(dead_code)]
 pub(crate) fn run_log_path() -> Option<PathBuf> {
     recorder().and_then(|r| r.run_log_path())
 }

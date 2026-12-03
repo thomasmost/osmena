@@ -2,7 +2,9 @@
 //! back, the system's crash file for its process, and the post-mortem
 //! written from both, by the exit watcher or by the next start.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use osmena_core::diagnostics::JournalLine;
 
@@ -517,6 +519,116 @@ pub(crate) fn previous_runs(dir: &Path) {
     }
 }
 
+/// The flag that makes the browser's executable the exit watcher of the
+/// run log named after it. Never one of the browser's own arguments:
+/// `watch_if_asked` reads it before anything parses the command line.
+const WATCHER_FLAG: &str = "--diagnostics-watcher";
+
+/// What the browser writes to the watcher's pipe when it ends in order.
+const CLEAN_WORD: &[u8] = b"clean\n";
+
+/// The browser's `main` called `watch_if_asked`: so its executable knows
+/// the watcher's role, and `run` may start one.
+static CAN_WATCH: AtomicBool = AtomicBool::new(false);
+
+/// The run log the command line asks the watcher to watch: the argument
+/// after `--diagnostics-watcher` when it is the first argument.
+fn watcher_argument(args: impl IntoIterator<Item = OsString>) -> Option<PathBuf> {
+    let mut args = args.into_iter().skip(1);
+    if args.next()? != WATCHER_FLAG {
+        return None;
+    }
+    args.next().map(PathBuf::from)
+}
+
+/// The first line of a browser's `main`. `Some(code)` when this process
+/// was started as the exit watcher and has finished: exit with it.
+/// Calling it is also what lets `run` start a watcher.
+pub fn watch_if_asked() -> Option<i32> {
+    CAN_WATCH.store(true, Ordering::SeqCst);
+    let log = watcher_argument(std::env::args_os())?;
+    Some(watch(
+        &log,
+        std::io::stdin().lock(),
+        &super::system::report_dirs(),
+    ))
+}
+
+/// Whether the pipe's text ends with the clean word, as its last line.
+fn ended_cleanly(said: &[u8]) -> bool {
+    said == CLEAN_WORD || said.ends_with(b"\nclean\n")
+}
+
+/// The watcher's whole life: read the pipe until the browser's end of it
+/// closes, and write the post-mortem unless the browser said `clean`.
+fn watch(run_log: &Path, mut pipe: impl std::io::Read, report_dirs: &[PathBuf]) -> i32 {
+    let mut said = Vec::new();
+    // An error is the pipe breaking: the same as its end.
+    let _ = pipe.read_to_end(&mut said);
+    if ended_cleanly(&said) {
+        return 0;
+    }
+    match write_post_mortem(run_log, report_dirs, true) {
+        Ok(_) => 0,
+        Err(_) => 1,
+    }
+}
+
+/// The exit watcher of this run, and the pipe it reads.
+pub(crate) struct Watcher {
+    pipe: Option<std::process::ChildStdin>,
+    // Never waited for: it outlives a browser that dies, which is its
+    // purpose, and ends by itself when the pipe closes.
+    _child: std::process::Child,
+}
+
+/// Start this executable as the exit watcher of `run_log`. Nothing when
+/// the browser's `main` never called [`watch_if_asked`]: its executable
+/// would then start as a second browser.
+pub(crate) fn start_watcher(run_log: &Path) -> Option<Watcher> {
+    use std::process::{Command, Stdio};
+
+    if !CAN_WATCH.load(Ordering::SeqCst) {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    let mut command = Command::new(exe);
+    command
+        .arg(WATCHER_FLAG)
+        .arg(run_log)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW};
+        // Outside the job object that ends this browser's children with
+        // it (process.rs): the watcher must outlive the browser.
+        command.creation_flags(CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW);
+    }
+    match command.spawn() {
+        Ok(mut child) => Some(Watcher {
+            pipe: child.stdin.take(),
+            _child: child,
+        }),
+        Err(e) => {
+            log::warn!("cannot start the exit watcher: {e}");
+            None
+        }
+    }
+}
+
+impl Watcher {
+    /// The browser ends in order: say so, and let the pipe go.
+    pub(crate) fn clean(mut self) {
+        use std::io::Write;
+        if let Some(mut pipe) = self.pipe.take() {
+            let _ = pipe.write_all(CLEAN_WORD);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -905,5 +1017,140 @@ mod tests {
         assert_eq!(previous_runs_in(dir.path(), &[], alive), vec![path.clone()]);
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert!(previous_runs_in(dir.path(), &[], alive).is_empty());
+    }
+
+    /// Waits at most `within` for `child`. One that does not end is killed
+    /// and the test fails here, rather than hanging the run.
+    fn wait_for_child(
+        child: &mut std::process::Child,
+        within: std::time::Duration,
+    ) -> std::process::ExitStatus {
+        let limit = std::time::Instant::now() + within;
+        loop {
+            match child.try_wait().unwrap() {
+                Some(status) => return status,
+                None if std::time::Instant::now() < limit => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                None => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("the watcher child did not end within {within:?}");
+                }
+            }
+        }
+    }
+
+    /// Not a test of its own: under `OSMENA_TEST_WATCHER_LOG` this process
+    /// is the child of one of the two tests below and acts as the exit
+    /// watcher. Run by its exact name; passes at once otherwise.
+    #[test]
+    fn acts_as_the_watcher_when_asked() {
+        let Some(log) = std::env::var_os("OSMENA_TEST_WATCHER_LOG") else {
+            return;
+        };
+        let code = watch(Path::new(&log), std::io::stdin().lock(), &[]);
+        std::process::exit(code);
+    }
+
+    /// Start this test binary as the watcher of `log`; the pipe it reads.
+    fn watcher_child(log: &Path) -> std::process::Child {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "diagnostics::post_mortem::tests::acts_as_the_watcher_when_asked",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("OSMENA_TEST_WATCHER_LOG", log)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_pipe_that_closes_without_the_word_is_a_death_and_gets_its_post_mortem() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dead_log(dir.path(), GONE);
+        let mut child = watcher_child(&log);
+        let mut pipe = child.stdin.take().unwrap();
+        pipe.write_all(b"still here\n").unwrap();
+        // The browser dies: its end of the pipe goes with it.
+        drop(pipe);
+        assert!(wait_for_child(&mut child, std::time::Duration::from_secs(10)).success());
+        let text = std::fs::read_to_string(post_mortem_path(&log)).unwrap();
+        assert!(text.contains("ended without a clean exit"));
+        assert!(text.contains("stall 2.4 s in pump/engine.spin"));
+    }
+
+    #[test]
+    fn a_pipe_that_closes_after_the_word_is_a_clean_exit_and_leaves_nothing() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        // The log has no end mark: the word alone must be enough.
+        let log = dead_log(dir.path(), GONE);
+        let mut child = watcher_child(&log);
+        let mut pipe = child.stdin.take().unwrap();
+        pipe.write_all(b"clean\n").unwrap();
+        drop(pipe);
+        assert!(wait_for_child(&mut child, std::time::Duration::from_secs(10)).success());
+        assert!(!post_mortem_path(&log).exists());
+    }
+
+    #[test]
+    fn the_word_must_be_the_last_thing_said() {
+        assert!(ended_cleanly(b"clean\n"));
+        assert!(ended_cleanly(b"x\nclean\n"));
+        assert!(!ended_cleanly(b""));
+        assert!(!ended_cleanly(b"clean"));
+        assert!(!ended_cleanly(b"clean\nmore\n"));
+        assert!(!ended_cleanly(b"unclean\n"));
+    }
+
+    #[test]
+    fn a_run_log_with_its_end_mark_gets_no_post_mortem_whatever_the_pipe_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = clean_log(dir.path(), GONE);
+        assert_eq!(watch(&log, &b""[..], &[]), 0);
+        assert!(md_files(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn the_watchers_flag_is_read_off_the_command_line_by_hand() {
+        assert_eq!(
+            watcher_argument(
+                ["browser", "--diagnostics-watcher", "/d/run.log"].map(OsString::from)
+            ),
+            Some(PathBuf::from("/d/run.log"))
+        );
+        assert_eq!(watcher_argument(["browser"].map(OsString::from)), None);
+        assert_eq!(
+            watcher_argument(["browser", "--profile", "work"].map(OsString::from)),
+            None
+        );
+        assert_eq!(
+            watcher_argument(["browser", "--diagnostics-watcher"].map(OsString::from)),
+            None
+        );
+        assert_eq!(
+            watcher_argument(
+                [
+                    "browser",
+                    "https://a.example/",
+                    "--diagnostics-watcher",
+                    "/d/run.log"
+                ]
+                .map(OsString::from)
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn no_watcher_is_started_unless_main_asked_for_one() {
+        assert!(start_watcher(Path::new("/nonexistent/run.log")).is_none());
     }
 }

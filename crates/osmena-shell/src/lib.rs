@@ -128,6 +128,22 @@ pub struct Launch<E: Engine> {
     pub start_engine: StartEngine<E>,
 }
 
+/// The exit watcher's clean word, said on whatever path `run` returns
+/// by, and not said when a panic is on its way out.
+struct CleanWord(Option<diagnostics::post_mortem::Watcher>);
+
+impl Drop for CleanWord {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            // The pipe closes without the word: a death.
+            return;
+        }
+        if let Some(watcher) = self.0.take() {
+            watcher.clean();
+        }
+    }
+}
+
 /// Run the browser to completion: make sure this is the one browser
 /// process (or hand the command line to it), resolve the profile, load
 /// its settings, build the initial model, run the event loop. Logging is
@@ -208,6 +224,16 @@ pub fn run<E: Engine>(launch: Launch<E>) -> ExitCode {
         diagnostics::post_mortem::previous_runs(&dir);
     }
     diagnostics::prune();
+    // A second process that outlives this one and writes the post-mortem
+    // if this one dies. Declared after everything `run` returns early
+    // from without having become the browser, and before `_end`: locals
+    // drop in the reverse of their order, so the end mark is in the run
+    // log before the word is said and the pipe let go.
+    let _clean = CleanWord(
+        diagnostics::run_log_path()
+            .as_deref()
+            .and_then(diagnostics::post_mortem::start_watcher),
+    );
     diagnostics::record_targets(
         diagnostics::crate_of(std::any::type_name::<E>())
             .into_iter()
