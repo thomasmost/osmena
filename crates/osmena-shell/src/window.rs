@@ -19,6 +19,9 @@ use osmena_chrome::routing::{
     split_content, view_pixels,
 };
 use osmena_chrome::{icon, input, keyutils, menus, native_menu, theme};
+use osmena_core::diagnostics::{
+    CaptureFacts, Fact, InputFacts, PointerHold, TabFacts, WindowFacts, page_address, variant_name,
+};
 use osmena_core::{
     Brand, Browser, Command, Cursor, EngineInfo, EngineInput, Favicon, KeyInput, Keymap,
     PageContext, Platform, Prompt, TabId, WindowGeometry, WindowId,
@@ -34,6 +37,7 @@ use winit::keyboard::ModifiersState;
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{CursorIcon, Fullscreen, ResizeDirection, Window, WindowAttributes};
 
+use crate::diagnostics::{self, lines};
 use crate::page::PageTexture;
 use crate::pinch::ZoomSteps;
 use crate::repaint::RepaintSchedule;
@@ -111,6 +115,12 @@ pub struct BrowserWindow<E: Engine> {
     /// Which side holds the pointer during a drag or click. See
     /// [`PointerCapture`].
     capture: PointerCapture,
+    /// The pointer events this window got (presses, releases, moves,
+    /// wheel), the key events, and what the capture holds: for the
+    /// snapshot.
+    pointer_tally: lines::Tally,
+    key_tally: lines::Tally,
+    capture_watch: lines::CaptureWatch,
     /// Which side each held key went to, and which presses are keymap
     /// commands. See [`KeyRouter`].
     keys: KeyRouter,
@@ -213,6 +223,9 @@ impl<E: Engine> BrowserWindow<E> {
             page_cursor: CursorIcon::Default,
             panel_cursor: CursorIcon::Default,
             capture: PointerCapture::default(),
+            pointer_tally: lines::Tally::default(),
+            key_tally: lines::Tally::default(),
+            capture_watch: lines::CaptureWatch::default(),
             keys: KeyRouter::default(),
             page_presses: HashMap::new(),
             textures: HashMap::new(),
@@ -254,6 +267,112 @@ impl<E: Engine> BrowserWindow<E> {
     /// when the window gets it later.
     pub fn has_focus(&self) -> bool {
         self.window.has_focus()
+    }
+
+    /// This window's source in the journal.
+    fn source(&self) -> String {
+        format!("window:{}", self.id.0)
+    }
+
+    /// Why the chrome keeps the pointer from the page now.
+    fn holds(&self) -> Vec<PointerHold> {
+        let mut holds = Vec::new();
+        if self.chrome.has_prompt() {
+            holds.push(PointerHold::Prompt);
+        }
+        if self.chrome.has_launcher() {
+            holds.push(PointerHold::Launcher);
+        }
+        if let Some(folder) = self.chrome.open_folder() {
+            holds.push(PointerHold::FolderList(folder));
+        }
+        if self.chrome.suggestions_open() {
+            holds.push(PointerHold::Suggestions);
+        }
+        if egui::Popup::is_any_open(&self.egui.egui_ctx) {
+            holds.push(PointerHold::ChromePopup);
+        }
+        holds
+    }
+
+    /// Where a press would go now and why, and what arrived.
+    pub fn input_facts(&self, browser: &Browser) -> InputFacts {
+        let now = Instant::now();
+        let target = self.pointer_target();
+        let ctx = &self.egui.egui_ctx;
+        // One call of egui's at a time, each into a local: nothing of
+        // egui's is called inside a closure handed to its context.
+        let over_egui = ctx.is_pointer_over_egui();
+        let wants_keyboard = ctx.egui_wants_keyboard_input();
+        let wants_pointer = ctx.egui_wants_pointer_input();
+        let dragged = ctx.dragged_id();
+        let fact = |label: &str, value: String| Fact {
+            label: label.to_string(),
+            value,
+            concern: None,
+        };
+        InputFacts {
+            cursor: self.cursor.map(|p| (p.x as f32, p.y as f32)),
+            side: lines::side_of(target),
+            capture: self
+                .capture_watch
+                .held(self.capture.captured().is_some(), now)
+                .zip(self.capture.captured())
+                .map(|((buttons, held_for), side)| CaptureFacts {
+                    side: lines::side_of(side),
+                    view: self.capture.tab(),
+                    buttons,
+                    held_for,
+                }),
+            holds: self.holds(),
+            system_buttons: None,
+            pointer_events: self.pointer_tally.facts(now),
+            key_events: self.key_tally.facts(now),
+            chrome_draws_page: self.content_is_egui,
+            keyboard_view: self.keyboard_view(browser),
+            chrome: vec![
+                fact("pointer over egui", over_egui.to_string()),
+                fact("egui wants the pointer", wants_pointer.to_string()),
+                fact("egui wants the keyboard", wants_keyboard.to_string()),
+                fact("takes every key", self.chrome.takes_every_key().to_string()),
+                fact(
+                    "egui is dragging",
+                    dragged.map_or_else(|| "nothing".to_string(), |id| format!("{id:?}")),
+                ),
+            ],
+        }
+    }
+
+    /// This window for the snapshot; `None` once the model dropped it.
+    pub fn facts(&self, browser: &Browser) -> Option<WindowFacts> {
+        let model = browser.window(self.id)?;
+        let mut views: Vec<(TabId, Vec<Fact>)> = model
+            .tabs
+            .iter()
+            .filter(|tab| self.host.has_tab(tab.id))
+            .map(|tab| (tab.id, self.host.diagnose(tab.id)))
+            .collect();
+        if let Some(panel) = self.panel {
+            views.push((panel.view, self.host.diagnose(panel.view)));
+        }
+        Some(WindowFacts {
+            id: self.id,
+            focused: self.has_focus(),
+            fullscreen: model.fullscreen,
+            active: model.active,
+            input: self.input_facts(browser),
+            tabs: model
+                .tabs
+                .iter()
+                .map(|tab| TabFacts {
+                    id: tab.id,
+                    title: tab.title.clone(),
+                    address: page_address(&tab.url),
+                    state: lines::tab_state(tab),
+                })
+                .collect(),
+            views,
+        })
     }
 
     /// Bring the native window to the front with the keyboard (a link
@@ -569,7 +688,21 @@ impl<E: Engine> BrowserWindow<E> {
                     .map(|p| LogicalPosition::new(p.x / scale, p.y / scale)),
             };
             let menu = native_menu::NativeMenu::build(&entries);
-            if let Some(command) = menu.show(&self.window, position) {
+            diagnostics::journal(&self.source(), "menu open (page)");
+            let picked = {
+                let _phase = diagnostics::enter("menu");
+                menu.show(&self.window, position)
+            };
+            diagnostics::journal(
+                &self.source(),
+                format!(
+                    "menu closed (page): {}",
+                    picked
+                        .as_ref()
+                        .map_or_else(|| "nothing picked".to_string(), variant_name)
+                ),
+            );
+            if let Some(command) = picked {
                 commands.push(command);
             }
         }
@@ -626,9 +759,14 @@ impl<E: Engine> BrowserWindow<E> {
         &mut self,
         drag: impl FnOnce(&Window) -> Result<(), winit::error::ExternalError>,
     ) {
-        if let Err(e) = drag(&self.window) {
-            log::warn!("window drag not supported: {e}");
+        diagnostics::journal(&self.source(), "window drag begun");
+        {
+            let _phase = diagnostics::enter("window-drag");
+            if let Err(e) = drag(&self.window) {
+                log::warn!("window drag not supported: {e}");
+            }
         }
+        diagnostics::journal(&self.source(), "window drag returned");
         self.capture.clear();
         let release = WindowEvent::MouseInput {
             device_id: DeviceId::dummy(),
@@ -863,12 +1001,21 @@ impl<E: Engine> BrowserWindow<E> {
                 self.update_content_origin();
             }
             WindowEvent::RedrawRequested => {
+                let _phase = diagnostics::enter("frame");
                 return self.frame(browser, keymap, site_icons);
             }
             WindowEvent::CloseRequested => {
                 return vec![Command::CloseWindow(self.id)];
             }
             WindowEvent::Focused(focused) => {
+                diagnostics::journal(
+                    &self.source(),
+                    if *focused {
+                        "focus gained"
+                    } else {
+                        "focus lost"
+                    },
+                );
                 if *focused {
                     // An extension popup is dismissed by clicking back
                     // into the window, like any popup.
@@ -914,6 +1061,7 @@ impl<E: Engine> BrowserWindow<E> {
                 // egui always sees cursor movement so it can hide tooltips
                 // and hover state when the pointer leaves the chrome.
                 self.cursor = Some(*position);
+                self.pointer_tally.note(Instant::now());
                 // A frameless window's edges resize it; while the pointer
                 // is on one it belongs to neither the chrome nor the page.
                 let edge = if self.capture.captured().is_none() {
@@ -932,9 +1080,19 @@ impl<E: Engine> BrowserWindow<E> {
                 }
                 if edge.is_none() {
                     let target = self.pointer_target();
+                    let view = self.pointer_view(browser, active, target);
+                    diagnostics::count(
+                        &self.source(),
+                        "moves",
+                        format!(
+                            "last ({:.0}, {:.0}) -> {}",
+                            position.x,
+                            position.y,
+                            lines::sent_to(target, view)
+                        ),
+                    );
                     match self.view_point(target) {
                         Some((x, y)) if target != PointerTarget::Egui => {
-                            let view = self.pointer_view(browser, active, target);
                             self.enter_content(view, x, y);
                         }
                         _ => self.leave_content(),
@@ -954,6 +1112,8 @@ impl<E: Engine> BrowserWindow<E> {
             } if self.resize_edge.is_some() => {
                 let edge = self.resize_edge.expect("checked by the guard");
                 forward_to_egui = false;
+                self.pointer_tally.note(Instant::now());
+                diagnostics::journal(&self.source(), "press Left on a resize edge");
                 self.start_system_drag(|w| w.drag_resize_window(edge));
             }
             // The back and forward buttons of a mouse step through the
@@ -965,9 +1125,11 @@ impl<E: Engine> BrowserWindow<E> {
                 ..
             } => {
                 forward_to_egui = false;
+                self.pointer_tally.note(Instant::now());
                 if *state == ElementState::Pressed
                     && let Some(tab) = active
                 {
+                    diagnostics::journal(&self.source(), format!("press {button:?} -> command"));
                     commands.push(match button {
                         MouseButton::Back => Command::Back(tab),
                         _ => Command::Forward(tab),
@@ -982,10 +1144,36 @@ impl<E: Engine> BrowserWindow<E> {
                 let side = self.capture.captured().unwrap_or(current);
                 let view = self.pointer_view(browser, active, side);
                 let point = self.view_point(side);
+                let now = Instant::now();
+                self.pointer_tally.note(now);
+                let name = format!("{button:?}");
+                match state {
+                    ElementState::Pressed => {
+                        self.capture_watch
+                            .pressed(&name, self.capture.captured().is_none(), now);
+                    }
+                    ElementState::Released => self.capture_watch.released(&name),
+                }
                 let target = match state {
                     ElementState::Pressed => self.capture.press(*button, current, view),
                     ElementState::Released => self.capture.release(*button, current),
                 };
+                diagnostics::journal(
+                    &self.source(),
+                    format!(
+                        "{} {name} {} -> {}",
+                        if *state == ElementState::Pressed {
+                            "press"
+                        } else {
+                            "release"
+                        },
+                        self.cursor.map_or_else(
+                            || "(no position)".to_string(),
+                            |p| format!("({:.0}, {:.0})", p.x, p.y)
+                        ),
+                        lines::sent_to(target, view)
+                    ),
+                );
                 if target != PointerTarget::Egui {
                     forward_to_egui = false;
                     self.surrender_egui_focus();
@@ -1028,6 +1216,15 @@ impl<E: Engine> BrowserWindow<E> {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let target = self.pointer_target();
+                self.pointer_tally.note(Instant::now());
+                diagnostics::count(
+                    &self.source(),
+                    "wheel",
+                    format!(
+                        "-> {}",
+                        lines::sent_to(target, self.pointer_view(browser, active, target))
+                    ),
+                );
                 if target != PointerTarget::Egui {
                     forward_to_egui = false;
                     if let (Some(tab), Some((x, y))) = (
@@ -1091,6 +1288,21 @@ impl<E: Engine> BrowserWindow<E> {
                 let target =
                     self.keys
                         .route(stroke, egui_wants_keyboard, keyboard, live, keymap, &chords);
+                self.key_tally.note(Instant::now());
+                let went = match &target {
+                    Some(KeyTarget::Page(tab)) => format!("page tab {}", tab.0),
+                    Some(KeyTarget::Command(kind)) => format!("command {}", kind.name()),
+                    Some(KeyTarget::ExtensionCommand { .. }) => {
+                        "an extension's command".to_string()
+                    }
+                    Some(KeyTarget::Egui) => "chrome".to_string(),
+                    None => "nobody".to_string(),
+                };
+                match lines::key_text(stroke.modifiers, stroke.code, stroke.pressed, stroke.repeat)
+                {
+                    Some(text) => diagnostics::journal(&self.source(), format!("{text} -> {went}")),
+                    None => diagnostics::count(&self.source(), "keys", format!("last -> {went}")),
+                }
                 match target {
                     Some(KeyTarget::Page(tab)) => {
                         forward_to_egui = false;
@@ -1569,13 +1781,27 @@ impl<E: Engine> BrowserWindow<E> {
             }
         };
         let menu = native_menu::NativeMenu::build(&entries);
-        menu.show(
-            &self.window,
-            Some(LogicalPosition::new(
-                f64::from(position.x),
-                f64::from(position.y),
-            )),
-        )
+        diagnostics::journal(&self.source(), "menu open (chrome)");
+        let picked = {
+            let _phase = diagnostics::enter("menu");
+            menu.show(
+                &self.window,
+                Some(LogicalPosition::new(
+                    f64::from(position.x),
+                    f64::from(position.y),
+                )),
+            )
+        };
+        diagnostics::journal(
+            &self.source(),
+            format!(
+                "menu closed (chrome): {}",
+                picked
+                    .as_ref()
+                    .map_or_else(|| "nothing picked".to_string(), variant_name)
+            ),
+        );
+        picked
     }
 }
 

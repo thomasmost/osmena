@@ -321,6 +321,12 @@ impl<E: Engine> ProfileApp<E> {
     /// profile's directory name, which is how the panel of Phase 4 finds
     /// its own profile in a snapshot.
     pub(crate) fn facts(&self) -> osmena_core::diagnostics::ProfileFacts {
+        let mut windows: Vec<_> = self
+            .windows
+            .values()
+            .filter_map(|w| w.facts(&self.browser))
+            .collect();
+        windows.sort_by_key(|w| w.id.0);
         osmena_core::diagnostics::ProfileFacts {
             name: self.name().to_string(),
             engine: self
@@ -328,7 +334,7 @@ impl<E: Engine> ProfileApp<E> {
                 .as_ref()
                 .map(|engine| engine.diagnose())
                 .unwrap_or_default(),
-            windows: Vec::new(),
+            windows,
         }
     }
 

@@ -18,9 +18,6 @@ use osmena_core::diagnostics::{
     run_log_name,
 };
 
-// Until the wiring of Tasks 8-10 calls every helper; remove this line in the
-// commit of the last of them.
-#[allow(dead_code)]
 pub(crate) mod lines;
 mod logger;
 mod retention;
@@ -112,7 +109,8 @@ thread_local! {
     static BUSY: Cell<bool> = const { Cell::new(false) };
 }
 
-// `run_log_path` (Phase 3) and `tails` (Phase 4) have no caller yet.
+// `run_log_path` (Phase 3's exit watcher reads it through the free function
+// of the same name) and `tails` (only the tests call it: no later phase does).
 #[allow(dead_code)]
 impl Recorder {
     /// Open a recorder writing under `dir`. Never fails: when the
@@ -591,6 +589,7 @@ pub(crate) fn log_line(text: &str) {
 
 /// An incident with no report: a journal line and a place in the run's
 /// list. Without a recorder, the incident is built here at uptime zero.
+// Phase 3: the stall watcher records its incidents through this.
 #[allow(dead_code)]
 pub(crate) fn incident(kind: IncidentKind, summary: &str, healed: bool) -> Incident {
     match recorder() {
@@ -614,6 +613,7 @@ pub(crate) fn report(kind: IncidentKind, summary: &str, parts: ReportParts) -> O
 
 /// The text a report would have now, with no file written (Phase 4's
 /// "Copy report"). `None` only when no recorder was started.
+// Phase 4: "Copy report" composes the text of a report without writing it.
 #[allow(dead_code)]
 pub(crate) fn compose(kind: IncidentKind, summary: &str, parts: &ReportParts) -> Option<String> {
     recorder().map(|r| r.compose(kind, summary, parts))
@@ -634,18 +634,19 @@ pub(crate) fn publish(snapshot: Snapshot) {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) fn last_snapshot() -> Option<Snapshot> {
     recorder().and_then(|r| r.last_snapshot())
 }
 
 /// The incidents of this run; empty without a recorder.
+// Phase 4: the panel lists the run's incidents.
 #[allow(dead_code)]
 pub(crate) fn incidents() -> Vec<Incident> {
     recorder().map(|r| r.incidents()).unwrap_or_default()
 }
 
 /// Where reports are saved; `None` when they cannot be.
+// Phase 3: the stall watcher and the exit watcher read the directory from it.
 #[allow(dead_code)]
 pub(crate) fn dir() -> Option<PathBuf> {
     recorder().and_then(|r| r.dir().map(Path::to_path_buf))

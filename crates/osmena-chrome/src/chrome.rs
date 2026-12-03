@@ -806,6 +806,16 @@ impl ChromeState {
         self.launcher.is_some()
     }
 
+    /// The folder whose list of tabs is dropped down, if one is.
+    pub fn open_folder(&self) -> Option<FolderId> {
+        self.open_folder
+    }
+
+    /// Whether the address bar's matches are showing.
+    pub fn suggestions_open(&self) -> bool {
+        self.suggest.open
+    }
+
     /// Close the Launch Panel with nothing opened, for when the tab it
     /// was asked over is closed: a panel left over another tab would
     /// read as that tab's.

@@ -88,10 +88,6 @@ impl Tally {
         self.count += 1;
         self.last = Some(now);
     }
-    /// How many events were counted.
-    pub(crate) fn count(&self) -> u64 {
-        self.count
-    }
     /// The count and the time since the last event, as of `now`.
     pub(crate) fn facts(&self, now: Instant) -> EventCount {
         EventCount {
@@ -266,7 +262,6 @@ mod tests {
         let mut tally = Tally::default();
         tally.note(t0);
         tally.note(t1);
-        assert_eq!(tally.count(), 2);
         assert_eq!(
             tally.facts(t2),
             EventCount {
