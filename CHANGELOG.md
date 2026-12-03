@@ -38,8 +38,9 @@ All notable changes to the osmena crates. The crates version together.
   (Ctrl+F) with its own find gets the key, where the browser's find bar
   opened over it and the page saw nothing. As in other browsers, the
   page cannot take the commands that open, close and switch tabs and
-  windows, reopen a closed tab, or quit (`CommandKind::reserved`, by
-  the command, whatever keys it is bound to); those run at once and
+  windows, reopen a closed tab, quit, or open the Diagnostics panel
+  (`CommandKind::reserved`, by the command, whatever keys it is bound
+  to); those run at once and
   the page never sees their keys. Nothing changes while a field of the
   chrome has the keyboard, under a prompt, a crash panel or a block
   page, or on an engine that does not report (its commands run at
@@ -216,8 +217,8 @@ All notable changes to the osmena crates. The crates version together.
   snapshot for input that is stuck), `render` (one Markdown report per
   incident) and `page_address` (a page's address without query and
   fragment, the only form in which one is recorded). Pure, with no
-  file and no window; nothing calls it yet. `Profile::diagnostics_dir`
-  is `<brand data dir>/diagnostics`.
+  file and no window; the shell and the chrome use it.
+  `Profile::diagnostics_dir` is `<brand data dir>/diagnostics`.
 - Files dragged into a browser window from another application reach
   the page. The shell follows the drag (winit names the files and not
   the place, so the pointer is asked of the system on a short timer
@@ -323,11 +324,14 @@ All notable changes to the osmena crates. The crates version together.
   user has open.
 - Diagnostics, first part: every run is recorded under
   `<data dir>/diagnostics/`. A run log (`run-<start>-<pid>.log`) gets a
-  line, written at once, for every command, engine action and engine
-  event by name, every pointer press and release with the side and view
-  it was routed to, focus changes, native menus and dialogs, and any
-  turn of the event loop over 250 ms with the phase that took the time;
-  pointer moves and plain keys are counted, never named. A panic on any
+  line, written at once, for every command and engine action by name,
+  for every engine event by name except five that come many a second (a
+  frame, the cursor's shape, the status line, a download's progress, a key
+  a page ignored), which are counted; every pointer press and release
+  with the side and view it was routed to, focus changes, native menus
+  and dialogs, and any turn of the event loop over 250 ms with the phase
+  that took the time. Pointer moves and plain keys are counted, never
+  named. A panic on any
   thread, a crashed tab and an engine error each leave a Markdown
   report there (one per panic site; one a minute per kind otherwise).
   Five runs and fifty reports are kept.
@@ -348,7 +352,8 @@ All notable changes to the osmena crates. The crates version together.
   commands and engine actions of the same names: `ShowDiagnostics`,
   `SaveDiagnosticReport`, `CopyDiagnosticReport`, `RevealDiagnostics`,
   `ResetInput`. `ChromeContext` has a `diagnostics` field. A browser
-  needs no change.
+  whose `match` on `Command` or `EngineAction` is exhaustive needs an arm
+  for each of the five; the defaulted `diagnose` methods need nothing.
 
 - `TabHost::reset_input` (defaulted): the engine lets go of what it holds
   for a view's pointer and keys. The shell calls it for every view of a
@@ -356,6 +361,29 @@ All notable changes to the osmena crates. The crates version together.
   `ChromeState::pointer_holds`, `take_dropped_holds`, `dragging_tabs`,
   `dragging_bookmark`, `end_drags` and `reset_input`; `PointerCapture::reconcile`,
   `recheck_at`, `buttons`, `view` and `held_for`.
+- A panic inside one profile's turn of the event loop no longer ends the
+  browser. The profile's windows close and open again from its session,
+  the status area says where the report was saved (or that none could be),
+  and a second fault within a minute of the reopening leaves the profile
+  closed. The browser exits with a failure code only when nothing is left
+  open. A panic outside a profile's turn still ends the process. No
+  browser's code changes for this (`boundary.rs`,
+  `ProfileApp::teardown_after_panic`).
+- `EngineEvent::TabUnresponsive { tab, unresponsive }`, `Tab::unresponsive`,
+  `Command::EndUnresponsive { tab, stop }`, `EngineAction::EndUnresponsive
+  { tab, stop }`, and `TabHost::end_unresponsive` (defaulted to nothing).
+  A page that has not answered for as long as the engine waits shows a bar
+  above the active tab's page with Wait and Stop; Stop ends the page's
+  process, Wait leaves it, and an answer takes the bar away. An engine that
+  never sends the event needs nothing. The new event, command and action
+  are variants: a browser whose `match` on them is exhaustive needs an arm
+  for each.
+- `Browser::notice`, `Command::DismissNotice`, and `ChromeContext::notice`:
+  a message of the shell's own in the status area, shown until it is
+  dismissed and never saved. It is no engine error, and the status area
+  shows an engine error first. The shell uses it to say that a profile was
+  restarted after a fault. `Command::DismissNotice` is a variant, so a
+  browser's exhaustive `match` on `Command` needs its arm.
 
 ### Fixed
 
@@ -367,11 +395,12 @@ All notable changes to the osmena crates. The crates version together.
   that is merely late is not released twice. A drag of tabs or a bookmark
   chip held through the release ends with no drop. Until now the capture
   kept the button and every pointer event went to that view. A folder's list no longer keeps the
-  pointer from the page after its folder has left the window, nor does a
-  list left open on entering full screen. Each is recorded as an
-  `input-wedge` incident. A pointer that moves over the focused window
-  while no pointer event arrives is recorded as `pointer-starved`, with
-  every window of the process (macOS).
+  pointer from the page after its folder has left the window; that is
+  recorded as an `input-wedge` incident. A list left open when full
+  screen begins is closed without a report. A pointer that moves over the
+  focused window while no pointer event arrives is recorded as
+  `pointer-starved` (macOS), with the snapshot's list of the system's
+  windows.
 
 - The browser no longer hangs on a click beside the bookmark popover.
   With the popover open (the star, or a chip's "Edit…"), any press

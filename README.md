@@ -27,10 +27,10 @@ Dependencies point only downwards.
 
 | Crate | Tier | Holds | Depends on |
 | --- | --- | --- | --- |
-| `osmena-core` | model | `Browser`/`Window`/`Tab`, `Command` and `dispatch`, `EngineEvent` and `apply`, `EngineInput`, keymap, settings, profiles, `Brand`, `EngineInfo`. Pure and unit-tested. | serde, url, keyboard-types |
-| `osmena-engine` | engine contract | The `Engine`, `TabHost`, and `Surface` traits, `PagePaint`, `Waker`, `EngineError`; with the `glutin` feature, a `Surface` for engines that paint into memory. | osmena-core, glow, raw-window-handle |
-| `osmena-chrome` | chrome | The egui tab strip, toolbar, status overlay and crash panel; the theme (Inter, bundled under `assets/fonts` with its SIL Open Font License, and the shared style); the chrome's own glyphs and the profile avatars, drawn as SVGs under `assets/icons` and `assets/avatars` and built into two small fonts; the window, tab and page menus and the macOS menu bar as data and as native menus; pointer and key routing; the icon and the fatal-error dialog. | osmena-core, egui, winit, muda |
-| `osmena-shell` | shell | The winit `App`, `BrowserWindow`, `SettingsWindow`, the process glue, and `run`. Generic over `Engine`. | osmena-chrome, osmena-engine, egui_glow |
+| `osmena-core` | model | `Browser`/`Window`/`Tab`, `Command` and `dispatch`, `EngineEvent` and `apply`, `EngineInput`, keymap, settings, profiles, `Brand`, `EngineInfo`, and the `diagnostics` module (`Fact`, `Snapshot`, the findings that read a snapshot, the bounded journal, a report's text). Pure and unit-tested. | serde, url, keyboard-types |
+| `osmena-engine` | engine contract | The `Engine`, `TabHost`, and `Surface` traits, `PagePaint`, `Waker`, `EngineError`; four defaulted diagnostic methods (`Engine::diagnose`, `TabHost::diagnose`, `TabHost::reset_input`, `TabHost::end_unresponsive`); with the `glutin` feature, a `Surface` for engines that paint into memory. | osmena-core, glow, raw-window-handle |
+| `osmena-chrome` | chrome | The egui tab strip, toolbar, status overlay and crash panel; the Diagnostics panel and the bar over a page that stopped answering; the theme (Inter, bundled under `assets/fonts` with its SIL Open Font License, and the shared style); the chrome's own glyphs and the profile avatars, drawn as SVGs under `assets/icons` and `assets/avatars` and built into two small fonts; the window, tab and page menus and the macOS menu bar as data and as native menus; pointer and key routing; the icon and the fatal-error dialog. | osmena-core, egui, winit, muda |
+| `osmena-shell` | shell | The winit application handler (`Shell`), `BrowserWindow`, `SettingsWindow`, the process glue, and `run`. Generic over `Engine`. Also the diagnostics recorder, the run log, the watchdog, the exit watcher, and the boundary round a profile's turn (`boundary.rs`). | osmena-chrome, osmena-engine, egui_glow |
 | `osmena-xtask` | tool | `icons`: renders a browser's `assets/logo.svg` into its icon set, the `.icns` from `assets/logo-macos.svg` when the browser has one (macOS icons sit on Apple's grid, inset in a transparent canvas, which would look small on Windows). | resvg |
 
 An engine crate depends on `osmena-core` and `osmena-engine` only; it never
@@ -92,6 +92,34 @@ osmena_shell::run(osmena_shell::Launch {
     start_engine: Box::new(move |profile, waker| chromium.start(profile, waker)),
 })
 ```
+
+A browser's `main` makes two diagnostic calls, in this order. The first
+is the first line of `main`, ahead of the engine's own subprocess
+dispatch and of any engine library being loaded:
+
+```rust
+fn main() {
+    // A process started as the exit watcher of a run log ends here.
+    if let Some(code) = osmena_shell::diagnostics::watch_if_asked() {
+        std::process::exit(code);
+    }
+    // The engine's helper-process dispatch, then the logger, in place of
+    // installing it directly: `install_logger(inner, shown)` takes the
+    // browser's `log::Log` and the level it shows, and installs the shell's
+    // tee in front of it as the global logger.
+    osmena_shell::diagnostics::install_logger(Box::new(logger), shown);
+    // ... clap parsing, then osmena_shell::run(...) as above.
+}
+```
+
+A browser that makes neither call still gets the run's journal, its
+reports, the Diagnostics panel, and the post-mortem of an earlier run at
+its next start. It lacks two things: the log lines of the shell and the
+engine in the run log (only `install_logger` puts them there), and the
+exit watcher, so a run that dies is written up at the next start rather
+than when it dies. The shell's `test-hooks` feature, and the
+`OSMENA_TEST_FAULT` variable it reads, exist for scripted runs and belong
+in no packaged build.
 
 ### Profiles and processes
 
@@ -162,7 +190,8 @@ The engine contract, in `osmena-engine`:
   shell keeps `Browser::focused`: the browser window with the focus,
   `None` while none has it. `diagnose` (defaulted to nothing) gives what
   the engine holds for itself, as `Fact`s, for a diagnostic report's
-  snapshot.
+  snapshot; the shell calls it when it takes a snapshot, about once a
+  second at most.
 - `TabHost`: create, adopt, close, navigate, history, show and hide,
   focus, resize, input (every pointer event carries the keyboard modifiers
   held at that moment, from the window's own state; an engine never infers
@@ -184,10 +213,21 @@ The engine contract, in `osmena-engine`:
   shell asks the user in a dialog of the system's, and an origin
   allowed once is answered without asking for the rest of the run.
   `diagnose` (defaulted to nothing) gives what the engine holds for one
-  view, as `Fact`s, for a diagnostic report's snapshot.
+  view, as `Fact`s, for a diagnostic report's snapshot; the shell calls
+  it for each view when it takes a snapshot.
   `reset_input` (defaulted to nothing) lets go of what the engine holds
   for one view's pointer and keys: the user's "Reset input" calls it for
   every view of a window.
+  `end_unresponsive` (defaulted to nothing) answers
+  `EngineEvent::TabUnresponsive { tab, unresponsive }`, which an engine
+  sends for a view whose page has not answered for as long as it waits
+  (15 seconds in the engines that report it), and sends again with
+  `unresponsive` false when the page answers. The shell calls
+  `end_unresponsive` when the user picks Wait (`stop` false) or Stop
+  (`stop` true); Stop ends the page's process, and the engine then
+  reports `TabCrashed`. The engine keeps waiting until it is told
+  otherwise. An engine that never sends the event never receives the
+  call and needs nothing.
   `replace_with_blank` replaces the tab's current history entry with
   `about:blank` when the page it shows has just been blocked, so Back
   skips it (defaulted to a plain navigation, which adds an entry instead,
@@ -620,6 +660,123 @@ The engine contract, in `osmena-engine`:
   location and units, hidden sites), and `[profile]` (name, avatar, shared
   bookmarks, extensions to copy at the next start).
 
+## Diagnostics
+
+Every run writes what it does, and what goes wrong in it, to
+`<data dir>/diagnostics/` (`Profile::diagnostics_dir`: the brand's data
+directory, beside the profiles). Nothing is sent anywhere. The directory
+holds:
+
+| File | What it is |
+| --- | --- |
+| `README.md` | Written at a run's start when it is missing: how to read the rest. |
+| `run-<YYYYMMDD-HHMMSS>-<pid>.log` | The run log. Each line is written at once, with one `write` and no buffer. A run's log has a second part, `...-2.log`, after 16 MB; past that the run log stops with `# run log full`. Five runs are kept. |
+| `<YYYYMMDD-HHMMSS>-<kind>.md` | A report. Fifty are kept. The times are UTC, so names sort by time. |
+| `<report name>-sample-<n>.txt`, `stall-<time>-sample.txt` | Every thread's stack, sampled while the main thread was stuck (macOS only). |
+| `run-<...>-post-mortem.md` | For a run that died without saying so: written by the exit watcher when the browser dies, or at the next start when no watcher ran. |
+
+A run log line is `<milliseconds since start> <source> <text>`. The
+sources are `shell`, `profile:<name>` (a profile's commands, engine
+actions and engine events), `window:<id>` (a window's input), `log` (the logger's
+lines, through `install_logger`) and `incident`. A line beginning with `#` is not an event: the header, a copy
+of the snapshot every minute at most, and `# clean exit` as the last line
+of a run that ended on purpose. A run log with no `# clean exit` belongs
+to a run that died, or to the run still going. Pointer moves and plain
+keys are counted, not named (`moves x37`); a key is named only with Ctrl
+or Cmd held.
+
+### What writes a report
+
+A report has the kind's name in its file name and says why it was
+written, what the snapshot showed and the newest journal lines.
+
+- `panic`: a panic in the browser's code, once per place it happened in
+  a run.
+- `hang`: the main thread did not answer a beat for 15 seconds. A stall,
+  two seconds without an answer, writes no report: a line in the run log
+  and, on macOS, a sample.
+- `tab-crashed`, `tab-unresponsive`, `engine-error`: a tab's page crashed,
+  stopped answering, or the engine reported an error.
+- `input-wedge`: the browser found a hold on the pointer or the keys
+  whose cause was gone, and let it go (see below).
+- `pointer-starved`: the pointer moved over the focused window and no
+  pointer event arrived for three seconds (macOS only).
+- `requested`: the user asked for one, from the panel or its menu.
+
+Each kind writes at most one report a minute, except a `requested` one,
+which is always written; an incident held back by that limit is still a
+line in the run log and in the snapshot.
+
+### The Diagnostics panel
+
+Shift+Option+Cmd+D on macOS, Ctrl+Shift+Alt+D elsewhere, or the View or
+window menu, opens the panel over the window; the same chord closes it,
+and so does Escape. While it is open it takes every key. Up and Down move
+the focus, as do Home, End, Page Up and Page Down. Enter runs an action,
+folds or unfolds a heading, or shows an incident's report, and the
+letters S, C, O and R save a report, copy one, show the reports folder,
+and reset input. The panel's sections are Findings, Input in this window,
+Pointer test, Incidents of this run, and Tabs and views. The detail of
+the focused row, whole, is shown under the list. The pointer test counts
+the moves, presses and wheel steps the window gets while the panel is
+open, beside what the system reports of the pointer (macOS).
+
+### Healed and only recorded
+
+- A button held in the pointer capture that the system reports up is
+  released, where its press went, by a check at least 150 ms after the
+  first check that still finds it up, and never if its release arrives
+  or the system reports it down again in between. The checks run when a
+  native menu or dialog returns and on each beat. A drag of tabs or of a
+  bookmark chip that the button was holding ends with no drop. Each
+  release is recorded as an `input-wedge` incident. Only macOS asks the
+  system.
+- A hold whose cause is gone is dropped in the frame its cause is gone:
+  a folder's list left open after its folder left the window is closed,
+  and recorded. A list open when full screen begins is closed without a
+  report, since full screen closes lists as a matter of course.
+- "Reset input" (the panel's R, or `Command::ResetInput`) lets go of every
+  hold of the window in the chrome, in the window and in the engine. It
+  is recorded as an `input-wedge` report, forced.
+- Pointer starvation is recorded and never healed. A moving pointer over
+  the focused window with no pointer event for three seconds is a
+  `pointer-starved` report. A native menu or dialog open since the last
+  beat, a button down, another window on top, files dragged in from
+  another application, and a stretch where the process stood still do
+  not count.
+
+### Boundaries and the bar
+
+A panic in one profile's turn of the event loop restarts that profile
+from its session. The profile's windows close and open again, and the
+status area says where its report was saved. A second fault within a
+minute of that reopening leaves the profile closed. With nothing left
+open, the browser exits with a failure code. A panic outside a profile's
+turn still ends the process; its report is still written.
+
+A page whose engine has reported it unresponsive shows a bar over its tab
+in the window's top panel, for the active tab, with Wait and Stop. Stop
+ends the page's process, and the crash panel follows. Wait leaves it. An
+answer from the page takes the bar away.
+
+### Limits and privacy
+
+- macOS first. The stacks of a hang, the system's buttons, windows and
+  crash reports, and the pointer's position from the system are macOS
+  only. Elsewhere those are not asked for and nothing is healed from the
+  system's side; the watchdog still judges stalls and hangs.
+- The browser never ends a hung process. The watchdog records the hang,
+  and the bar offers Stop only for an engine's page.
+- File paths are recorded: the data directory, the names of the run log
+  and reports, and the paths of the system's reports, in the run log and in
+  every report.
+- Page addresses are recorded without their query, fragment or
+  credentials (`page_address`). Typed text is never recorded. Log lines
+  pass through `scrub`, which removes the user, password, query and
+  fragment of each address in them. `scrub` ends an address at the first
+  white space, quote, apostrophe, `<` or `>`, so an address that holds one
+  of those unencoded keeps whatever follows it.
+
 ## Updates
 
 The shell updates a browser over the air from a manifest its CI publishes
@@ -725,6 +882,10 @@ push, and move the browser's `rev` to the new sha.
 
 - `cargo test --workspace --features osmena-engine/glutin`
 - `cargo clippy --workspace --all-targets --features osmena-engine/glutin -- -D warnings`
+- `cargo test --workspace --features osmena-engine/glutin,osmena-shell/test-hooks`
+  and the same clippy with `,osmena-shell/test-hooks` added to its
+  features: the scripted-run hooks (`OSMENA_TEST_FAULT`) exist and are
+  tested only with the feature on.
 - `cargo fmt --all`
 
 Nothing here needs an engine, so the whole workspace builds in under a

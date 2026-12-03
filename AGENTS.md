@@ -5,7 +5,14 @@ model, the egui chrome, and the winit application, generic over an engine
 trait. The browsers are separate repositories that depend on these crates by
 git revision. `README.md` has the crate table and the engine contract.
 
-_Last updated: 2026-12-01 (files dragged in from another application
+_Last updated: 2026-12-03 (diagnostics: `osmena_core::diagnostics` (the
+facts, the findings, the journal and a report's text), `osmena_shell::diagnostics`
+(the recorder, the run log, the watchdog, the exit watcher, the test hooks),
+the Diagnostics panel (`CommandKind::Diagnostics`, `osmena-chrome/src/diagnostics.rs`),
+the pointer holds and the capture's heal (`ChromeState::pointer_holds`,
+`PointerCapture::reconcile`), the boundary round a profile's turn (`boundary.rs`,
+`Guarded::turn`), and the page that stopped answering (`EngineEvent::TabUnresponsive`,
+`ChromeState::unresponsive_bar`); before that 2026-12-01 (files dragged in from another application
 reach the page: `file_drop.rs`, `EngineInput::FilesHovered`,
 `FilesLeft`, `FilesDropped`; before that, the same day, the address bar completes like the Launch
 Panel's field, `Suggest::completion` and `chrome/address_tests.rs`;
@@ -75,7 +82,7 @@ browser on macOS: the status, the offer bar, the settings section, the
 shell's Apple Event handlers for links and pages other apps hand over;
 modifier keys carry their own modifier; the Dock keeps a bundle's icon;
 osmena-xtask's macOS icon source; the Launch Panel, session restore,
-downloads, page zoom, find in page, bookmarks, updates over the air)._
+downloads, page zoom, find in page, bookmarks, updates over the air))._
 
 ## Architecture
 
@@ -96,7 +103,9 @@ updater and the single-instance lock (`instance.rs`). `app.rs` is one
 open profile: `ProfileApp` owns that profile's `Browser`, its engine,
 its browser windows and settings window, and everything written to its
 directory. `load.rs` reads a profile off disk into a model, at start
-and for each profile opened later.
+and for each profile opened later. `Shell` holds each open profile as a
+`boundary::Guarded<ProfileApp>` and reaches it only through `Guarded::turn`
+(the convention "A profile's turn is a boundary").
 
 Data flow: the chrome and the keymap emit `Command`s; `osmena_core::dispatch`
 updates the model and returns `EngineAction`s, which the shell forwards to
@@ -105,17 +114,26 @@ the window's `TabHost` or handles itself. Engine callbacks become
 functions are pure and unit-tested; core ids never meet engine ids outside
 an engine crate.
 
+Diagnostics is split the same way. Its vocabulary (`Fact`, `Snapshot`,
+`Incident`, `Finding`, the bounded `Journal`, a report's text) is pure in
+`osmena_core::diagnostics`. The recorder, the run log, the watchdog, the
+exit watcher and the test hooks are the shell's, in
+`osmena-shell/src/diagnostics/`. The Diagnostics panel is
+`osmena-chrome/src/diagnostics.rs`, and an engine reports what it holds
+through the defaulted `diagnose` methods of `osmena-engine`.
+
 ## Commands
 
 - `cargo test --workspace --features osmena-engine/glutin`
 - `cargo clippy --workspace --all-targets --features osmena-engine/glutin -- -D warnings`
-- `cargo test --workspace --features osmena-engine/glutin,osmena-shell/test-hooks` and the clippy with `--features osmena-engine/glutin,osmena-shell/test-hooks -- -D warnings`: the same, with `,osmena-shell/test-hooks` added to the features, before a commit that touches a hook.
+- `cargo test --workspace --features osmena-engine/glutin,osmena-shell/test-hooks` and `cargo clippy --workspace --all-targets --features osmena-engine/glutin,osmena-shell/test-hooks -- -D warnings`: the same, with the shell's `test-hooks` feature added. It gates the scripted-run faults (`OSMENA_TEST_FAULT`, `diagnostics/faults.rs`) and their tests, so run both before a commit that touches a hook.
 - `cargo fmt --all` (CI runs `--check`).
 - `python tools/glyphs/build.py` after a drawing under
   `crates/osmena-chrome/assets/{icons,avatars}` changed (needs
   `fonttools` and `skia-pathops`; `--preview <dir>` for a quick look).
 - `cargo test -p osmena-chrome sheet -- --ignored` for pictures of the
-  chrome in `target/sheets`, no window needed; `cargo test -p
+  chrome in `target/sheets`, no window needed (it draws the Diagnostics
+  panel too, `sheet_of_the_diagnostics_panel`); `cargo test -p
   osmena-shell sheet -- --ignored` for the settings window's Extensions
   section.
 
@@ -220,11 +238,12 @@ No engine is needed; the workspace builds in under a minute.
   gone, like the pins), changed only by `Command::
   SetExtensionShortcut`. The switch acts in exactly one place,
   `input::extension_chords`, which leaves a switched-off shortcut out
-  of what `route_key` is given; so the key goes to the page as if
+  of what the key routing is given (`route_key_with_panel`, which
+  `route_key` is with the panel shut); so the key goes to the page as if
   nothing had been suggested, the next command that declares the chord
   gets it, and nothing else (the toolbar action's click,
   `Command::ExtensionCommand`, the engine) knows of the switch. Do
-  not teach `route_key` or `dispatch` about it. The settings window's
+  not teach `route_key_with_panel` or `dispatch` about it. The settings window's
   row asks `shortcut_verdict` (keymap first, then `Off`) and the same
   chord list; its helpers (`shortcut_row`, `shortcut_switch`,
   `switch_hover`, `switch_command`) are pure and tested, and
@@ -649,7 +668,7 @@ No engine is needed; the workspace builds in under a minute.
   dialog, not in the menu.
 - **A process hosts profiles; a profile never reaches past itself.**
   `EngineInfo::profiles_in_process` picks the shape: true, and `Shell`
-  holds a `ProfileApp` per open profile, each with an engine from
+  holds a `Guarded<ProfileApp>` per open profile, each with an engine from
   another call of the start closure; false, and it holds exactly one
   and "another profile" is `process::open_in_profile`. Either way a
   `ProfileApp` knows only its own model, windows and engine. What it
@@ -774,11 +793,14 @@ No engine is needed; the workspace builds in under a minute.
   pick is retargeted, and `dispatch` carries a page command out for
   a panel's view); and to nobody while a crash panel or a block page
   covers the active tab.
-- **Key routing has one rule.** `osmena_chrome::input::route_key`, applied
-  by `routing::KeyRouter`. Change it there, with a unit test.
+- **Key routing has one rule.** `osmena_chrome::input::route_key_with_panel`,
+  applied by `routing::KeyRouter`, which tells it whether the Diagnostics
+  panel is open (`KeyRouter::set_panel_open`) before each key.
+  `input::route_key` is the same rule with the panel shut, for the settings
+  window. Change the rule there, with a unit test.
 - **A page comes before the browser, except for the reserved
-  commands.** When `route_key` says a press is a keymap command, the
-  window asks `routing::page_first`: on an engine that reports
+  commands.** When the key routing (`route_key_with_panel`) says a press
+  is a keymap command, the window asks `routing::page_first`: on an engine that reports
   (`EngineInfo::unhandled_keys`), with a page holding the keyboard (not
   a field of the chrome, not a prompt, not a tab under a crash panel or
   a block page) and a command that is not `CommandKind::reserved`, the
@@ -793,9 +815,14 @@ No engine is needed; the workspace builds in under a minute.
   next press of that key, or when the window loses the keyboard; the
   engine reports every key a page ignores, and only a key with a
   command held for it runs anything. Reserved is a property of the
-  command, Chromium's list (new, close, reopen, next and previous tab;
-  new and close window; quit): add a command there only if a page must
-  never be able to keep its user from it. Extension shortcuts are not
+  command. Two reasons put a command on the list. Chromium's list (new,
+  close, reopen, next and previous tab; new and close window; quit) is
+  for a command a page must never be able to keep its user from.
+  Diagnostics (`CommandKind::Diagnostics`) is for a command that must work
+  when a page does not: its key is never sent to a page that might swallow
+  it or never answer. Add a command only for one of those reasons; the
+  keymap test that lists the reserved commands changed with `Diagnostics`.
+  Extension shortcuts are not
   part of this: they come before the page, as before. On macOS the
   menu bar would take these keys before the window (AppKit offers a
   key-down to the views as a key equivalent, then to the menus, before
@@ -877,6 +904,57 @@ No engine is needed; the workspace builds in under a minute.
   `PageTexture` per tab, uploads only those rectangles, and registers it
   with egui after the UI pass that created it). Keep both paths working:
   Paladin uses the first, Nautilus the second.
+- **The recorder is the shell's.** The diagnostics' one process-wide
+  object is the recorder behind `osmena_shell::diagnostics` (`RECORDER`,
+  set by `diagnostics::start`), because a panic hook and a logger take no
+  arguments. It holds the run log, the journal, the incidents and the
+  published snapshots, and nothing of the model: the chrome and the
+  engines see plain data (`Fact`, `DiagnosticsView`, and the `Snapshot`
+  the shell publishes). Other statics there hold what a hook or a thread
+  needs alone (the logger's targets, the modal flag, the watchdog's
+  counters, the watcher's flag). A run log line is one `write` with no
+  buffer, so it is in the kernel before the call that recorded it returns.
+  Nothing recorded holds typed text or an unmodified key's name (`lines.rs`,
+  `key_text`), and a page address appears without its query or fragment
+  (`page_address`; a log line goes through `scrub`, whose doc says what
+  it cuts). To add: a journal line is `diagnostics::journal` where the thing
+  happens; a fact comes from `Engine::diagnose`, `TabHost::diagnose` or
+  `Shell::snapshot`; a finding is a rule in `osmena_core::diagnostics::findings`;
+  an incident kind is `IncidentKind`. Tests: `osmena-core/src/diagnostics.rs`
+  and `osmena-shell/src/diagnostics/`.
+- **A hold on the pointer is listed, checked and reset.** Every state by
+  which the chrome keeps the pointer from the page is a `PointerHold`
+  (`osmena_core::diagnostics`) that `ChromeState::pointer_holds` lists. The
+  list is in the snapshot; a hold is dropped in the frame its cause is gone
+  (`ChromeState::take_dropped_holds` says which; the window records a
+  folder's list whose folder left the window as an `input-wedge` report, and
+  the others as a line of the run log); `Command::ResetInput` clears them
+  all. The pointer
+  capture is checked against the system's buttons, where the system is asked
+  (macOS): a first check when a native menu or dialog returns and on each
+  beat, and a release only at a second check at least `CONFIRM_AFTER` (150
+  ms) after the first that still finds the button up, never if its release
+  arrived or the system reported it down again in between
+  (`PointerCapture::reconcile`, `recheck_at`, `BrowserWindow::settle`,
+  `capture_deadline`). A release the chrome makes first ends every drag with
+  no drop (`ChromeState::end_drags`). A new popover or overlay that takes the
+  pointer joins the enum, with a rig test for its drop (`chrome/drag_tests.rs`
+  or `chrome/bookmark_tests.rs`). The "not responding" bar and the offer bars
+  are not holds.
+- **A profile's turn is a boundary.** `shell.rs` holds each profile as
+  `boundary::Guarded<ProfileApp<E>>` and calls it only inside `Guarded::turn`
+  (or `end`, for the last turn and the drop). `boundary::Contained` lists the
+  reads allowed outside a turn (`name`, `is_exiting`, `has_focus`,
+  `owns_window`, `window_failed`, `is_guest`); each is a field read that cannot
+  panic, and a new one must be one. `Contained::teardown_after_panic` is not a
+  read: it runs under its own `contain` after a turn panicked, and in
+  `app.rs` it runs `shutdown`'s steps each under its own catch, never the
+  deletion of a `delete_on_exit` profile (`shutdown` itself has no catch).
+  `catch_unwind` appears only in `boundary.rs`, in `contain`. A faulted profile
+  is settled by `Shell::settle_faults` (`Faults`, `REFAULT_WINDOW`, `reopen`,
+  `restart_notice`). A new call from `Shell` into a profile is a turn. The
+  policy's tests are in `boundary.rs`; the wiring has none, and its check is a
+  scripted panic in a browser, which is not yet run.
 - **Version pins move together.** `winit`, `egui`, `egui-winit`,
   `egui_glow`, and `glow` are pinned exactly in the workspace `Cargo.toml`
   because the engines share a GL context and window handles with them. A
@@ -903,6 +981,90 @@ No engine is needed; the workspace builds in under a minute.
 - Commit to `main` unless asked for a branch. Conventional Commits.
 - The browsers' own docs (`README.md`, `CLAUDE.md`) describe what each one
   adds; the shared behaviour is documented here only.
+
+## Status and handoff (2026-12-03, diagnostics)
+
+The owner's report: the mouse stops working in a window, and only a
+relaunch cures it; other freezes leave no trace of what happened.
+
+What was built, in six parts (the conventions "The recorder is the
+shell's", "A hold on the pointer is listed, checked and reset" and "A
+profile's turn is a boundary" say how they hang together; the CHANGELOG
+has an entry for each part that a browser sees):
+
+1. The vocabulary and the report's text in `osmena_core::diagnostics`:
+   facts, snapshots, findings, the bounded journal, the file names and
+   `README_TEXT`, `page_address`.
+2. The recorder in `osmena-shell/src/diagnostics/`: the run log and its
+   parts, the report files and their limits, the logger tee, the panic
+   hook, the `Engine::diagnose` and `TabHost::diagnose` calls.
+3. The watchdog (stalls, hangs, samples on macOS), the exit watcher and
+   the post-mortem, the scripted-run hooks behind `test-hooks` and
+   `OSMENA_TEST_FAULT`.
+4. The Diagnostics panel (`osmena-chrome/src/diagnostics.rs`,
+   `CommandKind::Diagnostics`, reserved), in the View and window menus.
+5. The pointer's holds: `ChromeState::pointer_holds`, the capture's heal
+   against the system's buttons (macOS), the pointer-starvation record,
+   "Reset input" (`TabHost::reset_input`).
+6. The boundary round a profile's turn (`boundary.rs`, `Guarded::turn`,
+   `ProfileApp::teardown_after_panic`), the unresponsive page
+   (`EngineEvent::TabUnresponsive`, `TabHost::end_unresponsive`, the bar)
+   and the notice in the status area (`Browser::notice`).
+
+**Verified**: on this tree, with the docs changes of this commit:
+
+- `cargo fmt --all --check`: clean.
+- `cargo clippy --workspace --all-targets --features osmena-engine/glutin -- -D warnings`:
+  clean, and the same with `--features osmena-engine/glutin,osmena-shell/test-hooks`: clean.
+- `cargo test --workspace --features osmena-engine/glutin`: osmena-core 375 passed;
+  osmena-chrome 337 passed, 7 ignored; osmena-shell 291 passed, 3 ignored;
+  osmena-engine 7 passed; osmena-xtask 6 passed; no failures.
+- `cargo test --workspace --features osmena-engine/glutin,osmena-shell/test-hooks`:
+  osmena-shell 296 passed, 3 ignored; the other crates as above.
+- `cargo test -p osmena-chrome sheet -- --ignored`: 7 passed, among them
+  `sheet_of_the_diagnostics_panel`; `cargo test -p osmena-shell sheet -- --ignored`: 1 passed.
+
+**Not verified**: nothing here was run in a browser. No engine implements
+the new methods yet, so none of them has been called by a real engine. Not
+verified: the reopening of a profile by a real engine (whether Chromium
+lets a profile open again in the turn that closed it); a real hang's
+samples; the exit watcher under a real run; the post-mortem after a kill; a
+real wedge healed by a real menu or dialog; a pointer-starved report on a
+real pointer; the confirming check's wake-up in a real event loop
+(`capture_deadline`). Windows code (the watcher's job-object breakaway,
+the stubs in `diagnostics/system.rs`, the Windows chord) is checked by CI
+only, and was not pushed at the time of writing. The other browser on its
+engine is not built.
+
+**Left, and known**:
+
+- A guest reopened after a fault loses its windows: a guest writes no
+  session, so the reopening has none to restore.
+- No bar in full screen: full screen draws the overlays only, not the
+  strip or the bar.
+- A panic outside a profile's turn still ends the process.
+- The worst case from a wedge forming to its release on a beat is about
+  the beat's second plus 150 ms.
+- An engine that shows a page's context menu on mouse-down has that menu
+  take the button's release, so each such menu is healed with an
+  `input-wedge` incident. The owner has been asked whether that should be
+  a journal line instead.
+- File paths are recorded, in the run log and in every report (README,
+  Diagnostics).
+- An engine that logs an address with `{:?}` formatting may get past
+  `scrub`: `scrub` ends an address at a quote, an apostrophe, an angle
+  bracket or white space, so what follows an unencoded one of those is
+  kept (`scrub`'s doc; README, Diagnostics).
+- Core's finding-owner constants (`OWNER_CAPTURE` and the others) are
+  private; the chrome keeps test-tied copies (`CORE_OWNERS` in
+  `osmena-chrome/src/diagnostics.rs`), so a new owner is added in both.
+- Pointer starvation and the capture's heal are macOS-only; elsewhere
+  nothing is healed and no starvation is recorded.
+- A stall's sample is taken only when one is due, so not every stall has
+  a sample file.
+
+When the owner reports a freeze or a dead mouse, read the newest file in
+`<data dir>/diagnostics/` first.
 
 ## Status and handoff (2026-12-01, the bookmark popover's hang)
 
