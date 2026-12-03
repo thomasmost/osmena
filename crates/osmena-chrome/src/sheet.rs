@@ -153,6 +153,7 @@ fn chrome_picture_with(
             avatar: browser.settings.profile.avatar,
             engine: &ENGINE,
             engine_error: None,
+            notice: None,
             frameless: true,
             maximized: false,
             pinned: &[],

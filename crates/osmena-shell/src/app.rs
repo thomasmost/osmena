@@ -2701,4 +2701,112 @@ impl<E: Engine> ProfileApp<E> {
         }
         deleted
     }
+
+    /// Say `message` in the status area until it is dismissed.
+    #[allow(dead_code)]
+    pub(crate) fn notify(&mut self, message: String) {
+        log::warn!("{message}");
+        self.browser.notice = Some(message);
+        self.redraw_all();
+    }
+
+    /// Let go of everything after a panic in one of this profile's
+    /// turns: `shutdown`'s steps in `shutdown`'s order, each under its
+    /// own catch, since the state a panic left may fail any of them.
+    /// The profile's directory is never deleted here, whatever
+    /// `delete_on_exit` says: a fault is no reason to lose a profile.
+    pub(crate) fn teardown_after_panic(&mut self) {
+        use crate::boundary::contain;
+        self.exiting = true;
+        let name = self.browser.profile.name.clone();
+        let step = |what: &str, done: Result<(), String>| {
+            if let Err(message) = done {
+                log::error!("profile {name:?}: {what} failed after the fault: {message}");
+                crate::diagnostics::journal(
+                    "shell",
+                    format!("teardown of {name:?}: {what} panicked: {message}"),
+                );
+            }
+        };
+        step("saving the history", contain(|| self.save_history()));
+        // The session as the model has it now, if the model can still
+        // be read; else the one last written stands.
+        step(
+            "saving the session",
+            contain(|| {
+                if self.session_final || self.delete_on_exit.is_some() {
+                    return;
+                }
+                let session = self.capture_session();
+                if !session.is_empty() {
+                    self.write_session(&session);
+                }
+                self.session_final = true;
+            }),
+        );
+        step(
+            "ending the downloads",
+            contain(|| {
+                if self
+                    .browser
+                    .downloads
+                    .interrupt_active("The browser closed", osmena_core::history::unix_now())
+                {
+                    self.save_downloads();
+                }
+            }),
+        );
+        step(
+            "closing the settings window",
+            contain(|| self.close_settings_window()),
+        );
+        // Each window on its own: one that cannot be dropped must not
+        // keep the others, or the engine would go while they stand.
+        let windows: Vec<BrowserWindow<E>> =
+            std::mem::take(&mut self.windows).into_values().collect();
+        for window in windows {
+            step("closing a window", contain(move || drop(window)));
+        }
+        step(
+            "dropping the engine",
+            contain(|| {
+                let _phase = crate::diagnostics::enter("engine-drop");
+                self.engine = None;
+            }),
+        );
+        step(
+            "leaving the open profiles",
+            contain(|| {
+                self.shared.open.borrow_mut().remove(&name);
+            }),
+        );
+        step(
+            "releasing the claim",
+            contain(|| profiles::release(&self.browser.profile.pid_path())),
+        );
+    }
+}
+
+impl<E: Engine> crate::boundary::Contained for ProfileApp<E> {
+    fn name(&self) -> &str {
+        ProfileApp::name(self)
+    }
+    fn is_exiting(&self) -> bool {
+        ProfileApp::is_exiting(self)
+    }
+    fn has_focus(&self) -> bool {
+        ProfileApp::has_focus(self)
+    }
+    fn owns_window(&self, id: winit::window::WindowId) -> bool {
+        ProfileApp::owns_window(self, id)
+    }
+    fn window_failed(&self) -> bool {
+        ProfileApp::window_failed(self)
+    }
+    fn is_guest(&self) -> bool {
+        self.browser.profile.guest
+    }
+    fn teardown_after_panic(&mut self) {
+        ProfileApp::teardown_after_panic(self)
+    }
 }

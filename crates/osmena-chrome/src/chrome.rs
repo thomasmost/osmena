@@ -1210,6 +1210,9 @@ pub struct ChromeContext<'a> {
     pub engine: &'a EngineInfo,
     /// The browser-wide engine error to show in the status area, if any.
     pub engine_error: Option<&'a str>,
+    /// The shell's notice (`Browser::notice`), shown in the status area
+    /// as written until dismissed.
+    pub notice: Option<&'a str>,
     /// The window has no system title bar, so the tab strip stands in for
     /// it: its empty space drags the window and, except on macOS, it ends
     /// in the minimize, maximize, and close controls.
@@ -1271,6 +1274,31 @@ pub enum WindowRequest {
     SystemMenu {
         position: Pos2,
     },
+}
+
+/// What the status area says and the command its dismiss button
+/// sends: the engine's error first, then the shell's notice as
+/// written, then an update that failed, then the hover status.
+fn status_line(
+    engine_error: Option<&str>,
+    notice: Option<&str>,
+    update: &UpdateStatus,
+    hover: &str,
+    brand: &str,
+) -> (Option<String>, Option<Command>) {
+    match (engine_error, notice, update) {
+        (Some(error), _, _) => (
+            Some(format!("Engine error: {error}")),
+            Some(Command::DismissEngineError),
+        ),
+        (None, Some(notice), _) => (Some(notice.to_string()), Some(Command::DismissNotice)),
+        (None, None, UpdateStatus::Failed(_)) => (
+            Some(update.describe(brand)),
+            Some(Command::DismissUpdateFailure),
+        ),
+        (None, None, _) if !hover.is_empty() => (Some(hover.to_string()), None),
+        (None, None, _) => (None, None),
+    }
 }
 
 /// Draw the chrome for `window` and return the commands it produced.
@@ -1817,18 +1845,13 @@ pub fn draw(
     // overlay, so showing or hiding it never resizes the page. An error
     // (the engine's, or an update that failed) stays until dismissed;
     // the hover status comes and goes.
-    let (status, dismiss) = match (engine_error, update) {
-        (Some(error), _) => (
-            Some(format!("Engine error: {error}")),
-            Some(Command::DismissEngineError),
-        ),
-        (None, UpdateStatus::Failed(_)) => (
-            Some(update.describe(context.brand.name)),
-            Some(Command::DismissUpdateFailure),
-        ),
-        (None, _) if !active.status.is_empty() => (Some(active.status.clone()), None),
-        (None, _) => (None, None),
-    };
+    let (status, dismiss) = status_line(
+        engine_error,
+        context.notice,
+        update,
+        &active.status,
+        context.brand.name,
+    );
     if let Some(text) = status {
         egui::Area::new(Id::new(("status", window.id)))
             .anchor(egui::Align2::LEFT_BOTTOM, Vec2::ZERO)
@@ -6235,6 +6258,37 @@ mod tests {
     use super::*;
     use crate::routing::split_content;
     use osmena_core::extension::ExtensionCommand;
+
+    #[test]
+    fn the_status_area_says_a_notice_as_written_and_an_engine_error_first() {
+        let idle = UpdateStatus::Idle;
+        assert_eq!(
+            status_line(
+                None,
+                Some("This profile was restarted after a fault."),
+                &idle,
+                "",
+                "Brand"
+            ),
+            (
+                Some("This profile was restarted after a fault.".to_string()),
+                Some(Command::DismissNotice)
+            ),
+            "no \"Engine error:\" in front of it"
+        );
+        assert_eq!(
+            status_line(Some("lost backend"), Some("restarted"), &idle, "", "Brand"),
+            (
+                Some("Engine error: lost backend".to_string()),
+                Some(Command::DismissEngineError)
+            )
+        );
+        assert_eq!(
+            status_line(None, None, &idle, "https://a.example/", "Brand"),
+            (Some("https://a.example/".to_string()), None)
+        );
+        assert_eq!(status_line(None, None, &idle, "", "Brand"), (None, None));
+    }
 
     #[test]
     fn the_diagnostics_panel_takes_every_key_and_holds_the_pointer() {

@@ -420,6 +420,10 @@ pub struct Browser {
     pub windows: Vec<Window>,
     /// Last engine-level error reported by the engine, shown in the status area.
     pub engine_error: Option<String>,
+    /// Something the shell has to say that is no error of the engine's
+    /// (a profile restarted after a fault): shown in the status area as
+    /// written, until dismissed. Never saved.
+    pub notice: Option<String>,
     /// The URLs of tabs the user closed, oldest first, at most
     /// [`Browser::MAX_CLOSED_TABS`]; "Reopen closed tab" pops the last.
     pub closed_tabs: Vec<Url>,
@@ -477,6 +481,7 @@ impl Browser {
             settings,
             windows: Vec::new(),
             engine_error: None,
+            notice: None,
             closed_tabs: Vec::new(),
             extensions: Vec::new(),
             bookmarks: Bookmarks::default(),

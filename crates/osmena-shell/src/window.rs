@@ -1995,6 +1995,7 @@ impl<E: Engine> BrowserWindow<E> {
         let crashed = model.active_tab().crashed.clone();
         let blocked = model.active_tab().blocked.clone();
         let engine_error = browser.engine_error.as_deref();
+        let notice = browser.notice.as_deref();
         let chrome_color = browser.settings.chrome_color;
         let profile_name = browser.profile_name();
         let avatar = browser.settings.profile.avatar;
@@ -2040,6 +2041,7 @@ impl<E: Engine> BrowserWindow<E> {
                 avatar,
                 engine: engine_info,
                 engine_error,
+                notice,
                 frameless,
                 maximized,
                 pinned: &pinned,

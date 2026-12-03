@@ -315,6 +315,8 @@ pub enum Command {
     OpenSettings,
     /// Clear the engine error shown in the status area.
     DismissEngineError,
+    /// The status area's notice was dismissed.
+    DismissNotice,
     /// Look for a newer build now (the menu entry, the settings window's
     /// button). Nothing while a check or a download is already under
     /// way.
@@ -1586,6 +1588,10 @@ pub fn dispatch(browser: &mut Browser, cmd: &Command) -> Vec<EngineAction> {
         Command::OpenSettings => vec![EngineAction::OpenSettings],
         Command::DismissEngineError => {
             browser.engine_error = None;
+            Vec::new()
+        }
+        Command::DismissNotice => {
+            browser.notice = None;
             Vec::new()
         }
         Command::CheckForUpdates => {
@@ -3940,6 +3946,16 @@ mod tests {
         b.engine_error = Some("lost backend".to_string());
         assert!(dispatch(&mut b, &Command::DismissEngineError).is_empty());
         assert_eq!(b.engine_error, None);
+    }
+
+    #[test]
+    fn dismissing_the_notice_clears_it_and_leaves_an_engine_error() {
+        let (mut b, _, _) = one_window();
+        b.notice = Some("restarted".to_string());
+        b.engine_error = Some("lost backend".to_string());
+        assert!(dispatch(&mut b, &Command::DismissNotice).is_empty());
+        assert_eq!(b.notice, None);
+        assert_eq!(b.engine_error.as_deref(), Some("lost backend"));
     }
 
     fn an_update() -> AvailableUpdate {
