@@ -1533,7 +1533,7 @@ A stall writes no report: it is a line in the run log and a sample.
 
 ## Reading a run log
 
-Each line is `<milliseconds since start> <source> <text>`. The sources are `shell`, `profile:<name>`, `window:<id>`, `engine`, `log` and `incident`. Lines beginning with `#` are not events: the header, copies of the snapshot, and `# clean exit` as the last line of a run that ended on purpose. A run log without `# clean exit` belongs to a run that died, or to the run still going. Pointer moves and plain keys appear only as counts, such as `moves x37`.
+Each line is `<milliseconds since start> <source> <text>`. The sources are `shell`, `profile:<name>`, `window:<id>`, `log` and `incident`. Lines beginning with `#` are not events: the header, copies of the snapshot, and `# clean exit` as the last line of a run that ended on purpose. A run log without `# clean exit` belongs to a run that died, or to the run still going. Pointer moves and plain keys appear only as counts, such as `moves x37`.
 
 ## Reading a report
 

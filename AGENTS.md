@@ -938,8 +938,8 @@ No engine is needed; the workspace builds in under a minute.
   (`PointerCapture::reconcile`, `recheck_at`, `BrowserWindow::settle`,
   `capture_deadline`). A release the chrome makes first ends every drag with
   no drop (`ChromeState::end_drags`). A new popover or overlay that takes the
-  pointer joins the enum, with a rig test for its drop (`chrome/drag_tests.rs`
-  or `chrome/bookmark_tests.rs`). The "not responding" bar and the offer bars
+  pointer joins the enum, with a rig test for its drop (`chrome/diagnostics_tests.rs`,
+  where the scenes of the holds, the panel and the bar are). The "not responding" bar and the offer bars
   are not holds.
 - **A profile's turn is a boundary.** `shell.rs` holds each profile as
   `boundary::Guarded<ProfileApp<E>>` and calls it only inside `Guarded::turn`
