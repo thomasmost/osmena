@@ -5260,7 +5260,7 @@ fn tab_widget(
                 Vec2::splat(FAVICON_SIZE),
             );
             if loading {
-                shapes.push(throbber(ui, slot, text_color));
+                shapes.push(throbber(ui, slot, text_color, is_active));
             } else if let Some(texture) = favicon {
                 let icon = favicon::snap(slot, favicon::icon_px(FAVICON_SIZE, ppp), ppp);
                 shapes.push(egui::Shape::image(
@@ -5346,12 +5346,18 @@ fn tab_widget(
 }
 
 /// The arc that turns in a loading tab's icon slot: three quarters of a
-/// circle in `ink`, once around a second. Asks for the next frame.
-fn throbber(ui: &Ui, slot: Rect, ink: Color32) -> egui::Shape {
+/// circle in `ink`, once around a second. Only the tab on show (`turning`)
+/// asks for the next frame; a background tab's arc is drawn still, at the
+/// start of its turn, and stands there until something else redraws the strip.
+fn throbber(ui: &Ui, slot: Rect, ink: Color32, turning: bool) -> egui::Shape {
     use std::f32::consts::TAU;
     const STEPS: usize = 18;
-    ui.ctx().request_repaint_after(Duration::from_millis(16));
-    let turn = (ui.input(|i| i.time) % 1.0) as f32;
+    let turn = if turning {
+        ui.ctx().request_repaint_after(Duration::from_millis(16));
+        (ui.input(|i| i.time) % 1.0) as f32
+    } else {
+        0.0
+    };
     let c = slot.center();
     let r = slot.width() / 2.0 - 2.5;
     let points: Vec<Pos2> = (0..=STEPS)
@@ -7663,3 +7669,5 @@ mod bookmark_tests;
 mod diagnostics_tests;
 #[cfg(test)]
 mod drag_tests;
+#[cfg(test)]
+mod repaint_tests;

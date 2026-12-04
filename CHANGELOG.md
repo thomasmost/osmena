@@ -32,6 +32,12 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Changed
 
+- A tab that loads in the background no longer redraws its window 60
+  times a second: the strip's spinner turns only for the active tab
+  (a background tab's arc is drawn still), and a page painted behind
+  another tab asks for no frame. `RUST_LOG=osmena_shell::repaint=debug`
+  writes, once a second per window, how many frames were drawn and what
+  asked for them.
 - A button's release that a native menu or a dialog the window is told
   of took (its own menus, the page's menu, the shell's file, folder and
   device dialogs), and that the window then makes itself, is a line of
