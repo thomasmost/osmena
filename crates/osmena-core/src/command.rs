@@ -2105,7 +2105,7 @@ pub(crate) fn sleep_answer(
 /// and favicon: created hidden, it stays deferred (faint, no throbber)
 /// until [`warm_done`] lets the engine's tab go again or the user shows
 /// it first. Nothing for a tab that is not deferred, is warming
-/// already, or is gone.
+/// already, is asleep (`slept`), is on a blocked site, or is gone.
 fn warm_tab(browser: &mut Browser, tab: TabId) -> Vec<EngineAction> {
     let Some(window) = browser.window_of_tab(tab) else {
         return Vec::new();
@@ -7890,6 +7890,7 @@ title = "B"
             t.title = "A page".to_string();
             t.load = LoadState::Complete;
             t.can_go_back = true;
+            t.can_go_forward = true;
             t.status = "https://a.example/link".to_string();
         }
         dispatch(&mut b, &Command::SleepTab(behind));
@@ -7903,7 +7904,20 @@ title = "B"
         assert_eq!(t.title, "A page", "and its title");
         assert_eq!(t.load, LoadState::Idle);
         assert!(!t.can_go_back, "its history went with the engine's tab");
+        assert!(!t.can_go_forward, "forward history too");
         assert!(t.status.is_empty());
+    }
+
+    #[test]
+    fn a_tab_that_becomes_the_one_on_show_before_the_answer_stays_awake() {
+        let (mut b, window, behind, _) = one_behind();
+        dispatch(&mut b, &Command::SleepTab(behind));
+        // Shown without `show_tab` (which would clear the ask): the answer
+        // still finds the tab on show and leaves it awake.
+        b.window_mut(window).unwrap().active = behind;
+        assert!(answer(&mut b, behind, SleepVerdict::May).is_empty());
+        let t = b.tab(behind).unwrap();
+        assert!(!t.deferred && !t.slept && !t.asking_sleep);
     }
 
     #[test]
@@ -8003,6 +8017,18 @@ title = "B"
                 },
             );
         };
+        // The load starts: still no completed load, so no mark is set.
+        crate::apply(
+            &mut b,
+            &crate::EngineEvent::LoadStateChanged {
+                tab: asleep,
+                state: LoadState::Loading,
+            },
+        );
+        assert!(
+            !b.tab(asleep).unwrap().woke,
+            "a load that has not completed"
+        );
         // The wake's own load, redirected on the way.
         moved(&mut b, "https://a.example/");
         moved(&mut b, "https://a.example/welcome");
@@ -8027,6 +8053,57 @@ title = "B"
         assert!(b.tab(asleep).unwrap().slept);
         dispatch(&mut b, &Command::ActivateTab(shown));
         assert!(!b.tab(asleep).unwrap().slept);
+    }
+
+    #[test]
+    fn a_woken_tab_loses_its_mark_when_a_new_tab_opens_in_front_of_it() {
+        let (mut b, window, asleep, _) = one_asleep();
+        dispatch(&mut b, &Command::ActivateTab(asleep));
+        assert!(b.tab(asleep).unwrap().slept);
+        dispatch(
+            &mut b,
+            &Command::NewTab {
+                window,
+                url: Some(url("https://c.example/")),
+            },
+        );
+        let t = b.tab(asleep).unwrap();
+        assert!(!t.slept && !t.woke);
+    }
+
+    #[test]
+    fn a_woken_tab_loses_its_mark_when_a_new_tab_request_opens_in_front_of_it() {
+        let (mut b, _, asleep, _) = one_asleep();
+        dispatch(&mut b, &Command::ActivateTab(asleep));
+        assert!(b.tab(asleep).unwrap().slept);
+        crate::apply(
+            &mut b,
+            &crate::EngineEvent::NewTabRequested {
+                opener: asleep,
+                pending: PendingTab(3),
+                background: false,
+            },
+        );
+        let t = b.tab(asleep).unwrap();
+        assert!(!t.slept && !t.woke);
+    }
+
+    #[test]
+    fn a_tab_asking_about_sleep_that_lands_on_a_blocked_site_stops_asking() {
+        let (mut b, _, behind, _) = one_behind();
+        b.blocked.add("c.example");
+        dispatch(&mut b, &Command::SleepTab(behind));
+        assert!(b.tab(behind).unwrap().asking_sleep);
+        let actions = crate::apply(
+            &mut b,
+            &crate::EngineEvent::UrlChanged {
+                tab: behind,
+                url: url("https://c.example/"),
+            },
+        );
+        assert_eq!(actions, vec![EngineAction::ReplaceWithBlank(behind)]);
+        let t = b.tab(behind).unwrap();
+        assert!(t.blocked.is_some() && !t.asking_sleep);
     }
 
     #[test]

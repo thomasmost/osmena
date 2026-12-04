@@ -6,11 +6,11 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Added
 
-- Tab sleeping, in the model and the contract. `Command::SleepTab(tab)`
-  is refused with no action for a tab that must stay awake (the tab on
-  show; deferred, warming, crashed, blocked or unresponsive; capturing;
-  showing its own side panel; not `http`/`https`; `Settings::tab_sleep`
-  off) and otherwise, for a tab not already asked about, answers
+- Tab sleeping, in the model and the contract. `Command::SleepTab(tab)` is
+  refused with no action for a tab that must stay awake (the tab on show;
+  deferred, warming, crashed, blocked or unresponsive; capturing; showing
+  its own side panel; not `http`/`https`; `Settings::tab_sleep` off) and
+  otherwise, for a tab not already asked about, answers
   `EngineAction::AskSleep(tab)`, which the shell forwards to the new
   defaulted `TabHost::ask_sleep`. The engine answers with
   `EngineEvent::SleepAnswer { tab, verdict }` (`SleepVerdict::May` or

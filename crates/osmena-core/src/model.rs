@@ -114,8 +114,9 @@ pub struct Tab {
     /// The page's zoom level in percent (`crate::zoom`), shared by every
     /// tab on the same host.
     pub zoom: u16,
-    /// A restored tab the engine has not been asked for yet: it loads
-    /// when first shown. Never the active tab.
+    /// A tab with no engine tab yet, which loads when first shown: a
+    /// restored tab the engine has not been asked for yet, or a slept
+    /// one (`slept` tells them apart). Never the active tab.
     pub deferred: bool,
     /// A deferred tab the engine is loading out of sight for its title
     /// and favicon (`Command::WarmTab`); the engine's tab goes again
