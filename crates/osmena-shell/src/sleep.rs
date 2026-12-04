@@ -1,0 +1,297 @@
+//! When the tabs behind another have been there long enough to sleep.
+//!
+//! The shell keeps the clock and the model decides, as with warming: a
+//! live tab that is not its window's active tab has a "hidden since"
+//! time here, and once `Settings::tab_sleep` has passed the shell sends
+//! `Command::SleepTab` for it. The model may refuse, and so may the
+//! engine; either way the tab is given another full timeout before it is
+//! asked about again, so a tab that cannot sleep costs one question per
+//! timeout.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use osmena_core::{Browser, TabId, TabSleep};
+
+/// The "hidden since" time of every live tab behind another.
+#[derive(Debug, Default)]
+pub(crate) struct SleepTimers {
+    hidden: HashMap<TabId, Instant>,
+}
+
+/// What a tick found.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Tick {
+    /// The tabs to send `Command::SleepTab` for, in the order given.
+    pub due: Vec<TabId>,
+    /// When the next tab is due, for the event loop's wake-up.
+    pub next: Option<Instant>,
+}
+
+impl SleepTimers {
+    /// Look at the clock. `hidden` is every live tab behind another
+    /// (`hidden_live_tabs`); `timeout` is the setting, `None` for Off.
+    /// A tab seen for the first time starts waiting now; a tab no longer
+    /// in `hidden` (shown, closed, asleep) is forgotten; a tab whose time
+    /// has come is due and starts waiting again.
+    pub(crate) fn tick(
+        &mut self,
+        hidden: &[TabId],
+        timeout: Option<Duration>,
+        now: Instant,
+    ) -> Tick {
+        let Some(timeout) = timeout else {
+            self.hidden.clear();
+            return Tick::default();
+        };
+        self.hidden.retain(|tab, _| hidden.contains(tab));
+        let mut tick = Tick::default();
+        for tab in hidden {
+            let since = self.hidden.entry(*tab).or_insert(now);
+            if now.saturating_duration_since(*since) >= timeout {
+                tick.due.push(*tab);
+                *since = now;
+            }
+            tick.next = crate::repaint::earliest(tick.next, Some(*since + timeout));
+        }
+        tick
+    }
+
+    /// The setting changed: every tab waits the new time from now.
+    pub(crate) fn rearm(&mut self, now: Instant) {
+        for since in self.hidden.values_mut() {
+            *since = now;
+        }
+    }
+}
+
+/// Every tab that has an engine tab and is not its window's active tab,
+/// in strip order, window by window.
+pub(crate) fn hidden_live_tabs(browser: &Browser) -> Vec<TabId> {
+    browser
+        .windows
+        .iter()
+        .flat_map(|w| {
+            w.tabs
+                .iter()
+                .filter(move |t| t.id != w.active && !t.deferred)
+                .map(|t| t.id)
+        })
+        .collect()
+}
+
+/// The variable a scripted run sets to make tabs sleep after seconds
+/// rather than minutes. Only with the `test-hooks` feature.
+pub(crate) const VARIABLE: &str = "OSMENA_TEST_TAB_SLEEP_SECS";
+
+/// The timeout in force: the setting's, or a scripted run's.
+pub(crate) fn timeout(setting: TabSleep) -> Option<Duration> {
+    #[cfg(feature = "test-hooks")]
+    {
+        hooked(setting.timeout(), test_seconds())
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    {
+        setting.timeout()
+    }
+}
+
+/// A scripted run's seconds stand in for the setting's minutes, but Off
+/// stays Off: the model refuses every tab then, whatever the clock says.
+#[cfg(feature = "test-hooks")]
+fn hooked(setting: Option<Duration>, seconds: Option<f64>) -> Option<Duration> {
+    match (setting, seconds) {
+        (Some(_), Some(seconds)) => Duration::try_from_secs_f64(seconds).ok().or(setting),
+        _ => setting,
+    }
+}
+
+/// The variable's value, read once, with a line that says so.
+#[cfg(feature = "test-hooks")]
+fn test_seconds() -> Option<f64> {
+    static SECONDS: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    *SECONDS.get_or_init(|| {
+        let seconds = std::env::var(VARIABLE).ok()?.trim().parse::<f64>().ok()?;
+        log::warn!("TEST HOOK: tabs sleep after {seconds} s behind another");
+        Some(seconds)
+    })
+}
+
+/// A build without hooks says so when the variable is set.
+#[cfg(not(feature = "test-hooks"))]
+pub(crate) fn warn_of_hook_asked() {
+    if std::env::var_os(VARIABLE).is_some() {
+        log::warn!(
+            "{VARIABLE} is set, but this build has no test hooks: build with `--features test-hooks`"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TIMEOUT: Duration = Duration::from_secs(600);
+
+    #[test]
+    fn a_tab_is_not_due_until_it_has_been_hidden_for_the_timeout() {
+        let mut timers = SleepTimers::default();
+        let start = Instant::now();
+        let (a, b) = (TabId(1), TabId(2));
+        assert_eq!(
+            timers.tick(&[a, b], Some(TIMEOUT), start),
+            Tick {
+                due: vec![],
+                next: Some(start + TIMEOUT)
+            }
+        );
+        let almost = start + TIMEOUT - Duration::from_secs(1);
+        assert!(timers.tick(&[a, b], Some(TIMEOUT), almost).due.is_empty());
+        let tick = timers.tick(&[a, b], Some(TIMEOUT), start + TIMEOUT);
+        assert_eq!(tick.due, vec![a, b], "both, in strip order");
+    }
+
+    #[test]
+    fn a_tab_that_was_due_waits_another_full_timeout() {
+        let mut timers = SleepTimers::default();
+        let start = Instant::now();
+        let a = TabId(1);
+        timers.tick(&[a], Some(TIMEOUT), start);
+        let first = start + TIMEOUT;
+        assert_eq!(timers.tick(&[a], Some(TIMEOUT), first).due, vec![a]);
+        // Refused, or it did not sleep: still hidden, still live.
+        let tick = timers.tick(&[a], Some(TIMEOUT), first + Duration::from_secs(1));
+        assert_eq!(
+            tick,
+            Tick {
+                due: vec![],
+                next: Some(first + TIMEOUT)
+            }
+        );
+        assert_eq!(
+            timers.tick(&[a], Some(TIMEOUT), first + TIMEOUT).due,
+            vec![a]
+        );
+    }
+
+    #[test]
+    fn a_tab_hidden_later_has_its_own_time() {
+        let mut timers = SleepTimers::default();
+        let start = Instant::now();
+        let (a, b) = (TabId(1), TabId(2));
+        timers.tick(&[a], Some(TIMEOUT), start);
+        let later = start + Duration::from_secs(100);
+        assert_eq!(
+            timers.tick(&[a, b], Some(TIMEOUT), later).next,
+            Some(start + TIMEOUT)
+        );
+        let tick = timers.tick(&[a, b], Some(TIMEOUT), start + TIMEOUT);
+        assert_eq!(tick.due, vec![a]);
+        assert_eq!(tick.next, Some(later + TIMEOUT), "b's turn is next");
+    }
+
+    #[test]
+    fn a_tab_that_was_shown_starts_over_when_hidden_again() {
+        let mut timers = SleepTimers::default();
+        let start = Instant::now();
+        let a = TabId(1);
+        timers.tick(&[a], Some(TIMEOUT), start);
+        let shown = start + Duration::from_secs(500);
+        assert_eq!(timers.tick(&[], Some(TIMEOUT), shown), Tick::default());
+        let hidden = start + Duration::from_secs(550);
+        timers.tick(&[a], Some(TIMEOUT), hidden);
+        assert!(
+            timers
+                .tick(&[a], Some(TIMEOUT), start + TIMEOUT)
+                .due
+                .is_empty()
+        );
+        assert_eq!(
+            timers.tick(&[a], Some(TIMEOUT), hidden + TIMEOUT).due,
+            vec![a]
+        );
+    }
+
+    #[test]
+    fn off_clears_the_timers_and_wakes_nobody() {
+        let mut timers = SleepTimers::default();
+        let start = Instant::now();
+        let a = TabId(1);
+        timers.tick(&[a], Some(TIMEOUT), start);
+        assert_eq!(
+            timers.tick(&[a], None, start + TIMEOUT * 2),
+            Tick::default()
+        );
+        // Switched on again: a full wait from then.
+        let on = start + TIMEOUT * 3;
+        let tick = timers.tick(&[a], Some(TIMEOUT), on);
+        assert_eq!(
+            tick,
+            Tick {
+                due: vec![],
+                next: Some(on + TIMEOUT)
+            }
+        );
+    }
+
+    #[test]
+    fn a_changed_setting_makes_every_tab_wait_the_new_time_from_now() {
+        let mut timers = SleepTimers::default();
+        let start = Instant::now();
+        let (a, b) = (TabId(1), TabId(2));
+        timers.tick(&[a, b], Some(TIMEOUT), start);
+        let changed = start + Duration::from_secs(590);
+        timers.rearm(changed);
+        let shorter = Duration::from_secs(300);
+        let tick = timers.tick(&[a, b], Some(shorter), start + TIMEOUT);
+        assert_eq!(
+            tick,
+            Tick {
+                due: vec![],
+                next: Some(changed + shorter)
+            }
+        );
+        assert_eq!(
+            timers.tick(&[a, b], Some(shorter), changed + shorter).due,
+            vec![a, b]
+        );
+    }
+
+    #[test]
+    fn the_hidden_live_tabs_are_those_with_an_engine_tab_behind_the_active_one() {
+        use osmena_core::{Profile, Settings, Tab, Window, WindowId};
+        use std::path::PathBuf;
+        use url::Url;
+
+        let profile = Profile {
+            name: "default".to_string(),
+            dir: PathBuf::from("profile"),
+            engine_dir: PathBuf::from("profile/engine"),
+            guest: false,
+        };
+        let mut b = Browser::new(profile, Settings::default());
+        let page = |n: u64| {
+            Tab::new(
+                TabId(n),
+                Url::parse(&format!("https://site{n}.example/")).expect("a test address"),
+            )
+        };
+        let mut window = Window::with_tab(WindowId(1), page(1));
+        window.tabs.push(page(2));
+        window.tabs.push(page(3));
+        window.tabs[2].deferred = true;
+        window.active = TabId(2);
+        b.windows.push(window);
+        assert_eq!(hidden_live_tabs(&b), vec![TabId(1)]);
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn a_scripted_runs_seconds_stand_in_for_the_minutes_but_off_stays_off() {
+        let setting = Some(Duration::from_secs(900));
+        assert_eq!(hooked(setting, Some(20.0)), Some(Duration::from_secs(20)));
+        assert_eq!(hooked(setting, None), setting);
+        assert_eq!(hooked(None, Some(20.0)), None);
+        assert_eq!(hooked(setting, Some(-1.0)), setting, "not a time");
+    }
+}

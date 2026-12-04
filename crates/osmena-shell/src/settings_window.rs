@@ -758,6 +758,32 @@ fn draw_general(ui: &mut egui::Ui, settings: &mut Settings, activity: &mut FormA
             });
             ui.end_row();
 
+            ui.label("Tab sleep");
+            ui.vertical(|ui| {
+                egui::ComboBox::from_id_salt("tab-sleep")
+                    .selected_text(settings.tab_sleep.label())
+                    .show_ui(ui, |ui| {
+                        for choice in osmena_core::TabSleep::ALL {
+                            if ui
+                                .selectable_value(&mut settings.tab_sleep, choice, choice.label())
+                                .changed()
+                            {
+                                activity.edited = true;
+                                activity.committed = true;
+                            }
+                        }
+                    });
+                ui.label(
+                    egui::RichText::new(
+                        "A tab left in the background this long is put to sleep to give its \
+                         memory back. It reloads when shown and loses its Back history.",
+                    )
+                    .small()
+                    .weak(),
+                );
+            });
+            ui.end_row();
+
             ui.label("On launch");
             ui.vertical(|ui| {
                 let restore = ui.checkbox(
@@ -1946,6 +1972,35 @@ mod tests {
             });
             let theme = if dark { "dark" } else { "light" };
             picture.save_png(&dir.join(format!("settings-extensions-{theme}.png")));
+        }
+    }
+
+    #[test]
+    #[ignore = "writes pictures of the settings window's General section to target/sheets"]
+    fn sheet_of_the_general_section() {
+        let dir = match std::env::var_os("OSMENA_SHEET_DIR") {
+            Some(dir) => std::path::PathBuf::from(dir),
+            None => {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/sheets")
+            }
+        };
+        for dark in [false, true] {
+            let mut settings = Settings {
+                chrome_color: osmena_core::ChromeColor::Shell,
+                ..Settings::default()
+            };
+            let size = egui::Vec2::new(720.0, 620.0);
+            let picture = crate::raster::render(2.0, size, dark, egui::Color32::WHITE, |ui| {
+                theme::tint(ui.ctx(), settings.chrome_color);
+                egui::CentralPanel::default().show_inside(ui, |ui| {
+                    ui.heading("General");
+                    ui.add_space(8.0);
+                    let mut activity = FormActivity::default();
+                    draw_general(ui, &mut settings, &mut activity);
+                });
+            });
+            let theme = if dark { "dark" } else { "light" };
+            picture.save_png(&dir.join(format!("settings-general-{theme}.png")));
         }
     }
 

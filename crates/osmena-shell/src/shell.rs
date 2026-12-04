@@ -736,6 +736,8 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
         crate::diagnostics::faults::announce();
         #[cfg(not(feature = "test-hooks"))]
         crate::diagnostics::warn_of_faults_asked();
+        #[cfg(not(feature = "test-hooks"))]
+        crate::sleep::warn_of_hook_asked();
         if let Some(delay) = self.startup.exit_after {
             let proxy = self.shared.proxy.clone();
             let _ = std::thread::Builder::new()

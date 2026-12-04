@@ -205,6 +205,10 @@ pub struct ProfileApp<E: Engine> {
     menu_revision: u64,
     /// The tabs warming now.
     warms: HashMap<TabId, Warm>,
+    /// When each live tab behind another was hidden (`sleep.rs`), and the
+    /// setting those times were counted under.
+    sleeps: crate::sleep::SleepTimers,
+    sleep_setting: osmena_core::TabSleep,
     /// Where a window about to open goes (`EngineAction::PlaceWindow`
     /// arrives before its `OpenWindow`).
     pending_geometry: HashMap<WindowId, WindowGeometry>,
@@ -265,6 +269,7 @@ impl<E: Engine> ProfileApp<E> {
         );
         browser.launch.drive = launch.initial_drive_state();
         let default_browser_proxy = Arc::new(Mutex::new(shared.proxy.clone()));
+        let sleep_setting = browser.settings.tab_sleep;
         ProfileApp {
             brand,
             engine_info,
@@ -292,6 +297,8 @@ impl<E: Engine> ProfileApp<E> {
             menu_revision: 0,
             warm_next: None,
             warms: HashMap::new(),
+            sleeps: Default::default(),
+            sleep_setting,
             pending_geometry: HashMap::new(),
             focus_order: Vec::new(),
             session_final: false,
@@ -741,6 +748,21 @@ impl<E: Engine> ProfileApp<E> {
             self.perform_all(actions, event_loop);
         }
         next
+    }
+
+    /// Send `Command::SleepTab` for the tabs that have been behind
+    /// another for `Settings::tab_sleep`, and say when the next is due.
+    /// Like `tick_warms` it calls `dispatch` itself: nothing here is the
+    /// user's doing, and the session does not change until a tab sleeps.
+    fn tick_sleeps(&mut self, event_loop: &ActiveEventLoop) -> Option<Instant> {
+        let timeout = crate::sleep::timeout(self.browser.settings.tab_sleep);
+        let hidden = crate::sleep::hidden_live_tabs(&self.browser);
+        let tick = self.sleeps.tick(&hidden, timeout, Instant::now());
+        for tab in tick.due {
+            let actions = dispatch(&mut self.browser, &Command::SleepTab(tab));
+            self.perform_all(actions, event_loop);
+        }
+        tick.next
     }
 
     /// Write the session a moment from now.
@@ -2300,6 +2322,20 @@ impl<E: Engine> ProfileApp<E> {
                         warm.loaded.get_or_insert_with(Instant::now);
                     }
                 }
+                // The line is read after `apply`, so a tab that slept is
+                // shown asleep here.
+                EngineEvent::SleepAnswer { tab, verdict } => {
+                    let t = self.browser.tab(*tab);
+                    let address = t.map(|t| osmena_core::diagnostics::page_address(&t.url));
+                    let asleep = t.is_some_and(|t| t.deferred && t.slept);
+                    diagnostics::journal(
+                        &self.source(),
+                        sleep_line(*tab, address.as_deref(), *verdict, asleep),
+                    );
+                    if asleep {
+                        self.session_changed();
+                    }
+                }
                 _ => {}
             }
             if matches!(event, EngineEvent::ExtensionsChanged(_))
@@ -2400,6 +2436,12 @@ impl<E: Engine> ProfileApp<E> {
     fn settings_changed(&mut self) {
         self.menu_moved();
         self.save_settings();
+        // A different sleep time counts from now for every tab; Off
+        // clears the timers at the next tick.
+        if self.sleep_setting != self.browser.settings.tab_sleep {
+            self.sleep_setting = self.browser.settings.tab_sleep;
+            self.sleeps.rearm(Instant::now());
+        }
         if self.engine_info.downloads
             && let Some(engine) = &self.engine
         {
@@ -2544,6 +2586,25 @@ fn unresponsive_line(tab: TabId, address: Option<&str>, unresponsive: bool) -> S
         format!("tab {} ({page}) has stopped responding", tab.0)
     } else {
         format!("tab {} ({page}) responds again", tab.0)
+    }
+}
+
+/// The run log's line for an engine's answer about a tab's sleep.
+/// `asleep` is whether the model put the tab to sleep on it.
+fn sleep_line(
+    tab: TabId,
+    address: Option<&str>,
+    verdict: osmena_core::SleepVerdict,
+    asleep: bool,
+) -> String {
+    use osmena_core::SleepVerdict;
+    let page = address.unwrap_or("a tab that is gone");
+    match verdict {
+        SleepVerdict::May if asleep => format!("tab {} ({page}) was put to sleep", tab.0),
+        SleepVerdict::May => format!("tab {} ({page}) may sleep, but is in use again", tab.0),
+        SleepVerdict::Refused(why) => {
+            format!("tab {} ({page}) stays awake: {}", tab.0, why.reason())
+        }
     }
 }
 
@@ -2867,6 +2928,7 @@ impl<E: Engine> ProfileApp<E> {
             }
         }
         next = repaint::earliest(next, self.tick_warms(event_loop));
+        next = repaint::earliest(next, self.tick_sleeps(event_loop));
         if self.exiting {
             return None;
         }
@@ -3193,6 +3255,33 @@ mod tests {
         assert_eq!(
             unresponsive_line(TabId(7), None, false),
             "tab 7 (a page that is no tab) responds again"
+        );
+    }
+
+    #[test]
+    fn the_run_log_says_which_tab_slept_and_why_another_did_not() {
+        use osmena_core::{SleepRefusal, SleepVerdict};
+        let page = Some("https://a.example/page");
+        assert_eq!(
+            sleep_line(TabId(3), page, SleepVerdict::May, true),
+            "tab 3 (https://a.example/page) was put to sleep"
+        );
+        assert_eq!(
+            sleep_line(TabId(3), page, SleepVerdict::May, false),
+            "tab 3 (https://a.example/page) may sleep, but is in use again"
+        );
+        assert_eq!(
+            sleep_line(
+                TabId(3),
+                page,
+                SleepVerdict::Refused(SleepRefusal::Audio),
+                false
+            ),
+            "tab 3 (https://a.example/page) stays awake: it is playing sound"
+        );
+        assert_eq!(
+            sleep_line(TabId(4), None, SleepVerdict::May, false),
+            "tab 4 (a tab that is gone) may sleep, but is in use again"
         );
     }
 }
