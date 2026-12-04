@@ -49,8 +49,8 @@ pub use download::{
     describe_bytes, describe_download, system_downloads_dir,
 };
 pub use event::{
-    Cursor, EditState, EngineEvent, Media, MediaKind, Misspelling, PageContext, PendingTab, apply,
-    window_losing_panel,
+    Cursor, EditState, EngineEvent, Media, MediaKind, Misspelling, PageContext, PendingTab,
+    SleepRefusal, SleepVerdict, apply, window_losing_panel,
 };
 pub use extension::{
     Extension, ExtensionCommand, ExtensionReply, ExtensionRequest, ExtensionSource,
@@ -76,7 +76,7 @@ pub use session::{
 };
 pub use settings::{
     ChromeColor, DownloadSettings, ProfileSettings, SearchSettings, Settings, SettingsError,
-    UrlTemplate,
+    TabSleep, UrlTemplate,
 };
 pub use suggest::{Completion, Suggestion, SuggestionSource, completion, suggestions};
 pub use update::{Asset, AvailableUpdate, BuildId, Manifest, UpdateSource, UpdateStatus};

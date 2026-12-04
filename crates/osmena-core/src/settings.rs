@@ -65,6 +65,8 @@ pub struct Settings {
     /// The zoom level, in percent, of sites without one of their own
     /// (`crate::zoom`).
     pub page_zoom: u16,
+    /// When a tab behind another is put to sleep.
+    pub tab_sleep: TabSleep,
     /// Where downloads go and whether to ask for each file.
     pub downloads: DownloadSettings,
     /// The Launch Panel: its widgets and what they need.
@@ -101,6 +103,7 @@ impl Default for Settings {
             show_bookmarks_bar: false,
             last_bookmark_group: String::new(),
             page_zoom: 100,
+            tab_sleep: TabSleep::default(),
             downloads: DownloadSettings::default(),
             launch: LaunchSettings::default(),
             check_default_browser: true,
@@ -231,6 +234,55 @@ impl UrlTemplate {
             format!("{}{encoded}", self.url.trim())
         };
         Url::parse(&text).ok()
+    }
+}
+
+/// How long a tab stays behind another before it is put to sleep: its
+/// engine tab closed, its memory given back, the tab kept in the strip to
+/// reload when shown. For the whole browser.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TabSleep {
+    /// No tab is put to sleep.
+    Off,
+    Min5,
+    Min10,
+    #[default]
+    Min15,
+    Min30,
+}
+
+impl TabSleep {
+    /// Every choice, in the settings window's order.
+    pub const ALL: [TabSleep; 5] = [
+        TabSleep::Off,
+        TabSleep::Min5,
+        TabSleep::Min10,
+        TabSleep::Min15,
+        TabSleep::Min30,
+    ];
+
+    /// How long hidden, or `None` for never.
+    pub fn timeout(self) -> Option<std::time::Duration> {
+        let minutes = match self {
+            TabSleep::Off => return None,
+            TabSleep::Min5 => 5,
+            TabSleep::Min10 => 10,
+            TabSleep::Min15 => 15,
+            TabSleep::Min30 => 30,
+        };
+        Some(std::time::Duration::from_secs(minutes * 60))
+    }
+
+    /// The choice as the settings window names it.
+    pub fn label(self) -> &'static str {
+        match self {
+            TabSleep::Off => "Off",
+            TabSleep::Min5 => "5 minutes",
+            TabSleep::Min10 => "10 minutes",
+            TabSleep::Min15 => "15 minutes",
+            TabSleep::Min30 => "30 minutes",
+        }
     }
 }
 
@@ -515,6 +567,44 @@ mod tests {
     use crate::brand::test_support::BRAND;
 
     #[test]
+    fn tab_sleep_defaults_to_fifteen_minutes_and_reads_its_five_names() {
+        assert_eq!(Settings::default().tab_sleep, TabSleep::Min15);
+        for (name, value, minutes) in [
+            ("off", TabSleep::Off, None),
+            ("min5", TabSleep::Min5, Some(5)),
+            ("min10", TabSleep::Min10, Some(10)),
+            ("min15", TabSleep::Min15, Some(15)),
+            ("min30", TabSleep::Min30, Some(30)),
+        ] {
+            let s = Settings::parse(&format!("tab_sleep = \"{name}\"\n")).unwrap();
+            assert_eq!(s.tab_sleep, value);
+            assert_eq!(
+                value.timeout(),
+                minutes.map(|m| std::time::Duration::from_secs(m * 60))
+            );
+            assert!(
+                s.to_toml()
+                    .unwrap()
+                    .contains(&format!("tab_sleep = \"{name}\""))
+            );
+        }
+        assert!(matches!(
+            Settings::parse("tab_sleep = \"min7\"\n"),
+            Err(SettingsError::Parse(_))
+        ));
+        assert_eq!(TabSleep::ALL.len(), 5);
+    }
+
+    #[test]
+    fn tab_sleep_labels_read_as_the_settings_window_shows_them() {
+        let labels: Vec<&str> = TabSleep::ALL.iter().map(|s| s.label()).collect();
+        assert_eq!(
+            labels,
+            ["Off", "5 minutes", "10 minutes", "15 minutes", "30 minutes"]
+        );
+    }
+
+    #[test]
     fn round_trips_through_toml() {
         let s = Settings {
             homepage: "https://a.example/".to_string(),
@@ -539,6 +629,7 @@ mod tests {
             show_bookmarks_bar: true,
             last_bookmark_group: "Work".to_string(),
             page_zoom: 110,
+            tab_sleep: TabSleep::Min30,
             downloads: DownloadSettings {
                 directory: Some(PathBuf::from("D:/files")),
                 ask_where_to_save: true,

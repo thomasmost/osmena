@@ -23,7 +23,7 @@ use crate::model::{
 };
 use crate::profile::{Avatar, DEFAULT_PROFILE_NAME, ProfileEntry};
 use crate::session::{Session, WindowGeometry};
-use crate::settings::{ChromeColor, UrlTemplate};
+use crate::settings::{ChromeColor, TabSleep, UrlTemplate};
 use crate::update::{AvailableUpdate, UpdateStatus};
 use crate::zoom::{ZOOM_MAX, ZOOM_MIN, next_step};
 
@@ -285,6 +285,13 @@ pub enum Command {
     /// The warm of a tab is over, its title and favicon in or not: the
     /// engine's tab goes and the model's stays, deferred.
     WarmDone(TabId),
+    /// Put a tab that has been behind another long enough to sleep
+    /// (`Settings::tab_sleep`). The shell sends it on a timer and an
+    /// engine's extensions through `ExtensionRequest::DiscardTab`.
+    /// Refused, with no action, for a tab that must stay awake; otherwise
+    /// the engine is asked (`EngineAction::AskSleep`) and the tab sleeps
+    /// only on its `EngineEvent::SleepAnswer`.
+    SleepTab(TabId),
     NextTab(WindowId),
     PreviousTab(WindowId),
     /// Activate the tab at `index` in `window`'s strip; nothing if there
@@ -704,6 +711,11 @@ pub enum EngineAction {
     /// and a `Command::WarmDone` once each has them, or has had long
     /// enough. The shell keeps the time.
     WarmTabs(Vec<TabId>),
+    /// Ask the engine whether `tab`, a live tab behind another, may be
+    /// put to sleep: `TabHost::ask_sleep`. The answer is
+    /// `EngineEvent::SleepAnswer`; an engine that never answers never has
+    /// a tab put to sleep.
+    AskSleep(TabId),
     /// Open a native window for `window` whose first tab is `tab` at `url`.
     OpenWindow {
         window: WindowId,
@@ -1470,6 +1482,7 @@ pub fn dispatch(browser: &mut Browser, cmd: &Command) -> Vec<EngineAction> {
         }
         Command::WarmTab(tab) => warm_tab(browser, *tab),
         Command::WarmDone(tab) => warm_done(browser, *tab),
+        Command::SleepTab(tab) => sleep_tab(browser, *tab),
         Command::PromptRenameFolder(folder) => {
             let Some(window) = browser.window_of_folder(*folder) else {
                 return Vec::new();
@@ -2018,6 +2031,76 @@ pub fn restore_session(browser: &mut Browser, session: &Session) -> Vec<EngineAc
     actions
 }
 
+/// Whether nothing the model can see keeps `t` awake. The tab on show is
+/// the caller's to rule out: a tab does not know its window.
+fn may_sleep(t: &Tab) -> bool {
+    !t.asking_sleep
+        && !t.deferred
+        && !t.warming
+        && t.crashed.is_none()
+        && t.blocked.is_none()
+        && !t.unresponsive
+        && !t.capture.any()
+        && t.panel.is_none()
+        && matches!(t.url.scheme(), "http" | "https")
+}
+
+fn is_shown(browser: &Browser, tab: TabId) -> bool {
+    browser
+        .window_of_tab(tab)
+        .and_then(|id| browser.window(id))
+        .is_some_and(|w| w.active == tab)
+}
+
+/// `Command::SleepTab`: ask the engine about `tab` when it may sleep
+/// (`may_sleep`, and not the tab on show, and the setting on). Asked
+/// about once: a tab already asking gets nothing more.
+pub(crate) fn sleep_tab(browser: &mut Browser, tab: TabId) -> Vec<EngineAction> {
+    if browser.settings.tab_sleep == TabSleep::Off || is_shown(browser, tab) {
+        return Vec::new();
+    }
+    match browser.tab_mut(tab) {
+        Some(t) if may_sleep(t) => {
+            t.asking_sleep = true;
+            vec![EngineAction::AskSleep(tab)]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The engine answered `EngineAction::AskSleep`. On `May`, a tab that is
+/// still asking, still behind another and still free of everything
+/// `may_sleep` rules out becomes a tab with no engine tab, as a restored
+/// one is, and its engine tab is closed. Anything else only ends the
+/// asking.
+pub(crate) fn sleep_answer(
+    browser: &mut Browser,
+    tab: TabId,
+    verdict: crate::event::SleepVerdict,
+) -> Vec<EngineAction> {
+    let shown = is_shown(browser, tab);
+    let Some(t) = browser.tab_mut(tab) else {
+        return Vec::new();
+    };
+    if !std::mem::take(&mut t.asking_sleep) {
+        return Vec::new();
+    }
+    if shown || verdict != crate::event::SleepVerdict::May || !may_sleep(t) {
+        return Vec::new();
+    }
+    t.deferred = true;
+    t.slept = true;
+    t.woke = false;
+    t.load = LoadState::Idle;
+    t.capture = crate::media::MediaCapture::default();
+    t.unresponsive = false;
+    // The engine's tab takes its history with it.
+    t.can_go_back = false;
+    t.can_go_forward = false;
+    t.status.clear();
+    vec![EngineAction::CloseTab(tab)]
+}
+
 /// Load `tab`, a deferred one, in the engine out of sight for its title
 /// and favicon: created hidden, it stays deferred (faint, no throbber)
 /// until [`warm_done`] lets the engine's tab go again or the user shows
@@ -2036,7 +2119,7 @@ fn warm_tab(browser: &mut Browser, tab: TabId) -> Vec<EngineAction> {
         return Vec::new();
     }
     match browser.tab_mut(tab) {
-        Some(t) if t.deferred && !t.warming => {
+        Some(t) if t.deferred && !t.warming && !t.slept => {
             t.warming = true;
             vec![EngineAction::CreateHiddenTab {
                 window,
@@ -2081,6 +2164,8 @@ fn show_tab(w: &mut Window, tab: TabId, mark: Option<BlockedPage>) -> EngineActi
     let window = w.id;
     match w.tab_mut(tab) {
         Some(t) if t.deferred => {
+            t.asking_sleep = false;
+            t.woke = false;
             t.deferred = false;
             match mark {
                 Some(page) => t.block(page),
@@ -2097,7 +2182,22 @@ fn show_tab(w: &mut Window, tab: TabId, mark: Option<BlockedPage>) -> EngineActi
                 EngineAction::CreateTab { window, tab, url }
             }
         }
-        _ => EngineAction::Show(tab),
+        Some(t) => {
+            t.asking_sleep = false;
+            EngineAction::Show(tab)
+        }
+        None => EngineAction::Show(tab),
+    }
+}
+
+/// `tab` was the tab on show and is now behind another: a woken tab's
+/// "memory saved" mark has been seen.
+pub(crate) fn put_behind(w: &mut Window, tab: TabId) {
+    if let Some(t) = w.tab_mut(tab)
+        && !t.deferred
+    {
+        t.slept = false;
+        t.woke = false;
     }
 }
 
@@ -2591,6 +2691,7 @@ fn new_tab(browser: &mut Browser, window: WindowId, url: Url) -> Vec<EngineActio
         .window_mut(window)
         .expect("window existence checked above");
     let previous = w.active;
+    put_behind(w, previous);
     w.tabs.push(t);
     w.active = tab;
     w.select_only(tab);
@@ -2714,6 +2815,7 @@ fn activate_tab(browser: &mut Browser, tab: TabId) -> Vec<EngineAction> {
         return Vec::new();
     }
     let previous = w.active;
+    put_behind(w, previous);
     w.active = tab;
     w.select_only(tab);
     let mut actions = vec![EngineAction::Hide(previous), show_tab(w, tab, mark)];
@@ -3236,6 +3338,10 @@ fn answer_request(
                 Ok((vec![action], ExtensionReply::Tab(tab)))
             }
         }
+        ExtensionRequest::DiscardTab(tab) => {
+            known_tabs(browser, std::slice::from_ref(tab))?;
+            Ok((sleep_tab(browser, *tab), ExtensionReply::Done))
+        }
         ExtensionRequest::CloseTabs(tabs) => {
             known_tabs(browser, tabs)?;
             remember_closed(browser, tabs);
@@ -3440,6 +3546,7 @@ fn launch_fetches(browser: &mut Browser, force: bool) -> Vec<EngineAction> {
 mod tests {
     use super::*;
     use crate::model::test_support::{browser, url};
+    use crate::{SleepRefusal, SleepVerdict};
 
     /// A browser with one window holding one tab. Returns the ids.
     fn one_window() -> (Browser, WindowId, TabId) {
@@ -7673,6 +7780,312 @@ title = "B"
 
     fn url_of(s: &str) -> Url {
         url(s)
+    }
+
+    /// Two tabs on web pages: the first behind, the second shown.
+    fn one_behind() -> (Browser, WindowId, TabId, TabId) {
+        let (b, window, tabs) = window_with(&["https://a.example/", "https://b.example/"]);
+        (b, window, tabs[0], tabs[1])
+    }
+
+    #[test]
+    fn a_tab_behind_another_is_asked_about_and_only_once() {
+        let (mut b, _, behind, _) = one_behind();
+        assert_eq!(
+            dispatch(&mut b, &Command::SleepTab(behind)),
+            vec![EngineAction::AskSleep(behind)]
+        );
+        assert!(b.tab(behind).unwrap().asking_sleep);
+        assert!(
+            dispatch(&mut b, &Command::SleepTab(behind)).is_empty(),
+            "asked already"
+        );
+    }
+
+    #[test]
+    fn the_tab_on_show_and_a_tab_that_is_no_tab_are_never_asked_about() {
+        let (mut b, _, _, shown) = one_behind();
+        assert!(dispatch(&mut b, &Command::SleepTab(shown)).is_empty());
+        assert!(!b.tab(shown).unwrap().asking_sleep);
+        assert!(dispatch(&mut b, &Command::SleepTab(TabId(99))).is_empty());
+    }
+
+    #[test]
+    fn nothing_sleeps_while_the_setting_is_off() {
+        let (mut b, _, behind, _) = one_behind();
+        b.settings.tab_sleep = TabSleep::Off;
+        assert!(dispatch(&mut b, &Command::SleepTab(behind)).is_empty());
+        assert!(!b.tab(behind).unwrap().asking_sleep);
+    }
+
+    #[test]
+    fn a_tab_that_must_stay_awake_is_not_asked_about() {
+        type Mark = fn(&mut Tab);
+        let cases: [(&str, Mark); 8] = [
+            ("asleep already", |t| t.deferred = true),
+            ("warming", |t| {
+                t.deferred = true;
+                t.warming = true;
+            }),
+            ("crashed", |t| t.crashed = Some("killed".to_string())),
+            ("unresponsive", |t| t.unresponsive = true),
+            ("using the microphone", |t| t.capture.microphone = true),
+            ("using the camera", |t| t.capture.camera = true),
+            ("not a web page", |t| t.url = url("about:blank")),
+            ("a local file", |t| t.url = url("file:///tmp/a.pdf")),
+        ];
+        for (what, mark) in cases {
+            let (mut b, _, behind, _) = one_behind();
+            mark(b.tab_mut(behind).unwrap());
+            assert!(
+                dispatch(&mut b, &Command::SleepTab(behind)).is_empty(),
+                "{what}"
+            );
+            assert!(!b.tab(behind).unwrap().asking_sleep, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_blocked_tab_is_not_asked_about() {
+        let (mut b, _, behind, _) = one_behind();
+        b.tab_mut(behind)
+            .unwrap()
+            .block(BlockedPage::new("a.example", 0));
+        assert!(dispatch(&mut b, &Command::SleepTab(behind)).is_empty());
+        assert!(!b.tab(behind).unwrap().asking_sleep);
+    }
+
+    #[test]
+    fn a_tab_with_its_own_side_panel_is_not_asked_about() {
+        let (mut b, _, behind, _) = one_behind();
+        b.tab_mut(behind).unwrap().panel = Some(SidePanel {
+            extension: "ext".to_string(),
+            page: "panel.html".to_string(),
+            view: TabId(50),
+        });
+        assert!(dispatch(&mut b, &Command::SleepTab(behind)).is_empty());
+        assert!(!b.tab(behind).unwrap().asking_sleep);
+    }
+
+    fn answer(b: &mut Browser, tab: TabId, verdict: SleepVerdict) -> Vec<EngineAction> {
+        crate::apply(b, &crate::EngineEvent::SleepAnswer { tab, verdict })
+    }
+
+    /// `one_behind`, with the tab behind put to sleep.
+    fn one_asleep() -> (Browser, WindowId, TabId, TabId) {
+        let (mut b, window, behind, shown) = one_behind();
+        dispatch(&mut b, &Command::SleepTab(behind));
+        assert_eq!(
+            answer(&mut b, behind, SleepVerdict::May),
+            vec![EngineAction::CloseTab(behind)]
+        );
+        (b, window, behind, shown)
+    }
+
+    #[test]
+    fn a_tab_that_may_sleep_becomes_a_tab_with_no_engine_tab() {
+        let (mut b, _, behind, _) = one_behind();
+        {
+            let t = b.tab_mut(behind).unwrap();
+            t.title = "A page".to_string();
+            t.load = LoadState::Complete;
+            t.can_go_back = true;
+            t.status = "https://a.example/link".to_string();
+        }
+        dispatch(&mut b, &Command::SleepTab(behind));
+        assert_eq!(
+            answer(&mut b, behind, SleepVerdict::May),
+            vec![EngineAction::CloseTab(behind)]
+        );
+        let t = b.tab(behind).unwrap();
+        assert!(t.deferred && t.slept && !t.warming && !t.asking_sleep && !t.woke);
+        assert_eq!(t.url, url("https://a.example/"), "its address is kept");
+        assert_eq!(t.title, "A page", "and its title");
+        assert_eq!(t.load, LoadState::Idle);
+        assert!(!t.can_go_back, "its history went with the engine's tab");
+        assert!(t.status.is_empty());
+    }
+
+    #[test]
+    fn a_refusal_keeps_the_tab_and_lets_it_be_asked_about_again() {
+        let (mut b, _, behind, _) = one_behind();
+        dispatch(&mut b, &Command::SleepTab(behind));
+        assert!(answer(&mut b, behind, SleepVerdict::Refused(SleepRefusal::Audio)).is_empty());
+        let t = b.tab(behind).unwrap();
+        assert!(!t.deferred && !t.slept && !t.asking_sleep);
+        assert_eq!(
+            dispatch(&mut b, &Command::SleepTab(behind)),
+            vec![EngineAction::AskSleep(behind)]
+        );
+    }
+
+    #[test]
+    fn an_answer_nobody_is_waiting_for_does_nothing() {
+        let (mut b, _, behind, _) = one_behind();
+        assert!(
+            answer(&mut b, behind, SleepVerdict::May).is_empty(),
+            "never asked"
+        );
+        assert!(!b.tab(behind).unwrap().deferred);
+        assert!(
+            answer(&mut b, TabId(99), SleepVerdict::May).is_empty(),
+            "no such tab"
+        );
+    }
+
+    #[test]
+    fn a_tab_shown_while_the_engine_thinks_stays_awake() {
+        let (mut b, _, behind, shown) = one_behind();
+        dispatch(&mut b, &Command::SleepTab(behind));
+        assert_eq!(
+            dispatch(&mut b, &Command::ActivateTab(behind)),
+            vec![EngineAction::Hide(shown), EngineAction::Show(behind)]
+        );
+        assert!(!b.tab(behind).unwrap().asking_sleep);
+        assert!(answer(&mut b, behind, SleepVerdict::May).is_empty());
+        assert!(!b.tab(behind).unwrap().deferred);
+    }
+
+    #[test]
+    fn a_tab_that_navigates_while_the_engine_thinks_stays_awake() {
+        let (mut b, _, behind, _) = one_behind();
+        dispatch(&mut b, &Command::SleepTab(behind));
+        crate::apply(
+            &mut b,
+            &crate::EngineEvent::UrlChanged {
+                tab: behind,
+                url: url("https://a.example/next"),
+            },
+        );
+        assert!(!b.tab(behind).unwrap().asking_sleep);
+        assert!(answer(&mut b, behind, SleepVerdict::May).is_empty());
+        assert!(!b.tab(behind).unwrap().deferred);
+    }
+
+    #[test]
+    fn a_tab_that_started_recording_while_the_engine_thinks_stays_awake() {
+        let (mut b, _, behind, _) = one_behind();
+        dispatch(&mut b, &Command::SleepTab(behind));
+        b.tab_mut(behind).unwrap().capture.microphone = true;
+        assert!(answer(&mut b, behind, SleepVerdict::May).is_empty());
+        let t = b.tab(behind).unwrap();
+        assert!(!t.deferred && !t.asking_sleep);
+    }
+
+    #[test]
+    fn a_slept_tab_wakes_when_shown_by_loading_its_address_again() {
+        let (mut b, window, asleep, shown) = one_asleep();
+        assert_eq!(
+            dispatch(&mut b, &Command::ActivateTab(asleep)),
+            vec![
+                EngineAction::Hide(shown),
+                EngineAction::CreateTab {
+                    window,
+                    tab: asleep,
+                    url: url("https://a.example/")
+                }
+            ]
+        );
+        let t = b.tab(asleep).unwrap();
+        assert!(!t.deferred && t.slept, "woken, and marked as having slept");
+    }
+
+    #[test]
+    fn a_woken_tab_keeps_its_mark_through_its_own_load_and_loses_it_at_the_next_page() {
+        let (mut b, _, asleep, _) = one_asleep();
+        dispatch(&mut b, &Command::ActivateTab(asleep));
+        let moved = |b: &mut Browser, to: &str| {
+            crate::apply(
+                b,
+                &crate::EngineEvent::UrlChanged {
+                    tab: asleep,
+                    url: url(to),
+                },
+            );
+        };
+        // The wake's own load, redirected on the way.
+        moved(&mut b, "https://a.example/");
+        moved(&mut b, "https://a.example/welcome");
+        assert!(b.tab(asleep).unwrap().slept, "still the wake's load");
+        crate::apply(
+            &mut b,
+            &crate::EngineEvent::LoadStateChanged {
+                tab: asleep,
+                state: LoadState::Complete,
+            },
+        );
+        assert!(b.tab(asleep).unwrap().slept && b.tab(asleep).unwrap().woke);
+        moved(&mut b, "https://a.example/elsewhere");
+        let t = b.tab(asleep).unwrap();
+        assert!(!t.slept && !t.woke, "another page: the mark is gone");
+    }
+
+    #[test]
+    fn a_woken_tab_loses_its_mark_when_put_behind_another() {
+        let (mut b, _, asleep, shown) = one_asleep();
+        dispatch(&mut b, &Command::ActivateTab(asleep));
+        assert!(b.tab(asleep).unwrap().slept);
+        dispatch(&mut b, &Command::ActivateTab(shown));
+        assert!(!b.tab(asleep).unwrap().slept);
+    }
+
+    #[test]
+    fn a_slept_tab_is_not_warmed_and_closes_without_asking_the_engine() {
+        let (mut b, _, asleep, _) = one_asleep();
+        assert!(dispatch(&mut b, &Command::WarmTab(asleep)).is_empty());
+        assert!(!b.tab(asleep).unwrap().warming);
+        assert!(dispatch(&mut b, &Command::CloseTab(asleep)).is_empty());
+        assert!(b.tab(asleep).is_none());
+    }
+
+    #[test]
+    fn the_close_of_a_slept_tabs_engine_tab_does_not_take_the_tab_away() {
+        let (mut b, _, asleep, _) = one_asleep();
+        assert!(crate::apply(&mut b, &crate::EngineEvent::TabClosed(asleep)).is_empty());
+        assert!(b.tab(asleep).is_some_and(|t| t.deferred && t.slept));
+    }
+
+    #[test]
+    fn slept_is_not_written_to_the_session() {
+        let (b, _, _, _) = one_asleep();
+        let text = Session::capture(&b, &|_| None).to_toml().unwrap();
+        assert!(!text.contains("slept"), "{text}");
+        let mut restored = browser();
+        restore_session(&mut restored, &Session::parse(&text).unwrap());
+        assert!(restored.windows[0].tabs.iter().all(|t| !t.slept));
+    }
+
+    #[test]
+    fn an_extensions_discard_asks_under_the_same_rules() {
+        let (mut b, _, behind, shown) = one_behind();
+        let ask = |b: &mut Browser, tab| {
+            extension_request(b, 7, "ext", &ExtensionRequest::DiscardTab(tab))
+        };
+        assert_eq!(
+            ask(&mut b, behind),
+            vec![
+                EngineAction::AskSleep(behind),
+                EngineAction::ExtensionReply {
+                    token: 7,
+                    reply: ExtensionReply::Done
+                }
+            ]
+        );
+        assert_eq!(
+            ask(&mut b, shown),
+            vec![EngineAction::ExtensionReply {
+                token: 7,
+                reply: ExtensionReply::Done
+            }],
+            "the tab on show stays, and the call still ends"
+        );
+        assert!(matches!(
+            ask(&mut b, TabId(99)).as_slice(),
+            [EngineAction::ExtensionReply {
+                reply: ExtensionReply::Refused(_),
+                ..
+            }]
+        ));
     }
 
     /// A browser with one window per list of URLs (the first opened by

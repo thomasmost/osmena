@@ -188,6 +188,10 @@ pub enum ExtensionRequest {
     },
     CloseTabs(Vec<TabId>),
     ActivateTab(TabId),
+    /// `tabs.discard` for one tab: `Command::SleepTab` under its rules.
+    /// Answered `Done` at once; whether the tab sleeps is the engine's
+    /// later answer.
+    DiscardTab(TabId),
     /// Put `tab` at `index` of its window's strip (past the end: last).
     MoveTab {
         tab: TabId,

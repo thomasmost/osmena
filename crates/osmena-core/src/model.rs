@@ -122,6 +122,20 @@ pub struct Tab {
     /// once they are in (`Command::WarmDone`), or stays and is shown if
     /// the user gets there first. Only ever set with `deferred`.
     pub warming: bool,
+    /// The engine has been asked whether this tab may sleep
+    /// (`EngineAction::AskSleep`) and has not answered. Cleared by the
+    /// answer, by the tab being shown, and by a navigation.
+    pub asking_sleep: bool,
+    /// This tab was put to sleep: with `deferred` it is asleep (no engine
+    /// tab; it reloads when shown), without it the tab has been woken and
+    /// the chrome says memory was saved. Not in the session: a restored
+    /// tab is not a slept one. Cleared when the tab is next put behind
+    /// another, or navigates once its waking load is over (`woke`).
+    pub slept: bool,
+    /// A slept tab's first load after waking has completed. Until then a
+    /// change of address is the wake's own (a redirect, say) and keeps
+    /// `slept`.
+    pub woke: bool,
     /// The block page this tab shows instead of its page: its site is
     /// blocked on this profile. `url` keeps the attempted address, so the
     /// address bar says where the user tried to go; the engine shows
@@ -152,6 +166,9 @@ impl Tab {
             zoom: 100,
             deferred: false,
             warming: false,
+            asking_sleep: false,
+            slept: false,
+            woke: false,
             blocked: None,
             panel: None,
             capture: crate::media::MediaCapture::default(),

@@ -1991,6 +1991,11 @@ impl<E: Engine> ProfileApp<E> {
                     w.host().answer_media_access(tab, request, allow);
                 }
             }
+            EngineAction::AskSleep(tab) => {
+                if let Some(w) = self.window_for_tab(tab) {
+                    w.host().ask_sleep(tab);
+                }
+            }
             EngineAction::OpenSettings => match &self.settings_window {
                 Some(sw) => sw.focus(),
                 None => match SettingsWindow::open(event_loop, engine, self.brand) {
@@ -2625,6 +2630,7 @@ fn tab_of(event: &EngineEvent) -> Option<TabId> {
         | EngineEvent::TabUnresponsive { tab, .. }
         | EngineEvent::NavigationBlocked { tab, .. }
         | EngineEvent::MediaAccessRequested { tab, .. }
+        | EngineEvent::SleepAnswer { tab, .. }
         | EngineEvent::MediaCaptureChanged { tab, .. }
         | EngineEvent::FrameReady(tab)
         | EngineEvent::TabClosed(tab) => Some(*tab),

@@ -366,6 +366,16 @@ pub trait TabHost {
     /// ignored. An engine that reports no such requests never receives
     /// it. Default: nothing.
     fn answer_media_access(&self, _tab: TabId, _request: u64, _allow: bool) {}
+    /// Say whether `tab`, a live tab the user is not looking at, may be
+    /// put to sleep: closed, to be loaded again when shown. The engine
+    /// answers exactly once with `EngineEvent::SleepAnswer`, at once or
+    /// later (it may have to ask the page): `May`, or `Refused` when
+    /// something would be lost that the model cannot see, such as open
+    /// developer tools, sound playing, edited form fields or a download
+    /// under way. On `May` the shell closes the tab through `close_tab`,
+    /// which must report no `TabClosed`. An engine that does not
+    /// implement this never has a tab put to sleep. Default: nothing.
+    fn ask_sleep(&self, _tab: TabId) {}
     /// Search `tab`'s page for `text`: afresh from the top, or on to the
     /// next match (`find_next`) `forward` or back, wrapping. The engine
     /// highlights the matches, scrolls the active one into view, and

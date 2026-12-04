@@ -6,6 +6,23 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Added
 
+- Tab sleeping, in the model and the contract. `Command::SleepTab(tab)`
+  is refused with no action for a tab that must stay awake (the tab on
+  show; deferred, warming, crashed, blocked or unresponsive; capturing;
+  showing its own side panel; not `http`/`https`; `Settings::tab_sleep`
+  off) and otherwise, for a tab not already asked about, answers
+  `EngineAction::AskSleep(tab)`, which the shell forwards to the new
+  defaulted `TabHost::ask_sleep`. The engine answers with
+  `EngineEvent::SleepAnswer { tab, verdict }` (`SleepVerdict::May` or
+  `Refused(SleepRefusal)`); on `May`, for a tab that may still sleep, the
+  tab becomes deferred with `Tab::slept` set and the answer is
+  `EngineAction::CloseTab`. An engine's `close_tab` must report no
+  `TabClosed`; one that arrives for a tab with no engine tab is now
+  ignored. New: `Settings::tab_sleep` (`TabSleep`, default `Min15`),
+  `Tab::asking_sleep`, `Tab::slept`, `Tab::woke`,
+  `ExtensionRequest::DiscardTab`. A browser adopts it by implementing
+  `ask_sleep`; a browser that does not needs no change, and its tabs never
+  sleep.
 - `osmena_core::diagnostics::PAGE_TEXT_TARGET` (`"web_page_text"`): the
   log target of text a page wrote, such as a tab's title. It is for
   stderr only. The recorder refuses it and its sub-targets at info and

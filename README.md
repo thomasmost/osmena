@@ -241,6 +241,14 @@ The engine contract, in `osmena-engine`:
   reports `TabCrashed`. The engine keeps waiting until it is told
   otherwise. An engine that never sends the event never receives the
   call and needs nothing.
+  `ask_sleep` (defaulted to nothing) asks whether a live tab the user is
+  not looking at may be put to sleep; the engine answers once with
+  `EngineEvent::SleepAnswer`, `May` or `Refused` with a `SleepRefusal`
+  (open developer tools, an attached debugger, sound, edited form fields, a
+  download, an open popup, something in flight, a document such as a PDF in
+  the engine's viewer, or no answer in time), and on `May` the shell closes
+  the tab through `close_tab` and keeps it in the strip. An engine without
+  it never has a tab put to sleep.
   `replace_with_blank` replaces the tab's current history entry with
   `about:blank` when the page it shows has just been blocked, so Back
   skips it (defaulted to a plain navigation, which adds an entry instead,
@@ -485,6 +493,17 @@ The engine contract, in `osmena-engine`:
   Known limitation: on macOS a window with the system title bar comes
   back a title bar lower each restart, since its place is saved by its
   outer corner and restored by winit's content corner.
+- **Tab sleeping.** A tab behind another for the time set in Settings
+  (`tab_sleep` in `settings.toml`: `off`, `min5`, `min10`, `min15`, the
+  default, or `min30`) is put to sleep if the engine allows it: its engine
+  tab is closed and it stays in the strip, drawn faint like a restored tab,
+  with its address, title and icon. Shown again it reloads; its Back and
+  Forward history, scroll position and anything typed are gone. The tab on
+  show, a tab using the microphone or the camera, a crashed, blocked or
+  unresponsive tab, a tab with its own side panel and a page that is not
+  `http` or `https` never sleep. (The timers, the settings row and the
+  "Memory saved" chip come with the shell's part; until then nothing sends
+  `Command::SleepTab`.)
 - **Downloads**, when the engine downloads (`EngineInfo::downloads`).
   A file goes to the downloads directory (the system's Downloads folder,
   or the one Settings names) under its suggested name, made unique, or
@@ -670,15 +689,15 @@ The engine contract, in `osmena-engine`:
   `CFBundleDocumentTypes` for the system to list it); without the claim,
   or outside a bundle, nothing of it shows. Not on Windows yet.
 - **Settings** (`settings.toml`): homepage, new-tab URL, the search
-  provider, a chrome colour per profile, the title bar switch, the
-  pinned extensions, the extension shortcuts switched off
-  (`[extension_shortcuts_off]`), the session-restore switch, the default-browser
-  offer (`check_default_browser`), the bookmarks bar switch and the
-  group the last bookmark went to, the default page zoom, `[downloads]`
-  (the directory and whether to ask each time), `[launch]` (the
-  panel's widgets in order, the question templates, the weather
-  location and units, hidden sites), and `[profile]` (name, avatar, shared
-  bookmarks, extensions to copy at the next start).
+  provider, a chrome colour per profile, the title bar switch, the pinned
+  extensions, the extension shortcuts switched off
+  (`[extension_shortcuts_off]`), the session-restore switch, the
+  default-browser offer (`check_default_browser`), the bookmarks bar switch
+  and the group the last bookmark went to, the default page zoom, the tab
+  sleep time (`tab_sleep`), `[downloads]` (the directory and whether to ask
+  each time), `[launch]` (the panel's widgets in order, the question
+  templates, the weather location and units, hidden sites), and `[profile]`
+  (name, avatar, shared bookmarks, extensions to copy at the next start).
 
 ## Diagnostics
 

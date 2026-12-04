@@ -4,7 +4,10 @@
 use url::Url;
 
 use crate::blocked::{BlockedPage, line_seed};
-use crate::command::{EngineAction, close_tab, drop_panel_view, extension_request, open_window};
+use crate::command::{
+    EngineAction, close_tab, drop_panel_view, extension_request, open_window, put_behind,
+    sleep_answer,
+};
 use crate::download::DownloadReport;
 use crate::extension::{Extension, ExtensionRequest};
 use crate::media::MediaRequest;
@@ -127,6 +130,59 @@ pub struct Misspelling {
     pub suggestions: Vec<String>,
 }
 
+/// The engine's answer to `EngineAction::AskSleep`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SleepVerdict {
+    /// Nothing the engine knows of would be lost: the tab may sleep.
+    May,
+    /// The tab stays awake. The model treats every refusal alike; the
+    /// reason is for the run log and the tests.
+    Refused(SleepRefusal),
+}
+
+/// Why an engine keeps a tab awake.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SleepRefusal {
+    /// The developer tools are open on it.
+    DevTools,
+    /// An extension's debugger is attached to it.
+    Debugger,
+    /// It is playing sound.
+    Audio,
+    /// A form field on it differs from what the page gave it.
+    FormEdits,
+    /// It started a download that is still going.
+    Download,
+    /// A window it opened is still open.
+    Popup,
+    /// Something is in flight on it: a drag, a question to the user, a
+    /// page that has stopped answering.
+    Busy,
+    /// What it shows is not a page that can be loaded again as it was:
+    /// a document in the engine's own viewer, such as a PDF.
+    NotAPage,
+    /// The page did not say in time.
+    NoAnswer,
+}
+
+impl SleepRefusal {
+    /// The reason in words, for a run log's line: "tab 3 (…) stays
+    /// awake: it is playing sound".
+    pub fn reason(self) -> &'static str {
+        match self {
+            SleepRefusal::DevTools => "its developer tools are open",
+            SleepRefusal::Debugger => "an extension is debugging it",
+            SleepRefusal::Audio => "it is playing sound",
+            SleepRefusal::FormEdits => "a form on it has unsaved edits",
+            SleepRefusal::Download => "it is downloading",
+            SleepRefusal::Popup => "a window it opened is still open",
+            SleepRefusal::Busy => "it is in the middle of something",
+            SleepRefusal::NotAPage => "it shows a document, not a web page",
+            SleepRefusal::NoAnswer => "the page did not answer",
+        }
+    }
+}
+
 /// Something the engine reported. Produced by an engine crate from its
 /// engine's callbacks, keyed by core ids.
 #[derive(Clone, Debug, PartialEq)]
@@ -211,6 +267,13 @@ pub enum EngineEvent {
     MediaAccessRequested {
         tab: TabId,
         request: MediaRequest,
+    },
+    /// The engine's answer to `EngineAction::AskSleep` for `tab`. An
+    /// engine answers every ask exactly once; `apply` ignores an answer
+    /// for a tab that is no longer asking.
+    SleepAnswer {
+        tab: TabId,
+        verdict: SleepVerdict,
     },
     /// The page in `tab` started or stopped using the microphone or
     /// the camera: `capture` is what it has open now. An engine reports
@@ -306,6 +369,7 @@ pub fn apply(browser: &mut Browser, event: &EngineEvent) -> Vec<EngineAction> {
             if let Some(site) = browser.blocked.blocks(url).map(str::to_owned) {
                 let page = BlockedPage::new(site, line_seed());
                 with_tab(browser, *tab, |t| {
+                    t.asking_sleep = false;
                     t.url = url.clone();
                     t.block(page);
                 });
@@ -317,6 +381,13 @@ pub fn apply(browser: &mut Browser, event: &EngineEvent) -> Vec<EngineAction> {
             let mut actions = Vec::new();
             with_tab(browser, *tab, |t| {
                 t.url = url.clone();
+                // A navigation ends an ask in flight, and a woken tab's
+                // mark once its waking load is over.
+                t.asking_sleep = false;
+                if t.slept && t.woke {
+                    t.slept = false;
+                    t.woke = false;
+                }
                 t.blocked = None;
                 if t.zoom != level {
                     t.zoom = level;
@@ -342,7 +413,14 @@ pub fn apply(browser: &mut Browser, event: &EngineEvent) -> Vec<EngineAction> {
             }
         }
         EngineEvent::LoadStateChanged { tab, state } => {
-            with_tab(browser, *tab, |t| t.load = *state);
+            with_tab(browser, *tab, |t| {
+                t.load = *state;
+                // The first load after a wake has completed: a change of
+                // address from here on is the user's, not the wake's.
+                if *state == LoadState::Complete && t.slept && !t.deferred {
+                    t.woke = true;
+                }
+            });
             // A visit is a page that finished loading, under its address
             // and title at that moment; the title may still arrive. A
             // deferred tab warming out of sight is nobody's visit.
@@ -440,6 +518,7 @@ pub fn apply(browser: &mut Browser, event: &EngineEvent) -> Vec<EngineAction> {
                     background: true,
                 }];
             }
+            put_behind(w, previous);
             w.active = tab;
             w.select_only(tab);
             vec![
@@ -470,6 +549,14 @@ pub fn apply(browser: &mut Browser, event: &EngineEvent) -> Vec<EngineAction> {
         // A warming page that closed itself: its engine tab is gone and
         // the model's tab stays, deferred, with what it got.
         EngineEvent::TabClosed(tab) if crate::command::end_warm(browser, *tab) => Vec::new(),
+        // A tab with no engine tab cannot have been closed by the
+        // engine: this is the echo of the close that put it to sleep
+        // (or let its warm go), and the strip keeps the tab.
+        EngineEvent::TabClosed(tab)
+            if browser.tab(*tab).is_some_and(|t| t.deferred && !t.warming) =>
+        {
+            Vec::new()
+        }
         EngineEvent::TabClosed(tab) => close_tab(browser, *tab),
         // A warm that crashed is over; the tab loads afresh when shown.
         EngineEvent::TabCrashed { tab, .. } if crate::command::end_warm(browser, *tab) => {
@@ -523,6 +610,7 @@ pub fn apply(browser: &mut Browser, event: &EngineEvent) -> Vec<EngineAction> {
                 None => answer(false),
             }
         }
+        EngineEvent::SleepAnswer { tab, verdict } => sleep_answer(browser, *tab, *verdict),
         // The engine refused a navigation to a blocked site before any
         // request: the tab shows the block page for the address it was
         // going to, over a blank page pushed behind it so Back returns to
