@@ -84,16 +84,16 @@ All notable changes to the osmena crates. The crates version together.
   reports a minimised window so too); on Windows only a window minimised
   to nothing is known to be out of sight.
 
-- A window lets go of the page texture of a view it has not drawn for 30
-  seconds: a tab that is not its active tab, or a side panel it does not
-  draw. The next frame the engine hands over through `PagePaint::Frame`
-  makes it again. The active tab always keeps its texture, also while its
-  window is covered or minimised; a covered window's side panel does not,
-  and is made again from the first frame handed over after the uncover. An
-  engine that paints into memory may let its own frame go on the same
-  schedule, and should keep the frame of a tab hidden through
-  `TabHost::set_covered`: a `paint_page` that hands nothing draws white
-  until the page paints.
+- A window lets go of the page texture of a view not on show for 30
+  seconds: a tab that is not its active tab, or a side panel the window
+  does not draw. The next frame the engine hands over through
+  `PagePaint::Frame` makes it again. The active tab always keeps its
+  texture, also while its window is covered or minimised; a covered
+  window's side panel does not, and is made again from the first frame
+  handed over after the uncover. An engine that paints into memory may let
+  its own frame go on the same schedule, and should keep the frame of a
+  tab hidden through `TabHost::set_covered`: a `paint_page` that hands
+  nothing draws white until the page paints.
 
 - The address bar of an open tab completes ahead of the typist, as
   the Launch Panel's field does: before the first space it fills in

@@ -206,8 +206,9 @@ The engine contract, in `osmena-engine`:
   either a blit function (the engine painted into GL) or a frame of BGRA
   pixels with the rectangles that changed (the engine paints into memory;
   the shell uploads those and draws either under the toolbar; a view not
-  drawn for 30 seconds loses its texture, and the next frame, whose bytes
-  are the whole page, makes it again),
+  on show for 30 seconds loses its texture (the active tab always keeps
+  its, also while its window is covered or minimised), and the next frame,
+  whose bytes are the whole page, makes it again),
   `open_extension_action` and `close_extension_popups` (defaulted to
   nothing), and `page_command` and `context_menu_closed` for the page's
   context menu: the engine reports what is under the pointer with
