@@ -58,6 +58,27 @@ impl History {
         &self.entries
     }
 
+    /// The `count` most recently visited pages, newest first, pages
+    /// visited in the same second in the order they were first seen. One
+    /// pass over the entries with `count` kept: the menu bar asks for ten
+    /// of up to `MAX_ENTRIES`, and a sort of them all was a cost of every
+    /// rebuilt menu.
+    pub fn recent(&self, count: usize) -> Vec<&HistoryEntry> {
+        let mut recent: Vec<&HistoryEntry> = Vec::with_capacity(count + 1);
+        if count == 0 {
+            return recent;
+        }
+        for entry in &self.entries {
+            if recent.len() == count && recent[count - 1].last_visit >= entry.last_visit {
+                continue;
+            }
+            let at = recent.partition_point(|kept| kept.last_visit >= entry.last_visit);
+            recent.insert(at, entry);
+            recent.truncate(count);
+        }
+        recent
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -340,5 +361,38 @@ mod tests {
         assert!(History::load(&path).unwrap().is_empty());
         h.save(&path).unwrap();
         assert_eq!(History::load(&path).unwrap(), h);
+    }
+
+    #[test]
+    fn the_recent_pages_are_the_latest_visited_newest_first() {
+        let mut h = History::default();
+        // Visited out of the order they were first seen in.
+        for (n, at) in [(1, 50), (2, 10), (3, 90), (4, 30), (5, 70)] {
+            h.record(&url(&format!("https://site{n}.example/")), "", at);
+        }
+        h.record(&url("https://site2.example/"), "", 100);
+        let recent: Vec<u64> = h.recent(3).iter().map(|e| e.last_visit).collect();
+        assert_eq!(recent, vec![100, 90, 70]);
+    }
+
+    #[test]
+    fn the_recent_pages_agree_with_a_sort_of_the_whole_history() {
+        let mut h = History::default();
+        for n in 0..40u64 {
+            // Plenty of ties: a stable order among them is part of the answer.
+            h.record(&url(&format!("https://site{n}.example/")), "", (n * 7) % 5);
+        }
+        let mut sorted: Vec<&HistoryEntry> = h.entries().iter().collect();
+        sorted.sort_by_key(|entry| std::cmp::Reverse(entry.last_visit));
+        sorted.truncate(10);
+        assert_eq!(h.recent(10), sorted);
+    }
+
+    #[test]
+    fn fewer_pages_than_asked_for_are_all_of_them_and_none_is_none() {
+        let mut h = History::default();
+        h.record(&url("https://a.example/"), "", 1);
+        assert_eq!(h.recent(10).len(), 1);
+        assert!(h.recent(0).is_empty());
     }
 }

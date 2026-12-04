@@ -5,9 +5,9 @@
 use keyboard_types::{Code, Modifiers};
 use osmena_core::{
     BlockedSites, Bookmark, BookmarkGroup, Bookmarks, BookmarksFile, Command, CommandKind,
-    Extension, ExtensionSource, ExtensionSupport, FolderId, History, HistoryEntry, KeyChord,
-    Keymap, LoadState, MediaKind, PageCommand, PageContext, PageTools, Platform, ProfileEntry,
-    TabId, UpdateStatus, Window, WindowId,
+    Extension, ExtensionSource, ExtensionSupport, FolderId, History, KeyChord, Keymap, LoadState,
+    MediaKind, PageCommand, PageContext, PageTools, Platform, ProfileEntry, TabId, UpdateStatus,
+    Window, WindowId,
 };
 use url::Url;
 
@@ -530,9 +530,7 @@ pub fn menu_bar(input: &MenuBarInput<'_>) -> Vec<MenuEntry> {
     let cmd_shift = Modifiers::META | Modifiers::SHIFT;
     let cmd_alt_shift = Modifiers::META | Modifiers::ALT | Modifiers::SHIFT;
 
-    let mut recent: Vec<&HistoryEntry> = history.entries().iter().collect();
-    recent.sort_by_key(|entry| std::cmp::Reverse(entry.last_visit));
-    recent.truncate(RECENT_HISTORY);
+    let recent = history.recent(RECENT_HISTORY);
     let mut history_menu = vec![
         bound(
             CommandKind::Back,
@@ -2765,6 +2763,37 @@ mod page_menu_tests {
             profiles,
             updates: idle_updates(),
         }
+    }
+
+    #[test]
+    fn the_history_menu_lists_the_ten_latest_pages_of_a_longer_history() {
+        let w = Window::with_tab(
+            WindowId(1),
+            Tab::new(TabId(1), Url::parse("https://a.example/").unwrap()),
+        );
+        let keymap = Keymap::defaults(Platform::MacOs);
+        let bookmarks = Bookmarks::default();
+        let mut history = History::default();
+        // Twelve pages, visited in the order they are named.
+        for n in 1..=12u64 {
+            let url = Url::parse(&format!("https://site{n}.example/")).unwrap();
+            history.record(&url, &format!("Page {n}"), n);
+        }
+        let entries = menu_bar(&menu_bar_input(
+            Some(&w),
+            &keymap,
+            &history,
+            &bookmarks,
+            &[],
+        ));
+        let names = labels(submenu(&entries, "History"));
+        let expected: Vec<String> = (3..=12u64).rev().map(|n| format!("Page {n}")).collect();
+        assert_eq!(&names[names.len() - 10..], expected.as_slice());
+        assert!(
+            !names
+                .iter()
+                .any(|name| name == "Page 2" || name == "Page 1")
+        );
     }
 
     #[test]

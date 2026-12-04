@@ -200,6 +200,9 @@ pub struct ProfileApp<E: Engine> {
     /// one is due (`EngineAction::WarmTabs`).
     warm_queue: VecDeque<TabId>,
     warm_next: Option<Instant>,
+    /// Bumped whenever something the menu bar is built from may have
+    /// changed (see `menu_watch`); wrapping, compared for equality only.
+    menu_revision: u64,
     /// The tabs warming now.
     warms: HashMap<TabId, Warm>,
     /// Where a window about to open goes (`EngineAction::PlaceWindow`
@@ -286,6 +289,7 @@ impl<E: Engine> ProfileApp<E> {
             launch,
             session_dirty: None,
             warm_queue: VecDeque::new(),
+            menu_revision: 0,
             warm_next: None,
             warms: HashMap::new(),
             pending_geometry: HashMap::new(),
@@ -854,6 +858,7 @@ impl<E: Engine> ProfileApp<E> {
 
     /// The update check reported: show it.
     pub(crate) fn update_reported(&mut self, status: UpdateStatus) {
+        self.menu_moved();
         if matches!(self.browser.update, UpdateStatus::Installing(_)) {
             // On the way out; nothing changes that.
             return;
@@ -907,6 +912,7 @@ impl<E: Engine> ProfileApp<E> {
     /// List the other profiles again (one may have been made or deleted,
     /// here or in another browser).
     pub(crate) fn refresh_profiles(&mut self) {
+        self.menu_moved();
         self.browser.profiles = self.browser.profile.siblings(self.brand);
         self.redraw_all();
     }
@@ -1130,6 +1136,7 @@ impl<E: Engine> ProfileApp<E> {
     }
 
     pub(crate) fn run_commands(&mut self, commands: Vec<Command>, event_loop: &ActiveEventLoop) {
+        self.menu_moved();
         if !commands.is_empty() {
             self.session_changed();
         }
@@ -1215,6 +1222,15 @@ impl<E: Engine> ProfileApp<E> {
             status: &self.browser.update,
             can_update: self.brand.can_update(),
         }
+    }
+
+    /// See the field. Read by `Shell::sync_menu_bar` in this profile's turn.
+    pub(crate) fn menu_revision(&self) -> u64 {
+        self.menu_revision
+    }
+
+    fn menu_moved(&mut self) {
+        self.menu_revision = self.menu_revision.wrapping_add(1);
     }
 
     /// What the menu bar shows while this profile's window is in
@@ -1309,6 +1325,7 @@ impl<E: Engine> ProfileApp<E> {
     }
 
     fn perform_all(&mut self, actions: Vec<EngineAction>, event_loop: &ActiveEventLoop) {
+        self.menu_moved();
         // A batch that quits closes the profile before its first action,
         // so a fault in any of the batch's steps is a closing fault.
         if ends_the_profile(&actions) {
@@ -2227,6 +2244,12 @@ impl<E: Engine> ProfileApp<E> {
                 }
                 _ => {}
             }
+            if !matches!(
+                event,
+                EngineEvent::FrameReady(_) | EngineEvent::CursorChanged { .. }
+            ) {
+                self.menu_moved();
+            }
             let actions = apply(&mut self.browser, &event);
             if matches!(
                 event,
@@ -2320,7 +2343,8 @@ impl<E: Engine> ProfileApp<E> {
         }
     }
 
-    fn save_keymap(&self) {
+    fn save_keymap(&mut self) {
+        self.menu_moved();
         let path = self.browser.profile.keymap_path();
         if let Err(e) = self.keymap.save(&path) {
             log::error!("cannot save keymap to {}: {e}", path.display());
@@ -2359,6 +2383,7 @@ impl<E: Engine> ProfileApp<E> {
     }
 
     fn settings_changed(&mut self) {
+        self.menu_moved();
         self.save_settings();
         if self.engine_info.downloads
             && let Some(engine) = &self.engine
@@ -2615,6 +2640,7 @@ impl<E: Engine> ProfileApp<E> {
                 self.session_changed();
             }
             if let WindowEvent::Focused(focused) = &event {
+                self.menu_moved();
                 // The model's focused window: where an extension's
                 // request that names no window lands, and the window
                 // the strip flags. A window that loses the focus to

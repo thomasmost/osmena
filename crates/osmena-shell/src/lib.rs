@@ -34,6 +34,7 @@ mod launch;
 mod load;
 mod locale;
 mod media_prompt;
+mod menu_watch;
 mod page;
 mod pinch;
 pub mod process;

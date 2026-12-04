@@ -85,6 +85,8 @@ pub(crate) struct Shell<E: Engine> {
     /// its commands are for.
     menu_bar: native_menu::MenuBar,
     menu_profile: Option<String>,
+    /// What the menu bar was last built from (see `menu_watch`).
+    menu_watch: crate::menu_watch::MenuWatch,
     /// The profile whose window last had the keyboard: where what names
     /// no profile lands (a link from another application, a menu pick).
     active: Option<String>,
@@ -170,6 +172,7 @@ impl<E: Engine> Shell<E> {
             startup,
             menu_bar: native_menu::MenuBar::default(),
             menu_profile: None,
+            menu_watch: Default::default(),
             active: None,
             update: UpdateStatus::Idle,
             pending_urls: Vec::new(),
@@ -623,6 +626,7 @@ impl<E: Engine> Shell<E> {
     /// run's faults go to the first profile that asks).
     fn beat(&mut self, n: u64, event_loop: &ActiveEventLoop) {
         crate::diagnostics::watchdog::answered(n);
+        self.menu_watch.expire();
         boundary::settle(self, event_loop, true);
         self.end_if_nothing_is_left(event_loop);
         if self.exiting {
@@ -650,12 +654,18 @@ impl<E: Engine> Shell<E> {
         self.after_turn(event_loop);
     }
 
-    /// Rebuild the menu bar if the profile in front, or what it shows of
-    /// it, changed.
+    /// Rebuild the menu bar if the profile in front changed, or its model
+    /// said it moved since the bar was last built (or a beat passed).
     fn sync_menu_bar(&mut self) {
         let Some(index) = self.front() else {
             return;
         };
+        let Some(revision) = self.turn(index, |app| app.menu_revision()) else {
+            return;
+        };
+        if !self.menu_watch.due(self.profiles[index].name(), revision) {
+            return;
+        }
         let Some(entries) = self.turn(index, |app| app.menu_bar_entries()) else {
             return;
         };

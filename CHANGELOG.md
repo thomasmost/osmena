@@ -236,6 +236,11 @@ All notable changes to the osmena crates. The crates version together.
   close and a download's "Forget" are the same glyphs in a disc, where
   they were characters in button frames, two of them from a fallback
   font.
+- The macOS menu bar's entries are built when the profile in front, its
+  model or its focus changed, and once a second regardless, where they
+  were built after every batch of events; the History menu's recent
+  pages come from `History::recent` (new), one pass over the history
+  with ten kept, not a sort of all of it.
 
 ### Added
 
