@@ -172,11 +172,14 @@ No answer within 2 s is `NoAnswer`.
 **The slept mark and the chip.** `Tab::slept` tells a slept tab from a
 restored one. It is not written to the session file. While the active tab
 has it and is no longer deferred, `osmena-chrome/src/chrome.rs` draws a
-"Memory saved" chip beside `zoom_chip`, in its style; a click opens a
-popup menu with one line saying the tab slept after the timeout and was
-reloaded, and an entry that opens the settings window. The mark is cleared
-at the tab's next `UrlChanged` to another page or when the tab is next
-hidden. The chip shows no figure: the engine has no per-tab memory number.
+"Memory saved" chip beside `zoom_chip`, in its style; a click opens a popup
+menu that says "This tab was put to sleep in the background, and has been
+reloaded. The time set in Settings is 15 minutes." (the time set, not a
+time the tab waited; with Off, the first sentence alone), with a smaller
+line saying that its Back history and anything typed in it were not kept,
+and an entry that opens the settings window. The mark is cleared at the
+tab's next `UrlChanged` to another page or when the tab is next hidden. The
+chip shows no figure: the engine has no per-tab memory number.
 
 **The setting.** A drop-down row in `draw_general`
 (`osmena-shell/src/settings_window.rs`), like Page zoom's, with a note

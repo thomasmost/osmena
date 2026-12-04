@@ -1,12 +1,12 @@
 //! When the macOS menu bar's entries are worth building again.
 //!
-//! The entries are built from the front profile's model (its windows and
-//! active tab, the keymap, bookmarks, history, profiles, the update
-//! status). Building them after every batch of events was a cost of
-//! every frame; they are built when the profile in front changed, when
-//! that profile says its model moved (`ProfileApp::menu_revision`), and
-//! once a beat regardless, so a change nobody counted is at most a second
-//! late.
+//! The entries are built from the front profile's model (its focused
+//! window, the closed tabs, the keymap, bookmarks, history, profiles, the
+//! update status). Building them in every `Shell::about_to_wait`, after
+//! every batch of events, was a cost of every turn of the event loop;
+//! they are built when the profile in front changed, when that profile
+//! says its model moved (`ProfileApp::menu_revision`), and once a beat
+//! regardless, so a change nobody counted is at most a second late.
 
 /// What the menu bar was last built from.
 #[derive(Debug, Default)]

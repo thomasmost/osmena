@@ -337,8 +337,14 @@ All notable changes to the osmena crates. The crates version together.
   parses the command line or starts an engine's helper processes.
 - A `test-hooks` feature of `osmena-shell`, for scripted runs and never
   for a packaged build: `OSMENA_TEST_FAULT` is a comma list of
-  `<name>[:<argument>]@<seconds>`, with `panic@4` and `block:20@4`.
-  Every line a hook logs begins `TEST HOOK`.
+  `<name>[:<argument>]@<seconds>`: `panic@4` panics in the front profile's
+  turn, `block:20@4` blocks the main thread for twenty seconds, `wedge`,
+  `show` and `save` leave a press with no release in the profile's first
+  window's pointer capture, open the Diagnostics panel and save a report,
+  `minimise` and `restore` minimise that window and bring it back, and
+  `next` switches it to its next tab. The feature also reads
+  `OSMENA_TEST_TAB_SLEEP_SECS` (the tab sleeping entry above). Every line
+  a hook logs begins `TEST HOOK`.
 
 - `osmena_core::diagnostics`, the vocabulary a browser describes
   itself in when something goes wrong: `Fact`, `Snapshot`, `Incident`,

@@ -118,8 +118,8 @@ its next start. It lacks two things: the log lines of the shell and the
 engine in the run log (only `install_logger` puts them there), and the
 exit watcher, so a run that dies is written up at the next start rather
 than when it dies. The shell's `test-hooks` feature, and the
-`OSMENA_TEST_FAULT` variable it reads, exist for scripted runs and belong
-in no packaged build.
+`OSMENA_TEST_FAULT` and `OSMENA_TEST_TAB_SLEEP_SECS` variables it reads,
+exist for scripted runs and belong in no packaged build.
 
 ### Profiles and processes
 
@@ -208,7 +208,9 @@ The engine contract, in `osmena-engine`:
   the shell uploads those and draws either under the toolbar; a view not
   on show for 30 seconds loses its texture (the active tab always keeps
   its, also while its window is covered or minimised), and the next frame,
-  whose bytes are the whole page, makes it again),
+  whose bytes are the whole page, makes it again; a window that is covered
+  or minimised draws nothing and hides the views it draws, through
+  `set_covered` below),
   `open_extension_action` and `close_extension_popups` (defaulted to
   nothing), and `page_command` and `context_menu_closed` for the page's
   context menu: the engine reports what is under the pointer with
@@ -498,18 +500,26 @@ The engine contract, in `osmena-engine`:
   default, or `min30`) is put to sleep if the engine allows it: its engine
   tab is closed and it stays in the strip, drawn faint like a restored tab,
   with its address, title and icon. Shown again it reloads; its Back and
-  Forward history, scroll position and anything typed are gone. The tab on
-  show, a tab using the microphone or the camera, a crashed, blocked or
-  unresponsive tab, a tab with its own side panel and a page that is not
-  `http` or `https` never sleep. The shell keeps a time for each tab behind
-  another and asks when it has passed; a tab that may not sleep is asked
-  about again after another full time. Settings has the row ("Tab sleep":
-  Off, 5, 10, 15 or 30 minutes), and a change counts from the moment it is
-  made. A tab that slept shows a "Memory saved" chip beside the address bar
-  once it is woken, until it goes to another page or is put behind another
-  tab; the chip's popup says what happened and opens Settings. The run log
-  has a line for each sleep, and for each refusal the engine gives, with
-  its reason.
+  Forward history, scroll position and anything typed are gone. The model
+  never puts to sleep the tab on show, a tab using the microphone or the
+  camera, a crashed, blocked or unresponsive tab, a tab with its own side
+  panel or a page that is not `http` or `https`; the engine refuses for
+  what only it can see (`SleepRefusal`, under `TabHost` above). The shell
+  keeps a time for each live tab behind another and asks when it has
+  passed; a tab that may not sleep is asked about again after another full
+  time. Settings has the row ("Tab sleep": Off, 5, 10, 15 or 30 minutes),
+  and a change counts from the moment it is made. An extension's
+  `tabs.discard` asks the same way. A tab that slept shows a "Memory saved"
+  chip beside the address bar once it is woken, until it is put behind
+  another tab or, once its waking load has completed, goes to another
+  address. The chip's popup says "This tab was put to sleep in the
+  background, and has been reloaded. The time set in Settings is 15
+  minutes." (the time set, not a time waited; with Off, the first sentence
+  alone), says that its Back history and anything typed in it were not
+  kept, and has a button that opens Settings. A slept tab is not marked in
+  the session: after a restart it is an ordinary restored tab. The run log
+  has a line for each answer the engine gives: the tab put to sleep, in use
+  again, or kept awake with its reason.
 - **Downloads**, when the engine downloads (`EngineInfo::downloads`).
   A file goes to the downloads directory (the system's Downloads folder,
   or the one Settings names) under its suggested name, made unique, or
@@ -974,8 +984,9 @@ push, and move the browser's `rev` to the new sha.
 - `cargo clippy --workspace --all-targets --features osmena-engine/glutin -- -D warnings`
 - `cargo test --workspace --features osmena-engine/glutin,osmena-shell/test-hooks`
   and the same clippy with `,osmena-shell/test-hooks` added to its
-  features: the scripted-run hooks (`OSMENA_TEST_FAULT`) exist and are
-  tested only with the feature on.
+  features: the scripted-run hooks (`OSMENA_TEST_FAULT`,
+  `OSMENA_TEST_TAB_SLEEP_SECS`) exist and are tested only with the feature
+  on.
 - `cargo fmt --all`
 
 Nothing here needs an engine, so the whole workspace builds in under a

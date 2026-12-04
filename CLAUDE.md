@@ -5,7 +5,18 @@ model, the egui chrome, and the winit application, generic over an engine
 trait. The browsers are separate repositories that depend on these crates by
 git revision. `README.md` has the crate table and the engine contract.
 
-_Last updated: 2026-12-04 (the Memory saved chip and the Tab sleep row, with their sheets; before that 2026-12-03, diagnostics, released in Nautilus build 109, and from build 111 a release that a menu took is a line and no incident: the test plan `docs/test-plans/2026-12-02-diagnostics.md`; the hand checks not yet performed; `osmena_core::diagnostics` (the
+_Last updated: 2026-12-04 (tab sleeping: `Settings::tab_sleep`,
+`Command::SleepTab`, `EngineAction::AskSleep`, `TabHost::ask_sleep`,
+`EngineEvent::SleepAnswer`, `Tab::slept`, `Tab::woke`, the shell's
+`sleep.rs` timers, the "Memory saved" chip and the Tab sleep row, with
+their sheets; with it a window that is covered or minimised draws nothing
+(`visibility.rs`, `TabHost::set_covered`), textures of pages nobody looks
+at are let go (`page::undrawn`, `drop_undrawn_textures`), the repaint tally
+(`RepaintTally`, `RUST_LOG=osmena_shell::repaint=debug`) and the menu bar
+built only on a change (`menu_watch.rs`); see the conventions "A tab sleeps
+on the engine's word", "A window nobody can see draws nothing" and "A frame
+has a reason" and the status section of that date;
+before that 2026-12-03, diagnostics, released in Nautilus build 109, and from build 111 a release that a menu took is a line and no incident: the test plan `docs/test-plans/2026-12-02-diagnostics.md`; the hand checks not yet performed; `osmena_core::diagnostics` (the
 facts, the findings, the journal and a report's text), `osmena_shell::diagnostics`
 (the recorder, the run log, the watchdog, the exit watcher, the test hooks),
 the Diagnostics panel (`CommandKind::Diagnostics`, `osmena-chrome/src/diagnostics.rs`),
@@ -133,7 +144,7 @@ installing its logger. The README's "How a browser uses it" has the code.
 
 - `cargo test --workspace --features osmena-engine/glutin`
 - `cargo clippy --workspace --all-targets --features osmena-engine/glutin -- -D warnings`
-- `cargo test --workspace --features osmena-engine/glutin,osmena-shell/test-hooks` and `cargo clippy --workspace --all-targets --features osmena-engine/glutin,osmena-shell/test-hooks -- -D warnings`: the same, with the shell's `test-hooks` feature added. It gates the scripted-run faults (`OSMENA_TEST_FAULT`, `diagnostics/faults.rs`) and their tests, so run both before a commit that touches a hook.
+- `cargo test --workspace --features osmena-engine/glutin,osmena-shell/test-hooks` and `cargo clippy --workspace --all-targets --features osmena-engine/glutin,osmena-shell/test-hooks -- -D warnings`: the same, with the shell's `test-hooks` feature added. It gates the scripted-run faults (`OSMENA_TEST_FAULT`, `diagnostics/faults.rs`), the sleep time in seconds (`OSMENA_TEST_TAB_SLEEP_SECS`, `sleep.rs`) and their tests, so run both before a commit that touches a hook.
 - `cargo fmt --all` (CI runs `--check`).
 - `python tools/glyphs/build.py` after a drawing under
   `crates/osmena-chrome/assets/{icons,avatars}` changed (needs
@@ -305,6 +316,99 @@ No engine is needed; the workspace builds in under a minute.
   `close_tab`/`close_window` ask the engine nothing for one. A crash is
   a `running.pid` that names no live process at start; the session is
   then `Browser::crashed_session` and the chrome offers it.
+- **A tab sleeps on the engine's word, and a slept tab is a deferred
+  tab.** The shell keeps the clock (`osmena-shell/src/sleep.rs`:
+  `SleepTimers`, a "hidden since" time for every live tab that is not
+  its window's active tab, `hidden_live_tabs`, ticked by
+  `ProfileApp::tick_sleeps` in `about_to_wait` before `sync_strip`, as
+  the warms are) and sends `Command::SleepTab` when
+  `Settings::tab_sleep` has passed; it calls `dispatch` itself, as
+  `tick_warms` does, so a tick neither journals a command nor marks the
+  session (the shell marks it when a tab does sleep). The model decides:
+  `sleep_tab` refuses, with no action, everything while the setting is
+  Off and the tab on show (`is_shown`), and `may_sleep` is the list of
+  the rest: a tab already asking, a deferred, warming, crashed, blocked
+  or unresponsive one, one that captures, one with its own side panel, a
+  page that is not `http`/`https`. Otherwise it sets `Tab::asking_sleep`
+  and answers `EngineAction::AskSleep`, which the shell forwards to the
+  defaulted `TabHost::ask_sleep` (the default does nothing, so such a
+  tab asks once and never sleeps). The engine answers once with
+  `EngineEvent::SleepAnswer`; `sleep_answer` clears `asking_sleep`
+  whatever the answer (a second answer finds it clear and changes
+  nothing) and puts the tab to sleep only on `May`, only while it was
+  still asking, still behind another and still passes `may_sleep`, by
+  making it what a restored tab is (`deferred`, no engine tab, idle, no
+  Back or Forward) with `Tab::slept` set, and answers
+  `EngineAction::CloseTab`. Being shown (`show_tab`) and navigating
+  (`UrlChanged`) end an ask in flight. Waking is `show_tab`'s existing
+  path for a deferred tab; nothing else knows a slept tab from a
+  restored one except the chip, the run log's line and `warm_tab`, which
+  declines it. `slept` is not in the session. The mark is cleared when
+  the tab is next put behind another (`put_behind`, called at the three
+  places a tab stops being the active one: `activate_tab`, `new_tab` and
+  a page's `NewTabRequested` in front) or changes address after its
+  waking load has completed (`Tab::woke`, set by that load's `Complete`:
+  the wake's own load reports address changes too). An engine's
+  `close_tab` must report no `TabClosed`; `apply` ignores one that names
+  a deferred tab that is not warming, so an echo cannot take a slept tab
+  out of the strip. A tab that was refused, by the model or the engine,
+  is asked about again a full timeout later; a changed setting counts
+  from the change (`SleepTimers::rearm`, from `settings_changed`), and
+  Off clears the timers. The reasons (`SleepRefusal`) are for the run
+  log (`sleep_line`: "was put to sleep", "may sleep, but is in use
+  again", "stays awake: …") and the tests; the model treats them alike.
+  An extension's `tabs.discard` is `ExtensionRequest::DiscardTab`, the
+  same `sleep_tab`, answered before the engine's verdict. With
+  `test-hooks`, `OSMENA_TEST_TAB_SLEEP_SECS` makes the time seconds,
+  from 1 to 86400 (`scripted_time`; `hook_line` says in one line what
+  became of the value), and Off stays Off. Tests: `command.rs` (the
+  refusals, the answer, the wake, the mark, the echo), the shell's
+  `sleep.rs` (the timers, the hook) and `app.rs` (`sleep_line`),
+  `chrome/sleep_tests.rs` (the chip and its popup).
+- **A window nobody can see draws nothing.** `visibility.rs`'s
+  `Visibility` is fed `WindowEvent::Occluded`, `Resized` (a size of
+  nothing is a minimised window where the system says it that way) and
+  `Focused(true)` (a window with the keyboard is on screen, whatever was
+  said before), and answers a `Turn`: `Covered`, `Uncovered` or `Same`.
+  `BrowserWindow::turn_visibility` carries a turn out:
+  `TabHost::set_covered` for the model's active tab, read at the turn,
+  and `hide`/`show` for the side panel drawn last, with a journal line
+  ("covered: drawing stopped", "uncovered: drawing again") and, at the
+  uncover, a frame (`redraw_for("uncovered")`). While covered,
+  `RedrawRequested` returns at once, `redraw_deadline` is `None`, and
+  `EngineAction::Show` does not reach the engine (`shown_on_switch`; the
+  uncover shows whichever tab is active by then). So visibility has two
+  owners, `dispatch` for a tab switch and the window for its own cover;
+  a new place that shows a view asks `BrowserWindow::covered` first. A
+  window that draws no frame runs nothing that lives in `frame`: what
+  must happen on a schedule goes in `beat` (the release of textures
+  does, `drop_undrawn_textures`). A covered window's active tab is still
+  its active tab: its texture is kept (`on_show_at_the_beat` counts it
+  as drawn), and an engine keeps its frame, so the window comes back
+  with its page (the owner's decision, 2026-12-04). winit reports no
+  occlusion on Windows, where only a minimised window is covered. Tests:
+  `visibility.rs`, `page.rs` (`undrawn`, `on_show_at_the_beat`),
+  `shown_on_switch` in `app.rs`.
+- **A frame has a reason, and the run log can say it.**
+  `repaint::RepaintTally` counts, per window and per beat, how many
+  frames were drawn and what asked for each: egui's own causes
+  (`Context::repaint_causes`, by file and line) and the reasons the
+  shell gives when it asks (`BrowserWindow::redraw_for`, today the
+  engine's events by kind and the uncover); a plain `request_redraw`
+  names no reason, so a frame that it alone asked for counts as "no
+  cause named". It counts only while the browser's logger shows the
+  target `osmena_shell::repaint` at debug (`TALLY_TARGET`; the recorder
+  takes it only then, `logger::on_request`), and a beat with no frame
+  writes no line, so an idle window is silent. A new redraw that can
+  recur without input goes through `redraw_for` with a name; a new
+  animation in the chrome asks for repaints only while what it animates
+  is on show (the strip's spinner turns for the active tab alone,
+  `chrome/repaint_tests.rs`), and a page painted behind another tab asks
+  for no frame (`worth_a_frame`). The macOS menu bar's entries are built
+  when `ProfileApp::menu_revision` moved, the profile in front changed,
+  or a beat passed (`menu_watch.rs`, `Shell::sync_menu_bar`): a new
+  input of `menus::menu_bar` needs `menu_moved()` where it changes, and
+  the beat is what covers one that was missed.
 - **Downloads are the engine's work and the model's list.** The engine
   saves the file where `Engine::configure_downloads` said (the shell
   resolves `Settings::downloads` to a `DownloadPolicy` at engine start
@@ -788,7 +892,10 @@ No engine is needed; the workspace builds in under a minute.
   Add entries in `menus.rs` with a test. The macOS menu bar is the same
   data (`menus::menu_bar`, one `Submenu` per menu, `System` entries for
   what the system does itself), shown by `native_menu::MenuBar`: the
-  shell rebuilds the entries in `about_to_wait` for the focused window
+  shell builds the entries in `Shell::about_to_wait` for the focused
+  window of the profile in front, but only when that profile's
+  `ProfileApp::menu_revision` moved, the profile in front changed, or a
+  beat passed (`menu_watch.rs`; the convention "A frame has a reason"),
   and the bar changes only when they differ. Every pick, from a popup
   or the bar, lands in one queue (`install_event_handler`,
   `take_menu_ids`); the bar's reach the shell as `AppEvent::Menu`. Its
@@ -912,8 +1019,15 @@ No engine is needed; the workspace builds in under a minute.
   shell blits from egui's paint callback) or a `PagePaint::Frame` (pixels
   with the `dirty` rectangles since the last hand-out; the shell keeps a
   `PageTexture` per tab, uploads only those rectangles, and registers it
-  with egui after the UI pass that created it). Keep both paths working:
-  Paladin uses the first, Nautilus the second.
+  with egui after the UI pass that created it). A texture is let go on
+  the beat once its view has been unshown for 30 s
+  (`page::TEXTURE_RELEASE_AFTER`, `drop_undrawn_textures`); the next
+  frame the engine hands over makes it again. A window that is covered
+  or minimised draws nothing and hides its views (`set_covered` for the
+  active tab, `hide` for the side panel), and its active tab keeps its
+  texture meanwhile (the convention "A window nobody can see draws
+  nothing"). Keep both paths working: Paladin uses the first, Nautilus
+  the second.
 - **The recorder is the shell's.** The diagnostics' one process-wide
   object is the recorder behind `osmena_shell::diagnostics` (`RECORDER`,
   set by `diagnostics::start`), because a panic hook and a logger take no
@@ -1042,6 +1156,224 @@ No engine is needed; the workspace builds in under a minute.
 - Commit to `main` unless asked for a branch. Conventional Commits.
 - The browsers' own docs (`README.md`, `CLAUDE.md`) describe what each one
   adds; the shared behaviour is documented here only.
+
+## Status and handoff (2026-12-04, tab sleeping, frame release, redraw cost)
+
+The owner's report: a review of the memory of the owner's browser on
+2026-12-03 (Nautilus build 111, macOS 15.5) found 76 tabs, 21 of them
+live, holding 9.4 GB of footprint; about 37 MB of pixels for every hidden
+live tab in the browser process (a GL texture of 18.8 MB and a frame of 18
+MB at 3024x1564); and the main thread redrawing continuously while nothing
+changed. Three pieces of work were chosen: tab sleeping, the release of
+hidden tabs' pixels, and the redraw cost. The design is
+`docs/design-plans/2026-12-03-tab-sleeping.md`; this repository's commits
+are `d6fde53` to `d8530b3`, and each phase was reviewed to zero issues.
+
+What changed, by file (the conventions "A tab sleeps on the engine's
+word", "A window nobody can see draws nothing" and "A frame has a reason"
+say how it hangs together; the CHANGELOG has the entries):
+
+- `osmena-core`: `settings.rs` (`TabSleep`, `Settings::tab_sleep`);
+  `command.rs` (`Command::SleepTab`, `EngineAction::AskSleep`,
+  `may_sleep`, `sleep_tab`, `sleep_answer`, `put_behind`, `warm_tab`
+  declining a slept tab, the `DiscardTab` arm); `event.rs`
+  (`EngineEvent::SleepAnswer`, `SleepVerdict`, `SleepRefusal`, the mark in
+  `UrlChanged` and `LoadStateChanged`, the ignored `TabClosed` echo);
+  `model.rs` (`Tab::asking_sleep`, `slept`, `woke`); `extension.rs`
+  (`ExtensionRequest::DiscardTab`); `history.rs` (`History::recent`);
+  `lib.rs` (the re-exports).
+- `osmena-engine`: `lib.rs` (`TabHost::set_covered` and
+  `TabHost::ask_sleep`, both defaulted; `Surface::begin_frame`'s doc);
+  `glutin.rs` (`GlutinSurface::begin_frame` makes the context current only
+  when it is not, `must_make_current`).
+- `osmena-chrome`: `chrome.rs` (the "Memory saved" chip, `memory_chip`,
+  `memory_saved_text`, `ChromeContext::tab_sleep`; the strip's spinner
+  turning for the active tab alone); `menus.rs` (the History menu's recent
+  pages from `History::recent`); `sheet.rs` (`sheet_of_the_memory_chip`);
+  and two new test files, `chrome/sleep_tests.rs` and
+  `chrome/repaint_tests.rs`.
+- `osmena-shell`: `sleep.rs` (new: `SleepTimers`, `hidden_live_tabs`, the
+  test hook); `visibility.rs` (new: `Visibility`, `Turn`); `menu_watch.rs`
+  (new: `MenuWatch`); `repaint.rs` (`RepaintTally`, `TALLY_TARGET`);
+  `page.rs` (`TEXTURE_RELEASE_AFTER`, `undrawn`, `on_show_at_the_beat`);
+  `window.rs` (`turn_visibility`, `covered`, `redraw_for`, the tally,
+  `drop_undrawn_textures`, the context made current on `Moved`); `app.rs`
+  (`tick_sleeps`, `rearm` from `settings_changed`, `sleep_line`, the
+  `AskSleep` arm, `menu_revision` and `menu_moved`, `worth_a_frame`,
+  `shown_on_switch`, the new faults carried out); `shell.rs`
+  (`sync_menu_bar` through `MenuWatch`, expired on the beat);
+  `settings_window.rs` (the Tab sleep row,
+  `sheet_of_the_general_section`); `diagnostics/faults.rs` (the faults
+  `minimise`, `restore` and `next`); `diagnostics/logger.rs` (the tally
+  recorded only on request, `on_request`); `lib.rs` (the three new
+  modules).
+
+Decisions made beyond the design's text:
+
+- `Tab::woke`: a woken tab keeps its mark through the address changes of
+  its own waking load and loses it at the first change after that load has
+  completed; the design cleared it at the next `UrlChanged` to another
+  page.
+- The `TabClosed` that echoes a sleep's close is ignored for a deferred
+  tab that is not warming, so an engine that echoes cannot take a slept
+  tab out of the strip.
+- `ExtensionRequest::DiscardTab` (an extension's `tabs.discard`) runs
+  `sleep_tab` and is answered `Done` at once, before the engine's verdict.
+- A covered window refuses a frame at `RedrawRequested`, not only by
+  giving no `redraw_deadline`, so a `request_redraw` from anywhere draws
+  nothing while it is covered.
+- Textures are let go on the beat (`BrowserWindow::beat`), not in `frame`,
+  since a covered or idle window draws no frame.
+- The menu bar is built on a revision of the profile's model
+  (`ProfileApp::menu_revision`) and once a beat whatever the revision, so
+  a change nobody counted is at most a beat late.
+- The shell's two arms for the contract, `EngineAction::AskSleep`
+  forwarded in `perform` and `EngineEvent::SleepAnswer` in `tab_of`, were
+  written with the model (`20782aa`), not with the timers where the design
+  put the forwarding.
+- The chip's popup names the time set in Settings ("The time set in
+  Settings is 15 minutes."), not a time the tab waited, which is not kept;
+  with Off it says its first sentence alone.
+- `OSMENA_TEST_TAB_SLEEP_SECS` takes 1 s to 1 day (86400 s) only; any
+  other value is no time and the setting's minutes stand, and one of three
+  lines says which (`hook_line`).
+- A covered window's active tab keeps its texture, and an engine is asked
+  to keep its frame (`TabHost::set_covered`), so the window comes back
+  with its page (the owner's decision, 2026-12-04).
+
+**Verified** (2026-12-04, at `d8530b3`, on the Mac: Apple silicon, macOS
+15.5):
+
+- `cargo fmt --all --check`: clean.
+- `cargo clippy --workspace --all-targets --features osmena-engine/glutin -- -D warnings`:
+  clean, and the same with
+  `--features osmena-engine/glutin,osmena-shell/test-hooks`: clean.
+- `cargo test --workspace --features osmena-engine/glutin`: osmena-core
+  412 passed; osmena-chrome 354 passed, 8 ignored; osmena-shell 374
+  passed, 4 ignored; osmena-engine 10 passed; osmena-xtask 6 passed; no
+  failures.
+- `cargo test --workspace --features osmena-engine/glutin,osmena-shell/test-hooks`:
+  osmena-shell 389 passed, 4 ignored; the other crates as above; no
+  failures.
+- `cargo test -p osmena-chrome sheet -- --ignored`: 8 passed.
+  `cargo test -p osmena-shell --features osmena-engine/glutin sheet -- --ignored`:
+  2 passed.
+- `d8530b3` was pushed on the owner's word on 2026-12-04, and nothing was
+  ahead of `origin/main`; osmena's CI run 47431497816 is green at that
+  commit on macos-15 and windows-2025.
+
+**Run** (2026-12-04, on the same Mac, CEF 156): Nautilus, the browser on
+Chromium, at `d56894d`, whose pins were moved to `d8530b3` in its local
+commit `8c5d108`, built against this checkout as
+`cargo xtask bundle-mac --features test-hooks` (exit 0). Its scripted
+runs, one at a time:
+
+- `ci/memory/run.sh`: exit 0, `RESULT PASS`, 51 checks passed.
+- `ci/diagnostics/run.sh`: exit 0, `RESULT PASS`, 91 checks passed.
+- `python3 -I ci/edit-keys/check.py`: exit 0, `RESULT PASS`, 31 checks
+  passed.
+- `ci/side-panel/run.sh pump`: exit 0, 7 checks passed.
+- `HOLD=5 ci/side-panel/panel.sh panel`: exit 0, 173 checks passed,
+  `ALL PASSED`.
+- `python3 ci/side-panel/phase5.py`: the first run exited 1, with 73
+  checks passed and 3 failed, all three of an extension page shown as a
+  tab ("AC3.1 a page's current window is the one showing it", "a page's
+  browser.tabs, windows and tabGroups are chrome's, and
+  browser.tabs.getCurrent is the bridge's", "sender.tab carries the
+  strip's fields"): a race that Nautilus's own documents record as
+  intermittent, in code this work did not touch. Nothing was fixed. The
+  one rerun exited 0 with 76 checks passed.
+
+The measurement's figures, from that `ci/memory/run.sh` (Nautilus's README
+has the earlier runs' records):
+
+- Live, 8 tabs with 7 hidden all along: 858.0 MB of footprint 15 s after
+  the start, 828.0 MB 40 s later; the browser process idle at 0.43 s of
+  CPU over 58 s (0.7% of a core); the repaint tally saw no frame in the
+  idle minute.
+- Released, 8 tabs each shown once: the browser process at 353.0 MB 30 s
+  after the start and 188.0 MB 36 s after the last switch, a fall of 165.0
+  MB (23.6 MB for each of the 7 hidden tabs, an average of a difference);
+  7 frames released by the engine and 7 textures let go by the window, one
+  for each hidden tab.
+- Minimised at 35 s and restored at 129 s: the browser process at 0.43 s
+  of CPU over 60 s (0.7% of a core); "covered" at 36,179 ms and
+  "uncovered" at 129,683 ms in the run log; no tally line while covered,
+  one after the uncover naming it; the covered tab on show kept its frame
+  and its texture.
+- Sleep, 13 tabs: 7 put to sleep at about 20 s; the page playing sound,
+  three pages with unsaved form edits and a PDF stayed awake, each with
+  its reason in the run log, at every ask; the tab on show was never asked
+  about. The footprint fell from 1121.0 MB at 15 s to 790.0 MB at 47 s, a
+  fall of 331.0 MB; the renderers went from 16 processes and 606.0 MB to 9
+  and 339.0 MB, 38.1 MB for each sleeper.
+
+**Not verified**: by hand, nothing. The seven new items of Nautilus's
+README checklist have not been performed: (30) "A tab left behind goes to
+sleep and wakes", the faint tab, the reload, the chip and its popup's
+words, and the chip gone after a link or a switch away; (31) "A playing
+video stays awake" while its sound plays, and sleeps once paused; (32) "A
+half-filled form stays awake" with its text kept; (33) "A tab with
+DevTools stays awake" with its tools still open; (34) "A tab on a call
+stays awake" with its recording mark; (35) "A covered window stops drawing
+and comes back", the page there at once and no tally line between the run
+log's "covered" and "uncovered", covered by another window and minimised
+to the Dock; (36) "A tab hidden for a minute repaints, and an idle browser
+is idle", how long a tab hidden for a minute is white, and what the tally
+names in an idle minute. Also not seen: the chip's popup by eye (the sheet
+draws the chip only); the Tab sleep row clicked in a real window (the
+sheet draws it); Windows at all, which CI checks only (the `Resized` to
+nothing path, and no occlusion there); X11 and Wayland; the idle redraw on
+the owner's own profile (the tally was read in scripted runs on still
+pages only); two profiles' windows covering each other; a tab switched to
+in a covered window by a shortcut from another window. Paladin, the
+browser on Servo, implements no `ask_sleep` (the trait's default does
+nothing, so its tabs are asked once and never sleep) and was not built
+against this tree.
+
+**Left, and known**:
+
+- A tab created in the foreground of a covered window
+  (`EngineAction::CreateTab`) is shown by the engine at once; it is hidden
+  at the next cover. Only `EngineAction::Show` waits for the uncover.
+- A covered window's menus and window requests (`MenuRequest`,
+  `WindowRequest`) wait for the uncover: they are taken after a frame, and
+  a covered window draws none.
+- On Windows a `Focused(true)` for a minimised window uncovers it
+  (`Visibility::focused` clears both what it was told), so it draws until
+  the next `Resized` to nothing; whether Windows sends one is not seen.
+- The repaint tally is written only on request (at debug under
+  `osmena_shell::repaint`), and it does not name the callers of a plain
+  `request_redraw`: a frame only they asked for counts as "no cause
+  named".
+- An edit in the settings window's form is in the model before it is
+  committed and does not move the menu bar's revision, so the menu bar can
+  show it up to a beat late.
+- `Tab::asking_sleep` stays set on an engine that never answers (the
+  trait's default), which only stops further asks; showing the tab or a
+  navigation clears it.
+- A second answer to one ask finds `asking_sleep` cleared and changes
+  nothing in the model, but the shell writes a run log line for every
+  `SleepAnswer`, so a second `May` after a sleep is written "was put to
+  sleep" again.
+- A `May` that arrives after the setting was turned Off still puts the tab
+  to sleep: `sleep_answer` checks `may_sleep` and the tab on show, not the
+  setting.
+- The Diagnostics panel calls a slept tab "no engine tab yet"
+  (`diagnostics/lines.rs`), as it does a restored one.
+- Not held by a unit test, since they need a window or an engine:
+  `turn_visibility`'s mapping, `TabHost::set_covered`'s default, and the
+  wiring of `tick_sleeps` and `rearm` in `app.rs`. `&& !active.deferred`
+  in the chip's condition is held by no test: the active tab is never
+  deferred, so removing it changes nothing a test can see.
+- `7382d19`'s message says that `TabHost::set_covered`'s doc states the
+  texture rule; it states the engine's side only (a covered tab keeps its
+  pixels), not the shell's texture or the side panel's.
+- Positions: osmena `main` was pushed once, at `d8530b3`, on the owner's
+  word (2026-12-04). Nautilus's pins were moved to it in its local commit
+  `8c5d108`; Nautilus is not pushed, since its push is a release and the
+  owner's to make. This handoff's commit puts osmena one docs commit past
+  the pinned revision, and is not pushed.
 
 ## Status and handoff (2026-12-03, diagnostics)
 
