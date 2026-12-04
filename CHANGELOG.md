@@ -238,13 +238,18 @@ All notable changes to the osmena crates. The crates version together.
   close and a download's "Forget" are the same glyphs in a disc, where
   they were characters in button frames, two of them from a fallback
   font.
-- The macOS menu bar's entries are built only when something they show
-  may have changed: a command or an engine event (other than a page's
-  paint or a cursor change) was applied, the profile in front changed,
-  the window's focus or the settings changed, or a beat passed. They were
-  built after every batch of events. The History menu's recent pages come
-  from `History::recent` (new): one pass over the history with ten kept,
-  not a sort of all of it.
+- The macOS menu bar's entries are built only when the profile in front
+  changed, when its model may have changed, or when a beat passed. The
+  model may have changed when a non-empty batch of commands or of engine
+  actions was carried out; an engine event other than a page's paint or a
+  cursor change came in; the settings or the keymap were saved from the
+  settings window (live, or when it closed with its edits saved); a browser
+  window gained or lost the keyboard; the profiles were listed again (one
+  made or deleted in this process, or a browser window gaining the
+  keyboard); or an update check reported or another profile's update
+  status changed. The History menu's recent pages come from
+  `History::recent` (new): one pass over the history with ten kept, not a
+  sort of all of it.
 - `Surface::begin_frame` is documented to make the context current only
   when it is not already, and `GlutinSurface`, the public implementation,
   does so only then rather than on every frame (on macOS each call is a
