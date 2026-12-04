@@ -40,7 +40,7 @@ use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{CursorIcon, Fullscreen, ResizeDirection, Window, WindowAttributes};
 
 use crate::diagnostics::{self, lines};
-use crate::page::PageTexture;
+use crate::page::{PageTexture, on_show_at_the_beat, undrawn};
 use crate::pinch::ZoomSteps;
 use crate::repaint::{RepaintSchedule, TALLY_TARGET};
 use crate::tab_drop::{FrameRect, NEW_WINDOW_SIZE, PositionCorner, TornOff, recorded_corner};
@@ -186,6 +186,9 @@ pub struct BrowserWindow<E: Engine> {
     page_presses: HashMap<keyboard_types::Code, KeyInput>,
     /// The uploaded frame of each view (a tab, or a side panel's) that handed the shell pixels.
     textures: HashMap<TabId, PageTexture>,
+    /// When each view's page was last drawn in this window, for the
+    /// release of textures nobody looks at (`page::undrawn`).
+    drawn: HashMap<TabId, Instant>,
     /// Wheel travel with the primary modifier held (or from a
     /// touchpad's pinch), in pixels, until it adds up to a zoom step.
     zoom_wheel: ZoomSteps,
@@ -302,6 +305,7 @@ impl<E: Engine> BrowserWindow<E> {
             keys: KeyRouter::default(),
             page_presses: HashMap::new(),
             textures: HashMap::new(),
+            drawn: HashMap::new(),
             repaints,
             visibility: Default::default(),
             tally: crate::repaint::RepaintTally::default(),
@@ -783,6 +787,7 @@ impl<E: Engine> BrowserWindow<E> {
     /// Close the tab in the engine and drop its texture, if it had one.
     pub fn close_tab(&mut self, tab: TabId) {
         self.host.close_tab(tab);
+        self.drawn.remove(&tab);
         if let Some(texture) = self.textures.remove(&tab) {
             let _ = self.surface.make_current();
             texture.destroy(&self.surface.gl(), &mut self.egui.painter);
@@ -806,6 +811,7 @@ impl<E: Engine> BrowserWindow<E> {
             self.hovered = None;
         }
         self.host.close_view(view);
+        self.drawn.remove(&view);
         if let Some(texture) = self.textures.remove(&view) {
             let _ = self.surface.make_current();
             texture.destroy(&self.surface.gl(), &mut self.egui.painter);
@@ -1185,6 +1191,7 @@ impl<E: Engine> BrowserWindow<E> {
             self.check_capture = true;
         }
         self.judge_starvation();
+        self.drop_undrawn_textures(browser, Instant::now());
         self.write_tally_line();
         if self.chrome.diagnostics_open() {
             self.refresh_diagnostics(browser);
@@ -2119,10 +2126,54 @@ impl<E: Engine> BrowserWindow<E> {
         }
         let _ = self.surface.make_current();
         for tab in gone {
+            self.drawn.remove(&tab);
             if let Some(texture) = self.textures.remove(&tab) {
                 texture.destroy(&self.surface.gl(), &mut self.egui.painter);
             }
         }
+    }
+
+    /// Destroy the textures of views this window has not drawn for a
+    /// while: tabs that are not the active one and a side panel the window
+    /// does not draw (a closed panel's texture goes at once, in `close_view`).
+    /// Called on the beat, since a window that stops drawing would never
+    /// get to it in a frame. A covered window draws nothing, but its
+    /// active tab is still its active tab: it counts as drawn, so the
+    /// window comes back with its page and not a white one. A view shown
+    /// again gets a new texture from the first frame the engine hands
+    /// over.
+    fn drop_undrawn_textures(&mut self, browser: &Browser, now: Instant) {
+        // What is on show counts as drawn now, whether or not a frame was
+        // drawn lately: an idle window draws none for minutes, and its
+        // page must not lose its texture for that. The active tab counts
+        // even while the window is covered; the panel only while the
+        // window can be seen.
+        let active = browser.window(self.id).map(|window| window.active);
+        let panel = self.panel.map(|panel| panel.view);
+        for view in on_show_at_the_beat(active, panel, self.visibility.covered()) {
+            self.drawn.insert(view, now);
+        }
+        let held: Vec<TabId> = self.textures.keys().copied().collect();
+        let due = undrawn(&held, &self.drawn, now);
+        // Entries of views without a texture (an engine that hands
+        // nothing, or one that blits) are not kept past a beat.
+        self.drawn
+            .retain(|view, _| self.textures.contains_key(view));
+        if due.is_empty() {
+            return;
+        }
+        let _ = self.surface.make_current();
+        for view in &due {
+            self.drawn.remove(view);
+            if let Some(texture) = self.textures.remove(view) {
+                texture.destroy(&self.surface.gl(), &mut self.egui.painter);
+            }
+        }
+        log::debug!(
+            "window {}: textures let go, not drawn lately: {}",
+            self.id.0,
+            due.len()
+        );
     }
 
     /// Draw the chrome, the active tab under it and the side panel beside it, and present.
@@ -2167,12 +2218,14 @@ impl<E: Engine> BrowserWindow<E> {
         self.surface.begin_frame();
         let gl = self.surface.gl();
 
+        let now = Instant::now();
         let Self {
             egui,
             host,
             chrome: chrome_state,
             diagnostics_view,
             textures,
+            drawn,
             window,
             ..
         } = self;
@@ -2240,11 +2293,15 @@ impl<E: Engine> BrowserWindow<E> {
                 (None, Some(page)) => {
                     chrome::draw_blocked_page(ui, rect, chrome_color, page);
                 }
-                (None, None) => paint_view(ui, &*host, textures, &gl, active, rect),
+                (None, None) => {
+                    drawn.insert(active, now);
+                    paint_view(ui, &*host, textures, &gl, active, rect);
+                }
             }
             // The panel's view, after the page, and its header after the
             // view: what is drawn over the view's edge lies on top.
             if let Some((rects, view)) = panel {
+                drawn.insert(view, now);
                 paint_view(ui, &*host, textures, &gl, view, rects.view);
             }
             // The header over the panel's view, drawn after the view so

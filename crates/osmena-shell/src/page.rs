@@ -6,6 +6,10 @@
 //! that created it; the frame it was created in paints a blank page and
 //! asks for a redraw. Every later frame updates the pixels in place.
 
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::time::{Duration, Instant};
+
 use glow::HasContext;
 use osmena_engine::PixelRect;
 
@@ -197,9 +201,44 @@ unsafe fn allocate(gl: &glow::Context, width: u32, height: u32, bgra: &[u8]) {
     }
 }
 
+/// How long a view's texture is kept after the window last drew it: the
+/// engine lets its own copy of the pixels go on about the same schedule,
+/// so nothing is kept that could not be drawn from.
+pub(crate) const TEXTURE_RELEASE_AFTER: Duration = Duration::from_secs(30);
+
+/// The textures to destroy: of the views in `held`, those the window has
+/// not drawn (`drawn`: when each was last drawn) for
+/// `TEXTURE_RELEASE_AFTER`. Generic over the key so a test needs no tab.
+pub(crate) fn undrawn<K: Copy + Eq + Hash>(
+    held: &[K],
+    drawn: &HashMap<K, Instant>,
+    now: Instant,
+) -> Vec<K> {
+    held.iter()
+        .copied()
+        .filter(|view| {
+            drawn
+                .get(view)
+                .is_none_or(|at| now.saturating_duration_since(*at) >= TEXTURE_RELEASE_AFTER)
+        })
+        .collect()
+}
+
+/// The views on show at a beat, which count as drawn now: the window's
+/// active tab, and its drawn side panel while the window can be seen.
+/// A covered window's active tab still counts; its panel does not.
+pub(crate) fn on_show_at_the_beat<K: Copy>(
+    active: Option<K>,
+    panel: Option<K>,
+    covered: bool,
+) -> Vec<K> {
+    let panel = if covered { None } else { panel };
+    active.into_iter().chain(panel).collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{PixelRect, fits, span};
+    use super::{PixelRect, TEXTURE_RELEASE_AFTER, fits, on_show_at_the_beat, span, undrawn};
 
     #[test]
     fn a_frame_fits_only_at_its_exact_size() {
@@ -226,6 +265,84 @@ mod tests {
         assert_eq!(bytes, (3 * 10 + 2) * 4..(4 * 10 + 6) * 4);
         // The whole frame is the whole buffer.
         assert_eq!(span(rect(0, 0, 10, 10), 10, 10).unwrap().1, 0..400);
+    }
+
+    #[test]
+    fn a_texture_not_drawn_for_the_wait_is_due_and_a_drawn_one_is_not() {
+        use std::collections::HashMap;
+        use std::time::{Duration, Instant};
+
+        let start = Instant::now();
+        let now = start + TEXTURE_RELEASE_AFTER;
+        let mut drawn = HashMap::new();
+        drawn.insert(1u8, start);
+        drawn.insert(2u8, now - Duration::from_secs(1));
+        assert_eq!(undrawn(&[1, 2], &drawn, now), vec![1]);
+    }
+
+    #[test]
+    fn a_texture_never_recorded_as_drawn_is_due() {
+        use std::collections::HashMap;
+        use std::time::Instant;
+
+        let now = Instant::now();
+        assert_eq!(undrawn(&[7u8], &HashMap::new(), now), vec![7]);
+    }
+
+    #[test]
+    fn only_textures_that_are_held_are_due() {
+        use std::collections::HashMap;
+        use std::time::Instant;
+
+        let start = Instant::now();
+        let mut drawn = HashMap::new();
+        drawn.insert(1u8, start);
+        drawn.insert(9u8, start);
+        let now = start + TEXTURE_RELEASE_AFTER * 2;
+        assert_eq!(undrawn(&[1], &drawn, now), vec![1], "9 has no texture");
+        assert!(undrawn::<u8>(&[], &drawn, now).is_empty());
+    }
+
+    #[test]
+    fn a_texture_drawn_exactly_the_wait_ago_is_due_and_one_drawn_a_millisecond_less_is_not() {
+        use std::collections::HashMap;
+        use std::time::{Duration, Instant};
+
+        let now = Instant::now() + TEXTURE_RELEASE_AFTER;
+        let exactly = now - TEXTURE_RELEASE_AFTER;
+        let a_millisecond_less = now - (TEXTURE_RELEASE_AFTER - Duration::from_millis(1));
+        let drawn = HashMap::from([(1u8, exactly), (2u8, a_millisecond_less)]);
+        assert_eq!(undrawn(&[1, 2], &drawn, now), vec![1]);
+    }
+
+    #[test]
+    fn a_texture_drawn_after_now_is_not_due_and_nothing_panics() {
+        use std::collections::HashMap;
+        use std::time::{Duration, Instant};
+
+        let now = Instant::now();
+        let later = now + Duration::from_secs(60);
+        let drawn = HashMap::from([(1u8, later)]);
+        assert!(undrawn(&[1u8], &drawn, now).is_empty());
+    }
+
+    #[test]
+    fn a_window_in_sight_keeps_its_active_tab_and_its_drawn_panel() {
+        assert_eq!(on_show_at_the_beat(Some(1u8), Some(2u8), false), vec![1, 2]);
+    }
+
+    #[test]
+    fn a_covered_window_keeps_its_active_tab_and_not_its_panel() {
+        assert_eq!(on_show_at_the_beat(Some(1u8), Some(2u8), true), vec![1]);
+    }
+
+    #[test]
+    fn a_window_whose_model_has_no_active_tab_keeps_only_what_is_given() {
+        assert_eq!(on_show_at_the_beat(None, Some(2u8), false), vec![2]);
+        assert_eq!(
+            on_show_at_the_beat::<u8>(None, None, false),
+            Vec::<u8>::new()
+        );
     }
 
     #[test]
