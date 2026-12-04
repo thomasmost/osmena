@@ -7,6 +7,11 @@
 //! engine; either way the tab is given another full timeout before it is
 //! asked about again, so a tab that cannot sleep costs one question per
 //! timeout.
+//!
+//! A scripted run (`test-hooks`) may give the timeout in seconds, from one
+//! second to one day inclusive. Any other value is no time (negative, not
+//! finite, under a second, over a day, or beyond `Duration`'s range) and the
+//! setting's minutes stand; see `VARIABLE` and `scripted_time`.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -52,7 +57,10 @@ impl SleepTimers {
                 tick.due.push(*tab);
                 *since = now;
             }
-            tick.next = crate::repaint::earliest(tick.next, Some(*since + timeout));
+            // A deadline past the clock's range is no deadline: the tab is
+            // never due, and nothing wakes the loop for it.
+            let deadline = since.checked_add(timeout);
+            tick.next = crate::repaint::earliest(tick.next, deadline);
         }
         tick
     }
@@ -81,8 +89,20 @@ pub(crate) fn hidden_live_tabs(browser: &Browser) -> Vec<TabId> {
 }
 
 /// The variable a scripted run sets to make tabs sleep after seconds
-/// rather than minutes. Only with the `test-hooks` feature.
+/// rather than minutes. Only with the `test-hooks` feature. A time from one
+/// second to one day inclusive is used; any other value is no time (negative,
+/// not finite, under a second, over a day, or beyond `Duration`'s range) and
+/// the setting's minutes stand.
 pub(crate) const VARIABLE: &str = "OSMENA_TEST_TAB_SLEEP_SECS";
+
+/// The shortest time a scripted run may give: a shorter one would have the
+/// shell ask about every hidden tab on nearly every turn.
+#[cfg(feature = "test-hooks")]
+const SCRIPTED_MIN: Duration = Duration::from_secs(1);
+
+/// The longest time a scripted run may give: one day.
+#[cfg(feature = "test-hooks")]
+const SCRIPTED_MAX: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The timeout in force: the setting's, or a scripted run's.
 pub(crate) fn timeout(setting: TabSleep) -> Option<Duration> {
@@ -98,9 +118,8 @@ pub(crate) fn timeout(setting: TabSleep) -> Option<Duration> {
 
 /// A scripted run's seconds stand in for the setting's minutes, but Off
 /// stays Off: the model refuses every tab then, whatever the clock says.
-/// A value that is no time (negative, not finite, or rounding to zero) is
-/// ignored and the setting's minutes stand: a zero timeout would make every
-/// hidden tab due on every tick, so the event loop would never wait.
+/// A value that is no time is ignored and the setting's minutes stand (see
+/// `scripted_time` for which values those are and why).
 #[cfg(feature = "test-hooks")]
 fn hooked(setting: Option<Duration>, seconds: Option<f64>) -> Option<Duration> {
     let scripted = seconds.and_then(scripted_time);
@@ -110,28 +129,58 @@ fn hooked(setting: Option<Duration>, seconds: Option<f64>) -> Option<Duration> {
     }
 }
 
-/// The timeout a scripted run's seconds give, or `None` when they are no
-/// time at all.
+/// The timeout a scripted run's seconds give: a time from one second to one
+/// day inclusive. Anything else is no time and gives `None`: negative, not
+/// finite, under a second, over a day, or beyond `Duration`'s range. A time
+/// under a second would have the shell ask about every hidden tab on nearly
+/// every turn; a time too large cannot be added to the clock.
 #[cfg(feature = "test-hooks")]
 fn scripted_time(seconds: f64) -> Option<Duration> {
     Duration::try_from_secs_f64(seconds)
         .ok()
-        .filter(|time| !time.is_zero())
+        .filter(|time| (SCRIPTED_MIN..=SCRIPTED_MAX).contains(time))
 }
 
-/// The variable's value, read once, with a line that says what became of it.
+/// What the variable's text gives, and the line that says what became of
+/// it: the seconds kept (`Some` only for an accepted time) and the line.
+#[cfg(feature = "test-hooks")]
+fn hook_line(text: &str) -> (Option<f64>, String) {
+    let text = text.trim();
+    match text.parse::<f64>() {
+        Err(_) => (
+            None,
+            format!(
+                "TEST HOOK: {VARIABLE} is {text:?}, which is not a number of seconds: \
+                 the setting's minutes stand"
+            ),
+        ),
+        Ok(seconds) if scripted_time(seconds).is_some() => (
+            Some(seconds),
+            format!(
+                "TEST HOOK: tabs sleep after {seconds} s behind another, unless Tab sleep is off"
+            ),
+        ),
+        Ok(seconds) => (
+            None,
+            format!(
+                "TEST HOOK: {VARIABLE} is {seconds}, which is no time (from {} to {} s): \
+                 the setting's minutes stand",
+                SCRIPTED_MIN.as_secs(),
+                SCRIPTED_MAX.as_secs()
+            ),
+        ),
+    }
+}
+
+/// The variable's value, read once: kept only when it is a time (see
+/// `scripted_time`), with the line that says what became of it.
 #[cfg(feature = "test-hooks")]
 fn test_seconds() -> Option<f64> {
     static SECONDS: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
     *SECONDS.get_or_init(|| {
-        let seconds = std::env::var(VARIABLE).ok()?.trim().parse::<f64>().ok()?;
-        match scripted_time(seconds) {
-            Some(_) => log::warn!("TEST HOOK: tabs sleep after {seconds} s behind another"),
-            None => log::warn!(
-                "TEST HOOK: {VARIABLE} is {seconds}, which is no time: the setting's minutes stand"
-            ),
-        }
-        Some(seconds)
+        let (seconds, line) = hook_line(&std::env::var(VARIABLE).ok()?);
+        log::warn!("{line}");
+        seconds
     })
 }
 
@@ -253,6 +302,20 @@ mod tests {
     }
 
     #[test]
+    fn a_timeout_too_long_for_the_clock_makes_no_tab_due_and_sets_no_deadline() {
+        let mut timers = SleepTimers::default();
+        let start = Instant::now();
+        let a = TabId(1);
+        let none = Tick {
+            due: vec![],
+            next: None,
+        };
+        assert_eq!(timers.tick(&[a], Some(Duration::MAX), start), none);
+        let later = start + TIMEOUT * 1000;
+        assert_eq!(timers.tick(&[a], Some(Duration::MAX), later), none);
+    }
+
+    #[test]
     fn a_changed_setting_makes_every_tab_wait_the_new_time_from_now() {
         let mut timers = SleepTimers::default();
         let start = Instant::now();
@@ -327,8 +390,63 @@ mod tests {
         assert_eq!(hooked(None, Some(20.0)), None);
         assert_eq!(hooked(setting, Some(-1.0)), setting, "not a time");
         assert_eq!(hooked(setting, Some(0.0)), setting, "zero is no timeout");
-        assert_eq!(hooked(setting, Some(1e-12)), setting, "rounds to zero");
+        assert_eq!(hooked(setting, Some(1e-12)), setting, "under a second");
         assert_eq!(hooked(setting, Some(f64::NAN)), setting, "not a number");
         assert_eq!(hooked(setting, Some(f64::INFINITY)), setting, "not finite");
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn a_scripted_time_is_from_a_second_to_a_day_inclusive() {
+        assert_eq!(scripted_time(1.0), Some(Duration::from_secs(1)));
+        assert_eq!(scripted_time(86400.0), Some(Duration::from_secs(86400)));
+        assert_eq!(scripted_time(0.999), None, "under a second");
+        assert_eq!(scripted_time(86400.5), None, "over a day");
+        assert_eq!(scripted_time(86401.0), None, "over a day");
+        assert_eq!(scripted_time(1e19), None, "beyond Duration's range");
+        let setting = Some(Duration::from_secs(900));
+        assert_eq!(hooked(setting, Some(0.999)), setting, "the minutes stand");
+        assert_eq!(hooked(setting, Some(1e19)), setting, "the minutes stand");
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn the_hook_line_for_an_accepted_time_keeps_it_and_says_off_stays_off() {
+        assert_eq!(
+            hook_line(" 20 "),
+            (
+                Some(20.0),
+                "TEST HOOK: tabs sleep after 20 s behind another, unless Tab sleep is off"
+                    .to_string()
+            )
+        );
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn the_hook_line_for_a_number_that_is_no_time_keeps_nothing_and_says_so() {
+        assert_eq!(
+            hook_line("0.999"),
+            (
+                None,
+                "TEST HOOK: OSMENA_TEST_TAB_SLEEP_SECS is 0.999, which is no time \
+                 (from 1 to 86400 s): the setting's minutes stand"
+                    .to_string()
+            )
+        );
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn the_hook_line_for_a_value_that_is_not_a_number_keeps_nothing_and_says_so() {
+        assert_eq!(
+            hook_line("5s"),
+            (
+                None,
+                "TEST HOOK: OSMENA_TEST_TAB_SLEEP_SECS is \"5s\", which is not a number \
+                 of seconds: the setting's minutes stand"
+                    .to_string()
+            )
+        );
     }
 }

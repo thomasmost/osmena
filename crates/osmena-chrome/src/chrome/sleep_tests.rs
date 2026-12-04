@@ -74,6 +74,7 @@ fn the_chip_goes_when_the_woken_tab_is_put_behind_another() {
 fn a_click_on_the_chip_opens_its_popup_and_the_window_goes_on_drawing() {
     within_limit(|| {
         let mut rig = Rig::new(1);
+        // A woken tab, as the model leaves it: slept, and live again.
         rig.browser.windows[0].tabs[0].slept = true;
         let at = chip(&mut rig).expect("the chip").center();
         rig.press(at);
@@ -106,6 +107,7 @@ fn painted_box(rig: &Rig, text: &str) -> Option<egui::Rect> {
 fn the_popups_settings_button_asks_for_the_settings_window() {
     within_limit(|| {
         let mut rig = Rig::new(1);
+        // A woken tab, as the model leaves it: slept, and live again.
         rig.browser.windows[0].tabs[0].slept = true;
         let at = chip(&mut rig).expect("the chip").center();
         rig.press(at);

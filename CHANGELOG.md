@@ -31,7 +31,8 @@ All notable changes to the osmena crates. The crates version together.
   (`ChromeContext::tab_sleep` is a new field); and a run log line for each
   sleep and for each refusal the engine gives. With the `test-hooks`
   feature, `OSMENA_TEST_TAB_SLEEP_SECS` makes the time seconds for a
-  scripted run, and Off stays off.
+  scripted run, from one second to one day, and Off stays off; any other
+  value is no time, and the setting's minutes stand.
 - `osmena_core::diagnostics::PAGE_TEXT_TARGET` (`"web_page_text"`): the
   log target of text a page wrote, such as a tab's title. It is for
   stderr only. The recorder refuses it and its sub-targets at info and
