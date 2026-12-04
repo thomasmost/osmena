@@ -268,9 +268,11 @@ pub enum EngineEvent {
         tab: TabId,
         request: MediaRequest,
     },
-    /// The engine's answer to `EngineAction::AskSleep` for `tab`. An
-    /// engine answers every ask exactly once; `apply` ignores an answer
-    /// for a tab that is no longer asking.
+    /// The engine's answer to `EngineAction::AskSleep` for `tab`. Each
+    /// ask is answered at most once: exactly once, unless the tab is
+    /// closed meanwhile or the same tab is asked again before the answer,
+    /// when only the later ask is answered. `apply` ignores an answer for
+    /// a tab that is no longer asking.
     SleepAnswer {
         tab: TabId,
         verdict: SleepVerdict,

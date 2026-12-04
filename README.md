@@ -244,13 +244,13 @@ The engine contract, in `osmena-engine`:
   otherwise. An engine that never sends the event never receives the
   call and needs nothing.
   `ask_sleep` (defaulted to nothing) asks whether a live tab the user is
-  not looking at may be put to sleep; the engine answers once with
-  `EngineEvent::SleepAnswer`, `May` or `Refused` with a `SleepRefusal`
-  (open developer tools, an attached debugger, sound, edited form fields, a
-  download, an open popup, something in flight, a document such as a PDF in
-  the engine's viewer, or no answer in time), and on `May` the shell closes
-  the tab through `close_tab` and keeps it in the strip. An engine without
-  it never has a tab put to sleep.
+  not looking at may be put to sleep; the engine answers each ask at most
+  once, with `EngineEvent::SleepAnswer`, `May` or `Refused` with a
+  `SleepRefusal` (open developer tools, an attached debugger, sound, edited
+  form fields, a download, an open popup, something in flight, a document
+  such as a PDF in the engine's viewer, or no answer in time), and on `May`
+  the shell closes the tab through `close_tab` and keeps it in the strip.
+  An engine without it never has a tab put to sleep.
   `replace_with_blank` replaces the tab's current history entry with
   `about:blank` when the page it shows has just been blocked, so Back
   skips it (defaulted to a plain navigation, which adds an entry instead,

@@ -332,39 +332,39 @@ No engine is needed; the workspace builds in under a minute.
   page that is not `http`/`https`. Otherwise it sets `Tab::asking_sleep`
   and answers `EngineAction::AskSleep`, which the shell forwards to the
   defaulted `TabHost::ask_sleep` (the default does nothing, so such a
-  tab asks once and never sleeps). The engine answers once with
-  `EngineEvent::SleepAnswer`; `sleep_answer` clears `asking_sleep`
-  whatever the answer (a second answer finds it clear and changes
-  nothing) and puts the tab to sleep only on `May`, only while it was
-  still asking, still behind another and still passes `may_sleep`, by
-  making it what a restored tab is (`deferred`, no engine tab, idle, no
-  Back or Forward) with `Tab::slept` set, and answers
-  `EngineAction::CloseTab`. Being shown (`show_tab`) and navigating
-  (`UrlChanged`) end an ask in flight. Waking is `show_tab`'s existing
-  path for a deferred tab; nothing else knows a slept tab from a
-  restored one except the chip, the run log's line and `warm_tab`, which
-  declines it. `slept` is not in the session. The mark is cleared when
-  the tab is next put behind another (`put_behind`, called at the three
-  places a tab stops being the active one: `activate_tab`, `new_tab` and
-  a page's `NewTabRequested` in front) or changes address after its
-  waking load has completed (`Tab::woke`, set by that load's `Complete`:
-  the wake's own load reports address changes too). An engine's
-  `close_tab` must report no `TabClosed`; `apply` ignores one that names
-  a deferred tab that is not warming, so an echo cannot take a slept tab
-  out of the strip. A tab that was refused, by the model or the engine,
-  is asked about again a full timeout later; a changed setting counts
-  from the change (`SleepTimers::rearm`, from `settings_changed`), and
-  Off clears the timers. The reasons (`SleepRefusal`) are for the run
-  log (`sleep_line`: "was put to sleep", "may sleep, but is in use
-  again", "stays awake: …") and the tests; the model treats them alike.
-  An extension's `tabs.discard` is `ExtensionRequest::DiscardTab`, the
-  same `sleep_tab`, answered before the engine's verdict. With
-  `test-hooks`, `OSMENA_TEST_TAB_SLEEP_SECS` makes the time seconds,
-  from 1 to 86400 (`scripted_time`; `hook_line` says in one line what
-  became of the value), and Off stays Off. Tests: `command.rs` (the
-  refusals, the answer, the wake, the mark, the echo), the shell's
-  `sleep.rs` (the timers, the hook) and `app.rs` (`sleep_line`),
-  `chrome/sleep_tests.rs` (the chip and its popup).
+  tab asks once and never sleeps). The engine answers each ask at most
+  once, with `EngineEvent::SleepAnswer`; `sleep_answer` clears
+  `asking_sleep` whatever the answer (a second answer finds it clear and
+  changes nothing) and puts the tab to sleep only on `May`, only while
+  it was still asking, still behind another and still passes
+  `may_sleep`, by making it what a restored tab is (`deferred`, no
+  engine tab, idle, no Back or Forward) with `Tab::slept` set, and
+  answers `EngineAction::CloseTab`. Being shown (`show_tab`) and
+  navigating (`UrlChanged`) end an ask in flight. Waking is `show_tab`'s
+  existing path for a deferred tab; nothing else knows a slept tab from
+  a restored one except the chip, the run log's line and `warm_tab`,
+  which declines it. `slept` is not in the session. The mark is cleared
+  when the tab is next put behind another (`put_behind`, called at the
+  three places a tab stops being the active one: `activate_tab`,
+  `new_tab` and a page's `NewTabRequested` in front) or changes address
+  after its waking load has completed (`Tab::woke`, set by that load's
+  `Complete`: the wake's own load reports address changes too). An
+  engine's `close_tab` must report no `TabClosed`; `apply` ignores one
+  that names a deferred tab that is not warming, so an echo cannot take
+  a slept tab out of the strip. A tab that was refused, by the model or
+  the engine, is asked about again a full timeout later; a changed
+  setting counts from the change (`SleepTimers::rearm`, from
+  `settings_changed`), and Off clears the timers. The reasons
+  (`SleepRefusal`) are for the run log (`sleep_line`: "was put to
+  sleep", "may sleep, but is in use again", "stays awake: …") and the
+  tests; the model treats them alike. An extension's `tabs.discard` is
+  `ExtensionRequest::DiscardTab`, the same `sleep_tab`, answered before
+  the engine's verdict. With `test-hooks`, `OSMENA_TEST_TAB_SLEEP_SECS`
+  makes the time seconds, from 1 to 86400 (`scripted_time`; `hook_line`
+  says in one line what became of the value), and Off stays Off. Tests:
+  `command.rs` (the refusals, the answer, the wake, the mark, the echo),
+  the shell's `sleep.rs` (the timers, the hook) and `app.rs`
+  (`sleep_line`), `chrome/sleep_tests.rs` (the chip and its popup).
 - **A window nobody can see draws nothing.** `visibility.rs`'s
   `Visibility` is fed `WindowEvent::Occluded`, `Resized` (a size of
   nothing is a minimised window where the system says it that way) and
