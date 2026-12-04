@@ -2815,6 +2815,15 @@ impl<E: Engine> ProfileApp<E> {
                     w.induce_minimised(minimised);
                 }
             }
+            Fault::NextTab => {
+                log::warn!("TEST HOOK: switching the first window to its next tab");
+                if let Some(id) = self.browser.windows.first().map(|w| w.id) {
+                    let commands = crate::diagnostics::faults::tab_command(fault, id)
+                        .into_iter()
+                        .collect();
+                    self.run_commands(commands, event_loop);
+                }
+            }
         }
     }
 

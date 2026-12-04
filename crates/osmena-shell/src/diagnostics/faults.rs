@@ -6,10 +6,13 @@
 //! `panic@4` panics in the front profile's turn four seconds in;
 //! `block:20@4` blocks the main thread for twenty seconds;
 //! `minimise@15` minimises the first window fifteen seconds in and
-//! `restore@80` brings it back.
+//! `restore@80` brings it back; `next@4,next@6,next@8` switches the first
+//! window to its next tab three times, at those seconds.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
+
+use osmena_core::{Command, WindowId};
 
 /// The variable a scripted run sets.
 pub(crate) const VARIABLE: &str = "OSMENA_TEST_FAULT";
@@ -37,6 +40,19 @@ pub(crate) enum Fault {
     Minimise,
     /// Bring that window back from minimised.
     Restore,
+    /// Switch the profile's first window to its next tab (the model's, not
+    /// the focused one; a scripted run has one window), as the next-tab
+    /// key would. Given several times, it switches several times.
+    NextTab,
+}
+
+/// The command a fault that switches tabs runs for `window`; `None` for a
+/// fault that is not one.
+pub(crate) fn tab_command(fault: Fault, window: WindowId) -> Option<Command> {
+    match fault {
+        Fault::NextTab => Some(Command::NextTab(window)),
+        _ => None,
+    }
 }
 
 /// The faults in `spec` with when each is due, and what could not be read.
@@ -64,6 +80,7 @@ fn parse(spec: &str) -> (Vec<(Duration, Fault)>, Vec<String>) {
                 ("save", None) => Fault::Save,
                 ("minimise", None) => Fault::Minimise,
                 ("restore", None) => Fault::Restore,
+                ("next", None) => Fault::NextTab,
                 _ => return None,
             };
             Some((at, fault))
@@ -172,6 +189,57 @@ mod tests {
                 vec![]
             )
         );
+    }
+
+    #[test]
+    fn the_next_tab_fault_is_read_with_its_time() {
+        assert_eq!(
+            parse("next@4"),
+            (vec![(Duration::from_secs(4), Fault::NextTab)], vec![])
+        );
+        // It takes no argument: one given is a complaint.
+        let (faults, complaints) = parse("next:2@4");
+        assert!(faults.is_empty());
+        assert_eq!(complaints.len(), 1);
+    }
+
+    #[test]
+    fn several_next_tab_faults_are_read_in_order() {
+        assert_eq!(
+            parse("next@4,next@6,next@8"),
+            (
+                vec![
+                    (Duration::from_secs(4), Fault::NextTab),
+                    (Duration::from_secs(6), Fault::NextTab),
+                    (Duration::from_secs(8), Fault::NextTab),
+                ],
+                vec![]
+            )
+        );
+    }
+
+    #[test]
+    fn each_next_tab_fault_is_due_once_at_its_own_time() {
+        let mut pending = parse("next@4,next@6,next@8").0;
+        assert!(take_due(&mut pending, Duration::from_secs(3)).is_empty());
+        assert_eq!(
+            take_due(&mut pending, Duration::from_secs(5)),
+            vec![Fault::NextTab]
+        );
+        assert_eq!(
+            take_due(&mut pending, Duration::from_secs(9)),
+            vec![Fault::NextTab, Fault::NextTab]
+        );
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn the_next_tab_fault_runs_the_models_next_tab_command() {
+        assert_eq!(
+            tab_command(Fault::NextTab, WindowId(3)),
+            Some(Command::NextTab(WindowId(3)))
+        );
+        assert_eq!(tab_command(Fault::Show, WindowId(3)), None);
     }
 
     #[test]
