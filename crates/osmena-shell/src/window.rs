@@ -2248,6 +2248,7 @@ impl<E: Engine> BrowserWindow<E> {
                 show_bookmarks_bar: browser.settings.show_bookmarks_bar,
                 site_icons,
                 page_zoom: browser.settings.page_zoom,
+                tab_sleep: browser.settings.tab_sleep,
                 downloads: &browser.downloads,
                 restore_offer: browser.crashed_session.is_some(),
                 default_browser_offer: browser.offers_default_browser(),

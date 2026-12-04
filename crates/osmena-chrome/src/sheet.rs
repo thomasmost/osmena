@@ -163,6 +163,7 @@ fn chrome_picture_with(
             show_bookmarks_bar: false,
             site_icons: &site_icons,
             page_zoom: browser.settings.page_zoom,
+            tab_sleep: osmena_core::TabSleep::default(),
             downloads: &browser.downloads,
             restore_offer: false,
             default_browser_offer: false,
@@ -173,6 +174,22 @@ fn chrome_picture_with(
         };
         let _ = chrome::draw(ui, &browser.windows[0], &context, &mut state, &keymap);
     })
+}
+
+#[test]
+#[ignore = "writes pictures of the Memory saved chip to target/sheets"]
+fn sheet_of_the_memory_chip() {
+    let mut browser = browser(ChromeColor::Shell, Avatar::Whale);
+    // The tab on show (the second of three) slept and was woken.
+    browser.windows[0].tabs[1].slept = true;
+    // And a tab still asleep beside it, drawn faint.
+    browser.windows[0].tabs[2].deferred = true;
+    browser.windows[0].tabs[2].slept = true;
+    for dark in [false, true] {
+        let theme = if dark { "dark" } else { "light" };
+        let picture = chrome_picture(&browser, Vec2::new(760.0, 120.0), 1.0, dark, |_| {});
+        save(&picture, &format!("memory-chip-{theme}"), 4);
+    }
 }
 
 #[test]

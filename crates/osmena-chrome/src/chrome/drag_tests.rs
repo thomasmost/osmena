@@ -227,6 +227,7 @@ impl Rig {
                 show_bookmarks_bar,
                 site_icons: &site_icons,
                 page_zoom: browser.settings.page_zoom,
+                tab_sleep: osmena_core::TabSleep::default(),
                 downloads: &browser.downloads,
                 restore_offer: false,
                 default_browser_offer: false,

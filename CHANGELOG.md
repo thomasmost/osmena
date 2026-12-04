@@ -23,6 +23,15 @@ All notable changes to the osmena crates. The crates version together.
   `ExtensionRequest::DiscardTab`. A browser adopts it by implementing
   `ask_sleep`; a browser that does not needs no change, and its tabs never
   sleep.
+- Tab sleeping, in the shell and the chrome: a time kept for every live
+  tab behind another, `Command::SleepTab` sent when `Settings::tab_sleep`
+  has passed and again after another full time for a tab that stayed
+  awake; a "Tab sleep" row in the settings window; a "Memory saved" chip
+  beside the address bar for a tab that slept and was woken
+  (`ChromeContext::tab_sleep` is a new field); and a run log line for each
+  sleep and for each refusal the engine gives. With the `test-hooks`
+  feature, `OSMENA_TEST_TAB_SLEEP_SECS` makes the time seconds for a
+  scripted run, and Off stays off.
 - `osmena_core::diagnostics::PAGE_TEXT_TARGET` (`"web_page_text"`): the
   log target of text a page wrote, such as a tab's title. It is for
   stderr only. The recorder refuses it and its sub-targets at info and

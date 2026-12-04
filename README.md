@@ -501,9 +501,15 @@ The engine contract, in `osmena-engine`:
   Forward history, scroll position and anything typed are gone. The tab on
   show, a tab using the microphone or the camera, a crashed, blocked or
   unresponsive tab, a tab with its own side panel and a page that is not
-  `http` or `https` never sleep. (The timers, the settings row and the
-  "Memory saved" chip come with the shell's part; until then nothing sends
-  `Command::SleepTab`.)
+  `http` or `https` never sleep. The shell keeps a time for each tab behind
+  another and asks when it has passed; a tab that may not sleep is asked
+  about again after another full time. Settings has the row ("Tab sleep":
+  Off, 5, 10, 15 or 30 minutes), and a change counts from the moment it is
+  made. A tab that slept shows a "Memory saved" chip beside the address bar
+  once it is woken, until it goes to another page or is put behind another
+  tab; the chip's popup says what happened and opens Settings. The run log
+  has a line for each sleep, and for each refusal the engine gives, with
+  its reason.
 - **Downloads**, when the engine downloads (`EngineInfo::downloads`).
   A file goes to the downloads directory (the system's Downloads folder,
   or the one Settings names) under its suggested name, made unique, or

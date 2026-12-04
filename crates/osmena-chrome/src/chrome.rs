@@ -1241,6 +1241,8 @@ pub struct ChromeContext<'a> {
     /// The default zoom level (`Settings::page_zoom`): the zoom chip
     /// shows when the page's differs.
     pub page_zoom: u16,
+    /// `Settings::tab_sleep`, for the words of the "Memory saved" chip.
+    pub tab_sleep: osmena_core::TabSleep,
     /// What is being and was downloaded: the toolbar button and its
     /// popover, when the engine downloads (`EngineInfo::downloads`).
     pub downloads: &'a Downloads,
@@ -1708,6 +1710,25 @@ pub fn draw(
                                     commands.push(Command::ZoomReset(active.id));
                                 }
                             });
+                        });
+                    }
+                    if active.slept && !active.deferred {
+                        let said = memory_saved_text(context.tab_sleep);
+                        let chip = memory_chip(ui, &palette, window)
+                            .on_hover_text("This tab was asleep: click for more");
+                        egui::Popup::menu(&chip).show(|ui| {
+                            ui.set_max_width(260.0);
+                            ui.label(said.as_str());
+                            ui.label(
+                                egui::RichText::new(
+                                    "Its Back history and anything typed in it were not kept.",
+                                )
+                                .small()
+                                .weak(),
+                            );
+                            if ui.button("Tab sleep settings…").clicked() {
+                                commands.push(Command::OpenSettings);
+                            }
                         });
                     }
                     if Bookmarks::bookmarkable(&active.url) {
@@ -4299,12 +4320,11 @@ pub(crate) fn site_icon_texture<'a>(
     )
 }
 
-/// The zoom chip beside the address bar, shown while the page is not at
-/// the default level: the level in percent.
-fn zoom_chip(ui: &mut Ui, palette: &Palette, window: &Window, percent: u16) -> egui::Response {
-    let id = Id::new(("zoom-chip", window.id));
+/// A small chip beside the address bar: a label on a faint fill that
+/// darkens under the pointer. Clicking it is the caller's to act on.
+fn toolbar_chip(ui: &mut Ui, palette: &Palette, id: Id, label: String) -> egui::Response {
     let text = ui.painter().layout_no_wrap(
-        format!("{percent}%"),
+        label,
         TextStyle::Small.resolve(ui.style()),
         ui.visuals().text_color(),
     );
@@ -4330,6 +4350,40 @@ fn zoom_chip(ui: &mut Ui, palette: &Palette, window: &Window, percent: u16) -> e
         );
     }
     response
+}
+
+/// The zoom chip beside the address bar, shown while the page is not at
+/// the default level: the level in percent.
+fn zoom_chip(ui: &mut Ui, palette: &Palette, window: &Window, percent: u16) -> egui::Response {
+    toolbar_chip(
+        ui,
+        palette,
+        Id::new(("zoom-chip", window.id)),
+        format!("{percent}%"),
+    )
+}
+
+/// The chip of a tab that slept and was woken by being shown.
+fn memory_chip(ui: &mut Ui, palette: &Palette, window: &Window) -> egui::Response {
+    toolbar_chip(
+        ui,
+        palette,
+        Id::new(("memory-chip", window.id)),
+        "Memory saved".to_string(),
+    )
+}
+
+/// What the chip's popup says.
+fn memory_saved_text(setting: osmena_core::TabSleep) -> String {
+    match setting {
+        osmena_core::TabSleep::Off => {
+            "This tab was put to sleep in the background, and has been reloaded.".to_string()
+        }
+        time => format!(
+            "This tab was put to sleep after {} in the background, and has been reloaded.",
+            time.label()
+        ),
+    }
 }
 
 /// The toolbar's star: solid when the page is bookmarked, an outline
@@ -7671,3 +7725,5 @@ mod diagnostics_tests;
 mod drag_tests;
 #[cfg(test)]
 mod repaint_tests;
+#[cfg(test)]
+mod sleep_tests;
