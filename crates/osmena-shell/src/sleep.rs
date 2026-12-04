@@ -403,10 +403,16 @@ mod tests {
         assert_eq!(scripted_time(0.999), None, "under a second");
         assert_eq!(scripted_time(86400.5), None, "over a day");
         assert_eq!(scripted_time(86401.0), None, "over a day");
-        assert_eq!(scripted_time(1e19), None, "beyond Duration's range");
+        assert_eq!(
+            scripted_time(1e19),
+            None,
+            "over a day, and more than the clock can add"
+        );
+        assert_eq!(scripted_time(1e20), None, "beyond Duration's range");
         let setting = Some(Duration::from_secs(900));
         assert_eq!(hooked(setting, Some(0.999)), setting, "the minutes stand");
         assert_eq!(hooked(setting, Some(1e19)), setting, "the minutes stand");
+        assert_eq!(hooked(setting, Some(1e20)), setting, "the minutes stand");
     }
 
     #[cfg(feature = "test-hooks")]
