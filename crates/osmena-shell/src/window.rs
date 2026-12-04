@@ -2340,8 +2340,8 @@ impl<E: Engine> BrowserWindow<E> {
         if !self.chrome.diagnostics_open() {
             self.diagnostics_view = None;
         }
-        let drawn = panel_now.map(|panel| panel.view);
-        if self.keyboard_in_panel.is_some() && self.keyboard_in_panel != drawn {
+        let drawn_panel = panel_now.map(|panel| panel.view);
+        if self.keyboard_in_panel.is_some() && self.keyboard_in_panel != drawn_panel {
             // The panel that had the keyboard is not drawn any more
             // (closed by its extension, full screen, a narrower window):
             // the page has it again.
@@ -2350,7 +2350,7 @@ impl<E: Engine> BrowserWindow<E> {
                 self.host.set_focused(active, true);
             }
         }
-        if drawn != previous {
+        if drawn_panel != previous {
             self.panel_cursor = CursorIcon::Default;
         }
         self.panel = panel_now;
