@@ -117,7 +117,16 @@ impl Surface for GlutinSurface {
     }
 
     fn begin_frame(&self) {
-        if let Err(e) = self.make_current() {
+        // Making current is not free on macOS: it updates the context and
+        // sets its view, a round trip to the window server, and a frame
+        // begins twice (before the UI pass and before the paint). Both
+        // checks are needed: the context may be current on another
+        // window's surface.
+        if must_make_current(
+            self.context.is_current(),
+            self.surface.is_current(&self.context),
+        ) && let Err(e) = self.make_current()
+        {
             log::error!("{e}");
         }
         use glow::HasContext;
@@ -142,4 +151,32 @@ fn non_zero(size: PhysicalSize<u32>) -> (NonZeroU32, NonZeroU32) {
         NonZeroU32::new(size.width.max(1)).expect("non-zero"),
         NonZeroU32::new(size.height.max(1)).expect("non-zero"),
     )
+}
+
+/// Whether a frame must make the context current: unless the context is
+/// current and on this surface (it may be current on another window's
+/// surface).
+fn must_make_current(context_is_current: bool, surface_is_current: bool) -> bool {
+    !(context_is_current && surface_is_current)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_context_current_on_this_surface_is_left_alone() {
+        assert!(!must_make_current(true, true));
+    }
+
+    #[test]
+    fn a_context_current_on_another_surface_is_made_current() {
+        assert!(must_make_current(true, false));
+    }
+
+    #[test]
+    fn a_context_not_current_is_made_current_whatever_the_surface_says() {
+        assert!(must_make_current(false, true));
+        assert!(must_make_current(false, false));
+    }
 }

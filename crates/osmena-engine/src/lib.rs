@@ -65,7 +65,7 @@ pub trait Surface {
     fn resize(&self, size: PhysicalSize<u32>);
     /// The glow handle egui renders through.
     fn gl(&self) -> Arc<glow::Context>;
-    /// Make current and bind the window's framebuffer before egui paints.
+    /// Make current, unless it already is, and bind the window's framebuffer before egui paints.
     fn begin_frame(&self);
     /// Swap buffers.
     fn present(&self);
