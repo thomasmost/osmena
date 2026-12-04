@@ -302,12 +302,14 @@ pub trait TabHost {
     fn hide(&self, tab: TabId);
     /// `tab` is its window's active tab and the window can no longer be
     /// seen (`covered`: fully covered by other windows, or minimised), or
-    /// can be seen again. Covered, the tab should stop painting as a
-    /// hidden one does, but it is still the tab its window shows: an
-    /// engine that lets go of a hidden tab's pixels keeps this one's, so
-    /// the window comes back with its page. A tab that is covered and
-    /// then put behind another receives an ordinary `hide`. Default:
-    /// `hide` when covered, `show` when not.
+    /// can be seen again. Covered, the tab should stop painting as a hidden
+    /// one does, but it is still the tab its window shows: an engine that
+    /// lets go of a hidden tab's pixels keeps this one's, so the window
+    /// comes back with its page. A tab that is covered and then put behind
+    /// another receives an ordinary `hide`. `set_covered(tab, false)` can
+    /// come for a tab switched to while the window was covered, which never
+    /// received `set_covered(tab, true)`: it is shown as `show` shows it.
+    /// Default: `hide` when covered, `show` when not.
     fn set_covered(&self, tab: TabId, covered: bool) {
         if covered {
             self.hide(tab);

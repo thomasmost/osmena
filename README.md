@@ -245,10 +245,17 @@ The engine contract, in `osmena-engine`:
   that can replace an entry should). Forward after Back from a block page
   then lands on the bare `about:blank` the block page sat over; the model
   keeps no per-entry state, so the page cannot be restored and this is
-  accepted. A side panel is a second view in the window, under a `TabId`
-  the model allocates and that is in no strip: `create_view` makes it
-  (hidden and without focus, showing a page of an extension), `close_view`
-  ends it, `set_view_origin` says where it sits on screen as
+  accepted. `set_covered` (defaulted to `hide` when covered, `show` when
+  not) is what the shell calls for the window's active tab when the window
+  is fully covered or minimised and when it can be seen again. An engine
+  must paint the tab in full at the uncover, as on a tab switch; an engine
+  that lets go of hidden tabs' pixels overrides `set_covered` to keep a
+  covered tab's. `set_covered(tab, false)` can come for a tab switched to
+  while covered, which never received `set_covered(tab, true)`: it is shown
+  as `show` shows it. A side panel is a second view in the window, under a
+  `TabId` the model allocates and that is in no strip: `create_view` makes
+  it (hidden and without focus, showing a page of an extension),
+  `close_view` ends it, `set_view_origin` says where it sits on screen as
   `set_content_origin` does for the page, and `extension_command` runs an
   extension's keyboard command for the window's active tab (all four
   defaulted to nothing). Between `create_view` and `close_view` the view
@@ -256,13 +263,9 @@ The engine contract, in `osmena-engine`:
   `set_focused`, `show` and `hide` under its id as a tab does: it has a
   size of its own, its pointer positions count from its own top left, the
   shell shows it while its panel is drawn (not in full screen, not in a
-  window too narrow for page and panel) and hides it otherwise, and it
-  has the focus from a click in it until a click in the page or a tab
-  switch. `set_covered` (defaulted to `hide` when covered, `show` when
-  not) is what the shell calls for the window's active tab when the
-  window is fully covered or minimised and when it can be seen again, and
-  an engine that keeps a covered tab's pixels paints it in full at the
-  uncover, as it does on a tab switch. A view that ends on its own reports `EngineEvent::TabClosed` or
+  window too narrow for page and panel) and hides it otherwise, and it has
+  the focus from a click in it until a click in the page or a tab switch. A
+  view that ends on its own reports `EngineEvent::TabClosed` or
   `TabCrashed` with its id. An engine whose `ExtensionSupport::side_panels`
   is false sees none of this.
 - `Surface`: make current, resize, the glow handle, begin frame, present.

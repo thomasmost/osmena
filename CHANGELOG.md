@@ -74,13 +74,15 @@ All notable changes to the osmena crates. The crates version together.
   new defaulted `TabHost::set_covered(tab, covered)` (default: `hide` when
   covered, `show` when not), and the side panel's view with `hide` and
   `show`. A tab switched to meanwhile is shown at the uncover, and a
-  window given the keyboard is uncovered whatever was said before. An
-  engine must paint in full
-  when a tab is uncovered, as on a tab switch; one that lets go of hidden
-  tabs' pixels overrides `set_covered` to keep a covered tab's. On macOS
-  and X11 a covered window is one that `WindowEvent::Occluded` reports
-  (macOS reports a minimised window so too); on Windows only a window
-  minimised to nothing is known to be out of sight.
+  window given the keyboard is uncovered whatever was said before.
+  `set_covered(tab, false)` can come for a tab switched to while the
+  window was covered, which never received `set_covered(tab, true)`: it is
+  shown as `show` shows it. An engine must paint in full when a tab is
+  uncovered, as on a tab switch; one that lets go of hidden tabs' pixels
+  overrides `set_covered` to keep a covered tab's. On macOS and X11 a
+  covered window is one that `WindowEvent::Occluded` reports (macOS
+  reports a minimised window so too); on Windows only a window minimised
+  to nothing is known to be out of sight.
 
 - The address bar of an open tab completes ahead of the typist, as
   the Launch Panel's field does: before the first space it fills in

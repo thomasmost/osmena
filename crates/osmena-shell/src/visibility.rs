@@ -105,4 +105,22 @@ mod tests {
         assert!(!v.covered());
         assert_eq!(v.focused(), Turn::Same, "focus on a window in sight");
     }
+
+    #[test]
+    fn a_window_minimised_to_nothing_is_uncovered_by_focus_and_stays_in_sight() {
+        let mut v = Visibility::default();
+        assert_eq!(v.resized(0, 0), Turn::Covered);
+        assert_eq!(v.focused(), Turn::Uncovered);
+        assert!(!v.covered());
+        assert_eq!(v.resized(800, 600), Turn::Same, "the next real size");
+        assert!(!v.covered());
+    }
+
+    #[test]
+    fn a_size_with_one_dimension_of_nothing_is_a_minimised_window() {
+        let mut tall = Visibility::default();
+        assert_eq!(tall.resized(0, 600), Turn::Covered, "no width");
+        let mut wide = Visibility::default();
+        assert_eq!(wide.resized(800, 0), Turn::Covered, "no height");
+    }
 }
