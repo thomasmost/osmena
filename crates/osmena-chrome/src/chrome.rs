@@ -1241,7 +1241,8 @@ pub struct ChromeContext<'a> {
     /// The default zoom level (`Settings::page_zoom`): the zoom chip
     /// shows when the page's differs.
     pub page_zoom: u16,
-    /// `Settings::tab_sleep`, for the words of the "Memory saved" chip.
+    /// `Settings::tab_sleep` as it is now, for the words of the "Memory
+    /// saved" chip's popup (the time set, not the time a tab waited).
     pub tab_sleep: osmena_core::TabSleep,
     /// What is being and was downloaded: the toolbar button and its
     /// popover, when the engine downloads (`EngineInfo::downloads`).
@@ -4373,14 +4374,17 @@ fn memory_chip(ui: &mut Ui, palette: &Palette, window: &Window) -> egui::Respons
     )
 }
 
-/// What the chip's popup says.
+/// What the chip's popup says. It names the time set in Settings, as it is
+/// now: the time this tab actually waited is not kept, and the setting may
+/// have changed since, so the popup does not claim it.
 fn memory_saved_text(setting: osmena_core::TabSleep) -> String {
     match setting {
         osmena_core::TabSleep::Off => {
             "This tab was put to sleep in the background, and has been reloaded.".to_string()
         }
         time => format!(
-            "This tab was put to sleep after {} in the background, and has been reloaded.",
+            "This tab was put to sleep in the background, and has been reloaded. \
+             The time set in Settings is {}.",
             time.label()
         ),
     }
