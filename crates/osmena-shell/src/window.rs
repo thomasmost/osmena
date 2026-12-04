@@ -1316,6 +1316,13 @@ impl<E: Engine> BrowserWindow<E> {
         );
     }
 
+    /// A test fault standing in for the minimise button and its undo.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn induce_minimised(&mut self, minimised: bool) {
+        log::warn!("TEST HOOK: setting the window minimised: {minimised}");
+        self.window.set_minimized(minimised);
+    }
+
     fn refresh_diagnostics_if_open(&mut self, browser: &Browser) {
         if self.chrome.diagnostics_open() {
             self.refresh_diagnostics(browser);

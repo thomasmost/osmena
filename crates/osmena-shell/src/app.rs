@@ -2806,6 +2806,15 @@ impl<E: Engine> ProfileApp<E> {
                     self.run_commands(vec![Command::SaveDiagnosticReport(id)], event_loop);
                 }
             }
+            Fault::Minimise | Fault::Restore => {
+                let minimised = fault == Fault::Minimise;
+                let id = self.browser.windows.first().map(|w| w.id);
+                if let Some(id) = id
+                    && let Some(w) = self.windows.values_mut().find(|w| w.core_id() == id)
+                {
+                    w.induce_minimised(minimised);
+                }
+            }
         }
     }
 

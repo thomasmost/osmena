@@ -4,7 +4,9 @@
 //! `OSMENA_TEST_FAULT` is a comma list of
 //! `<name>[:<argument>]@<seconds after start>`:
 //! `panic@4` panics in the front profile's turn four seconds in;
-//! `block:20@4` blocks the main thread for twenty seconds.
+//! `block:20@4` blocks the main thread for twenty seconds;
+//! `minimise@15` minimises the first window fifteen seconds in and
+//! `restore@80` brings it back.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -30,6 +32,11 @@ pub(crate) enum Fault {
     /// Run `Command::SaveDiagnosticReport` for the profile's first window
     /// (the model's, not the focused one; a scripted run has one window).
     Save,
+    /// Minimise the profile's first window (the model's, not the focused
+    /// one; a scripted run has one window), as the user's click would.
+    Minimise,
+    /// Bring that window back from minimised.
+    Restore,
 }
 
 /// The faults in `spec` with when each is due, and what could not be read.
@@ -55,6 +62,8 @@ fn parse(spec: &str) -> (Vec<(Duration, Fault)>, Vec<String>) {
                 ("wedge", None) => Fault::Wedge,
                 ("show", None) => Fault::Show,
                 ("save", None) => Fault::Save,
+                ("minimise", None) => Fault::Minimise,
+                ("restore", None) => Fault::Restore,
                 _ => return None,
             };
             Some((at, fault))
@@ -149,6 +158,20 @@ mod tests {
         let (faults, complaints) = parse("wedge:2@3");
         assert!(faults.is_empty());
         assert_eq!(complaints.len(), 1);
+    }
+
+    #[test]
+    fn the_window_faults_are_read_with_their_times() {
+        assert_eq!(
+            parse("minimise@15,restore@80"),
+            (
+                vec![
+                    (Duration::from_secs(15), Fault::Minimise),
+                    (Duration::from_secs(80), Fault::Restore),
+                ],
+                vec![]
+            )
+        );
     }
 
     #[test]
