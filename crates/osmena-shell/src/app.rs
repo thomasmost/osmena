@@ -1044,6 +1044,18 @@ impl<E: Engine> ProfileApp<E> {
         self.windows.values_mut().find(|w| w.hosts_tab(tab))
     }
 
+    /// The tabs on show in the model's window that holds `tab`: its active
+    /// tab and its shown side panel's view. `None` when the model holds no
+    /// such window.
+    fn tabs_on_show(&self, tab: TabId) -> Option<Vec<TabId>> {
+        let window = self.browser.window(self.browser.window_of_tab(tab)?)?;
+        Some(
+            std::iter::once(window.active)
+                .chain(window.shown_panel().map(|panel| panel.view))
+                .collect(),
+        )
+    }
+
     fn window_for_core_id(&mut self, id: WindowId) -> Option<&mut BrowserWindow<E>> {
         self.windows.values_mut().find(|w| w.core_id() == id)
     }
@@ -2119,10 +2131,15 @@ impl<E: Engine> ProfileApp<E> {
             {
                 w.request_redraw();
             }
-            if let Some(tab) = tab_of(&event)
-                && let Some(w) = self.window_for_tab(tab)
-            {
-                w.request_redraw();
+            if let Some(tab) = tab_of(&event) {
+                // A tab the model does not know (a side panel's view, a
+                // popup not yet adopted) keeps the redraw it always had.
+                let worth = self
+                    .tabs_on_show(tab)
+                    .is_none_or(|shown| worth_a_frame(&event, tab, &shown));
+                if worth && let Some(w) = self.window_for_tab(tab) {
+                    w.redraw_for(redraw_reason(&event));
+                }
             }
             // Commands the user picked from a page's context menu, or
             // whose key a page was given first and left alone, run after
@@ -2487,6 +2504,26 @@ fn unresponsive_line(tab: TabId, address: Option<&str>, unresponsive: bool) -> S
         format!("tab {} ({page}) has stopped responding", tab.0)
     } else {
         format!("tab {} ({page}) responds again", tab.0)
+    }
+}
+
+/// Whether an engine event that names `tab` is worth a frame of the
+/// window that hosts it. A page painted is a frame only when the page is
+/// on show (`shown`: the window's active tab or the side panel it
+/// draws); everything else can change the strip.
+fn worth_a_frame(event: &EngineEvent, tab: TabId, shown: &[TabId]) -> bool {
+    !matches!(event, EngineEvent::FrameReady(_)) || shown.contains(&tab)
+}
+
+/// The repaint tally's name for an engine event's redraw.
+fn redraw_reason(event: &EngineEvent) -> &'static str {
+    match event {
+        EngineEvent::FrameReady(_) => "engine: page painted",
+        EngineEvent::TitleChanged { .. } => "engine: title",
+        EngineEvent::FaviconChanged { .. } => "engine: favicon",
+        EngineEvent::LoadStateChanged { .. } => "engine: load state",
+        EngineEvent::StatusChanged { .. } => "engine: status",
+        _ => "engine: other event",
     }
 }
 
@@ -2918,6 +2955,41 @@ fn ends_the_profile(actions: &[EngineAction]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hidden_tabs_paint_is_no_frame_but_its_title_is() {
+        let (shown, hidden) = (TabId(1), TabId(2));
+        assert!(worth_a_frame(
+            &EngineEvent::FrameReady(shown),
+            shown,
+            &[shown]
+        ));
+        assert!(!worth_a_frame(
+            &EngineEvent::FrameReady(hidden),
+            hidden,
+            &[shown]
+        ));
+        let title = EngineEvent::TitleChanged {
+            tab: hidden,
+            title: "t".to_string(),
+        };
+        assert!(worth_a_frame(&title, hidden, &[shown]));
+    }
+
+    #[test]
+    fn a_side_panels_paint_is_a_frame_while_the_panel_is_drawn() {
+        let (active, panel) = (TabId(1), TabId(9));
+        assert!(worth_a_frame(
+            &EngineEvent::FrameReady(panel),
+            panel,
+            &[active, panel]
+        ));
+        assert!(!worth_a_frame(
+            &EngineEvent::FrameReady(panel),
+            panel,
+            &[active]
+        ));
+    }
 
     #[test]
     fn a_batch_that_quits_ends_the_profile_and_one_that_only_closes_does_not() {

@@ -45,6 +45,9 @@ use crate::pinch::ZoomSteps;
 use crate::repaint::RepaintSchedule;
 use crate::tab_drop::{FrameRect, NEW_WINDOW_SIZE, PositionCorner, TornOff, recorded_corner};
 
+/// The run log's target for why frames were drawn (`repaint::RepaintTally`).
+const REPAINT_TARGET: &str = "osmena_shell::repaint";
+
 /// How close to a frameless window's edge (physical pixels at 1x) the
 /// pointer resizes it instead of acting on what is under it.
 const RESIZE_BORDER_PX: f32 = 6.0;
@@ -194,6 +197,11 @@ pub struct BrowserWindow<E: Engine> {
     zoom_pinch: ZoomSteps,
     /// When egui wants the next frame.
     repaints: RepaintSchedule,
+    /// Why frames were drawn since the last beat (the run log's
+    /// `osmena_shell::repaint` line), and what the shell noted for the
+    /// next frame.
+    tally: crate::repaint::RepaintTally,
+    redraw_reasons: Vec<&'static str>,
     egui: EguiGlow,
     // Dropped before the surface: the host may hold render targets on it.
     host: E::Host,
@@ -295,6 +303,8 @@ impl<E: Engine> BrowserWindow<E> {
             page_presses: HashMap::new(),
             textures: HashMap::new(),
             repaints,
+            tally: crate::repaint::RepaintTally::default(),
+            redraw_reasons: Vec::new(),
             egui,
             host,
             surface,
@@ -817,6 +827,12 @@ impl<E: Engine> BrowserWindow<E> {
         self.window.request_redraw();
     }
 
+    /// Ask for a frame and say why, for the repaint tally.
+    pub fn redraw_for(&mut self, reason: &'static str) {
+        self.redraw_reasons.push(reason);
+        self.window.request_redraw();
+    }
+
     /// Request a redraw if egui wants one now, and return when it wants
     /// the next one otherwise (a caret blink, a tooltip delay), for the
     /// event loop to wait until.
@@ -1105,6 +1121,9 @@ impl<E: Engine> BrowserWindow<E> {
             self.check_capture = true;
         }
         self.judge_starvation();
+        if let Some(line) = self.tally.take_line() {
+            log::debug!(target: REPAINT_TARGET, "window {}: {line}", self.id.0);
+        }
         if self.chrome.diagnostics_open() {
             self.refresh_diagnostics(browser);
             self.window.request_redraw();
@@ -2144,6 +2163,18 @@ impl<E: Engine> BrowserWindow<E> {
                 ));
             }
         });
+        // Outside the closure: `repaint_causes` takes the context's lock.
+        let reasons = std::mem::take(&mut self.redraw_reasons);
+        if log::log_enabled!(target: REPAINT_TARGET, log::Level::Debug) {
+            let causes: Vec<String> = self
+                .egui
+                .egui_ctx
+                .repaint_causes()
+                .iter()
+                .map(|cause| format!("{}:{}", cause.file, cause.line))
+                .collect();
+            self.tally.frame(&causes, &reasons);
+        }
         self.content_top_px = content_top_px;
         self.content_is_egui = crashed.is_some() || blocked.is_some();
         // Closed from inside (Escape): the view is dropped with it.

@@ -70,6 +70,67 @@ pub fn earliest(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
     }
 }
 
+/// Why this window's frames were drawn, counted between two beats, for
+/// the run log: an idle browser that keeps drawing has a cause, and this
+/// names it. A frame counts once for each cause of egui's
+/// (`Context::repaint_causes`, by the line that asked) and once for each
+/// reason the shell itself noted before the frame.
+#[derive(Debug, Default)]
+pub struct RepaintTally {
+    frames: u32,
+    unnamed: u32,
+    causes: Vec<(String, u32)>,
+}
+
+/// The causes a tally's line names; the rest are counted as "more".
+const TALLY_NAMES: usize = 6;
+
+impl RepaintTally {
+    /// A frame was drawn. `egui` is each cause as egui displays it;
+    /// `shell` is what the shell noted since the last frame.
+    pub fn frame(&mut self, egui: &[String], shell: &[&str]) {
+        self.frames += 1;
+        if egui.is_empty() && shell.is_empty() {
+            self.unnamed += 1;
+        }
+        for cause in egui.iter().map(|c| c.trim()).chain(shell.iter().copied()) {
+            match self.causes.iter_mut().find(|(name, _)| name == cause) {
+                Some((_, count)) => *count += 1,
+                None => self.causes.push((cause.to_string(), 1)),
+            }
+        }
+    }
+
+    /// The line for the frames since the last one taken, most frequent
+    /// cause first; `None` when no frame was drawn.
+    pub fn take_line(&mut self) -> Option<String> {
+        let tally = std::mem::take(self);
+        if tally.frames == 0 {
+            return None;
+        }
+        let mut causes = tally.causes;
+        causes.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        let more = causes.len().saturating_sub(TALLY_NAMES);
+        let mut parts: Vec<String> = causes
+            .iter()
+            .take(TALLY_NAMES)
+            .map(|(name, count)| format!("{count} for {name}"))
+            .collect();
+        if tally.unnamed > 0 {
+            parts.push(format!("{} with no cause named", tally.unnamed));
+        }
+        if more > 0 {
+            parts.push(format!("and {more} more"));
+        }
+        let frames = if tally.frames == 1 { "frame" } else { "frames" };
+        Some(format!(
+            "{} {frames} since the last beat: {}",
+            tally.frames,
+            parts.join(", ")
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,5 +165,38 @@ mod tests {
             Some(near),
             "an overflowing delay is ignored"
         );
+    }
+
+    #[test]
+    fn a_tally_counts_frames_by_what_asked_for_them() {
+        let mut tally = RepaintTally::default();
+        tally.frame(&["chrome.rs:5353 ".to_string()], &[]);
+        tally.frame(&["chrome.rs:5353 ".to_string()], &["FrameReady"]);
+        tally.frame(&[], &[]);
+        assert_eq!(
+            tally.take_line().as_deref(),
+            Some(
+                "3 frames since the last beat: 2 for chrome.rs:5353, 1 for FrameReady, 1 with no cause named"
+            )
+        );
+    }
+
+    #[test]
+    fn a_tally_with_no_frames_says_nothing_and_starts_over_once_taken() {
+        let mut tally = RepaintTally::default();
+        assert_eq!(tally.take_line(), None);
+        tally.frame(&[], &["input"]);
+        assert!(tally.take_line().is_some());
+        assert_eq!(tally.take_line(), None);
+    }
+
+    #[test]
+    fn a_tally_names_at_most_its_six_largest_causes() {
+        let mut tally = RepaintTally::default();
+        let causes: Vec<String> = (0..9).map(|n| format!("cause-{n}")).collect();
+        tally.frame(&causes, &[]);
+        let line = tally.take_line().unwrap();
+        assert_eq!(line.matches(" for cause-").count(), 6, "{line}");
+        assert!(line.ends_with("and 3 more"), "{line}");
     }
 }
