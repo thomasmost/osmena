@@ -98,21 +98,39 @@ pub(crate) fn timeout(setting: TabSleep) -> Option<Duration> {
 
 /// A scripted run's seconds stand in for the setting's minutes, but Off
 /// stays Off: the model refuses every tab then, whatever the clock says.
+/// A value that is no time (negative, not finite, or rounding to zero) is
+/// ignored and the setting's minutes stand: a zero timeout would make every
+/// hidden tab due on every tick, so the event loop would never wait.
 #[cfg(feature = "test-hooks")]
 fn hooked(setting: Option<Duration>, seconds: Option<f64>) -> Option<Duration> {
-    match (setting, seconds) {
-        (Some(_), Some(seconds)) => Duration::try_from_secs_f64(seconds).ok().or(setting),
-        _ => setting,
+    let scripted = seconds.and_then(scripted_time);
+    match setting {
+        None => None,
+        Some(setting) => scripted.or(Some(setting)),
     }
 }
 
-/// The variable's value, read once, with a line that says so.
+/// The timeout a scripted run's seconds give, or `None` when they are no
+/// time at all.
+#[cfg(feature = "test-hooks")]
+fn scripted_time(seconds: f64) -> Option<Duration> {
+    Duration::try_from_secs_f64(seconds)
+        .ok()
+        .filter(|time| !time.is_zero())
+}
+
+/// The variable's value, read once, with a line that says what became of it.
 #[cfg(feature = "test-hooks")]
 fn test_seconds() -> Option<f64> {
     static SECONDS: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
     *SECONDS.get_or_init(|| {
         let seconds = std::env::var(VARIABLE).ok()?.trim().parse::<f64>().ok()?;
-        log::warn!("TEST HOOK: tabs sleep after {seconds} s behind another");
+        match scripted_time(seconds) {
+            Some(_) => log::warn!("TEST HOOK: tabs sleep after {seconds} s behind another"),
+            None => log::warn!(
+                "TEST HOOK: {VARIABLE} is {seconds}, which is no time: the setting's minutes stand"
+            ),
+        }
         Some(seconds)
     })
 }
@@ -258,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    fn the_hidden_live_tabs_are_those_with_an_engine_tab_behind_the_active_one() {
+    fn the_hidden_live_tabs_are_those_behind_each_windows_own_active_tab_in_strip_order() {
         use osmena_core::{Profile, Settings, Tab, Window, WindowId};
         use std::path::PathBuf;
         use url::Url;
@@ -276,13 +294,28 @@ mod tests {
                 Url::parse(&format!("https://site{n}.example/")).expect("a test address"),
             )
         };
-        let mut window = Window::with_tab(WindowId(1), page(1));
-        window.tabs.push(page(2));
-        window.tabs.push(page(3));
-        window.tabs[2].deferred = true;
-        window.active = TabId(2);
-        b.windows.push(window);
-        assert_eq!(hidden_live_tabs(&b), vec![TabId(1)]);
+        // The first window: the second tab is active, the third asleep.
+        let mut first = Window::with_tab(WindowId(1), page(1));
+        first.tabs.push(page(2));
+        first.tabs.push(page(3));
+        first.tabs[2].deferred = true;
+        first.active = TabId(2);
+        b.windows.push(first);
+        // The second window: its active tab is the third of four, not the
+        // first, and its second tab is asleep.
+        let mut second = Window::with_tab(WindowId(2), page(4));
+        second.tabs.push(page(5));
+        second.tabs.push(page(6));
+        second.tabs.push(page(7));
+        second.tabs[1].deferred = true;
+        second.active = TabId(6);
+        b.windows.push(second);
+        assert_eq!(
+            hidden_live_tabs(&b),
+            vec![TabId(1), TabId(4), TabId(7)],
+            "the first window's tab behind its active one, then the second window's, \
+             each judged by its own active tab"
+        );
     }
 
     #[cfg(feature = "test-hooks")]
@@ -293,5 +326,9 @@ mod tests {
         assert_eq!(hooked(setting, None), setting);
         assert_eq!(hooked(None, Some(20.0)), None);
         assert_eq!(hooked(setting, Some(-1.0)), setting, "not a time");
+        assert_eq!(hooked(setting, Some(0.0)), setting, "zero is no timeout");
+        assert_eq!(hooked(setting, Some(1e-12)), setting, "rounds to zero");
+        assert_eq!(hooked(setting, Some(f64::NAN)), setting, "not a number");
+        assert_eq!(hooked(setting, Some(f64::INFINITY)), setting, "not finite");
     }
 }
