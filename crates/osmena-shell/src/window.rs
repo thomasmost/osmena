@@ -194,6 +194,9 @@ pub struct BrowserWindow<E: Engine> {
     zoom_pinch: ZoomSteps,
     /// When egui wants the next frame.
     repaints: RepaintSchedule,
+    /// Whether anyone can see this window; while nobody can, it draws no
+    /// frame and the views it draws are hidden in the engine.
+    visibility: crate::visibility::Visibility,
     /// Why frames were drawn since the last beat (the run log's
     /// `osmena_shell::repaint` line), and what the shell noted for the
     /// next frame.
@@ -300,6 +303,7 @@ impl<E: Engine> BrowserWindow<E> {
             page_presses: HashMap::new(),
             textures: HashMap::new(),
             repaints,
+            visibility: Default::default(),
             tally: crate::repaint::RepaintTally::default(),
             redraw_reasons: Vec::new(),
             egui,
@@ -824,9 +828,14 @@ impl<E: Engine> BrowserWindow<E> {
         self.window.request_redraw();
     }
 
-    /// Ask for a frame and say why, for the repaint tally.
+    /// Ask for a frame and say why, for the repaint tally. While nobody
+    /// can see the window no reason is kept: the `RedrawRequested` that
+    /// answers the request is refused and clears the reasons (see
+    /// `handle_event`), so they stay bounded for as long as it is covered.
     pub fn redraw_for(&mut self, reason: &'static str) {
-        self.redraw_reasons.push(reason);
+        if !self.visibility.covered() {
+            self.redraw_reasons.push(reason);
+        }
         self.window.request_redraw();
     }
 
@@ -834,7 +843,65 @@ impl<E: Engine> BrowserWindow<E> {
     /// the next one otherwise (a caret blink, a tooltip delay), for the
     /// event loop to wait until.
     pub fn redraw_deadline(&mut self) -> Option<Instant> {
+        // A covered window waits for nothing: what egui asked for is
+        // drawn at the uncover, which asks for a frame itself.
+        if self.visibility.covered() {
+            return None;
+        }
         self.repaints.poll(&self.window)
+    }
+
+    /// Nobody can see this window (see `visibility`).
+    pub fn covered(&self) -> bool {
+        self.visibility.covered()
+    }
+
+    /// The window was covered or uncovered: tell the engine about the
+    /// views this window draws, the model's active tab and the side panel
+    /// drawn last. The active tab is read from the model at each turn, so
+    /// a tab switched to while covered is the one shown at the uncover.
+    fn turn_visibility(&mut self, browser: &Browser, turn: crate::visibility::Turn) {
+        use crate::visibility::Turn;
+        if turn == Turn::Same {
+            return;
+        }
+        let active = browser
+            .window(self.id)
+            .map(|w| w.active)
+            .filter(|tab| self.host.has_tab(*tab));
+        let panel = self
+            .panel
+            .map(|panel| panel.view)
+            .filter(|view| self.host.has_tab(*view));
+        match turn {
+            Turn::Covered => {
+                // The frames drawn up to now are written out first, so
+                // that no tally line follows the "covered" line until the
+                // window draws again.
+                self.write_tally_line();
+                diagnostics::journal(&self.source(), "covered: drawing stopped");
+                // The active tab is told it is covered, not that it is
+                // behind another tab: an engine keeps its pixels for the
+                // uncover. The panel's view is hidden as any view is.
+                if let Some(tab) = active {
+                    self.host.set_covered(tab, true);
+                }
+                if let Some(view) = panel {
+                    self.host.hide(view);
+                }
+            }
+            Turn::Uncovered => {
+                diagnostics::journal(&self.source(), "uncovered: drawing again");
+                if let Some(tab) = active {
+                    self.host.set_covered(tab, false);
+                }
+                if let Some(view) = panel {
+                    self.host.show(view);
+                }
+                self.redraw_for("uncovered");
+            }
+            Turn::Same => {}
+        }
     }
 
     /// Tell the view under the pointer about the files dragged over the
@@ -1118,12 +1185,18 @@ impl<E: Engine> BrowserWindow<E> {
             self.check_capture = true;
         }
         self.judge_starvation();
-        if let Some(line) = self.tally.take_line() {
-            log::debug!(target: TALLY_TARGET, "window {}: {line}", self.id.0);
-        }
+        self.write_tally_line();
         if self.chrome.diagnostics_open() {
             self.refresh_diagnostics(browser);
             self.window.request_redraw();
+        }
+    }
+
+    /// Write the repaint tally's line for the frames drawn since the last
+    /// one written, if there were any (`RepaintTally::take_line`).
+    fn write_tally_line(&mut self) {
+        if let Some(line) = self.tally.take_line() {
+            log::debug!(target: TALLY_TARGET, "window {}: {line}", self.id.0);
         }
     }
 
@@ -1507,7 +1580,13 @@ impl<E: Engine> BrowserWindow<E> {
         let mut forward_to_egui = true;
 
         match event {
+            WindowEvent::Occluded(occluded) => {
+                let turn = self.visibility.occluded(*occluded);
+                self.turn_visibility(browser, turn);
+            }
             WindowEvent::Resized(size) => {
+                let turn = self.visibility.resized(size.width, size.height);
+                self.turn_visibility(browser, turn);
                 self.surface.resize(non_zero(*size));
                 self.host.close_extension_popups();
                 self.window.request_redraw();
@@ -1530,6 +1609,12 @@ impl<E: Engine> BrowserWindow<E> {
                 }
             }
             WindowEvent::RedrawRequested => {
+                // Nobody can see the window: no frame is drawn, and the
+                // reasons asked for meanwhile are dropped (`redraw_for`).
+                if self.visibility.covered() {
+                    self.redraw_reasons.clear();
+                    return Vec::new();
+                }
                 let _phase = diagnostics::enter("frame");
                 return self.frame(browser, keymap, site_icons);
             }
@@ -1546,6 +1631,8 @@ impl<E: Engine> BrowserWindow<E> {
                     },
                 );
                 if *focused {
+                    let turn = self.visibility.focused();
+                    self.turn_visibility(browser, turn);
                     // An extension popup is dismissed by clicking back
                     // into the window, like any popup.
                     self.host.close_extension_popups();

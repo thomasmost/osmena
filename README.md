@@ -258,7 +258,11 @@ The engine contract, in `osmena-engine`:
   shell shows it while its panel is drawn (not in full screen, not in a
   window too narrow for page and panel) and hides it otherwise, and it
   has the focus from a click in it until a click in the page or a tab
-  switch. A view that ends on its own reports `EngineEvent::TabClosed` or
+  switch. `set_covered` (defaulted to `hide` when covered, `show` when
+  not) is what the shell calls for the window's active tab when the
+  window is fully covered or minimised and when it can be seen again, and
+  an engine that keeps a covered tab's pixels paints it in full at the
+  uncover, as it does on a tab switch. A view that ends on its own reports `EngineEvent::TabClosed` or
   `TabCrashed` with its id. An engine whose `ExtensionSupport::side_panels`
   is false sees none of this.
 - `Surface`: make current, resize, the glow handle, begin frame, present.

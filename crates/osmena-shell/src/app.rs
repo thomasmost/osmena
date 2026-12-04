@@ -1499,7 +1499,11 @@ impl<E: Engine> ProfileApp<E> {
             }
             EngineAction::Show(tab) => {
                 if let Some(w) = self.window_for_tab(tab) {
-                    w.host().show(tab);
+                    // A covered window's tab stays hidden: the uncover
+                    // shows whichever tab is active by then.
+                    if shown_on_switch(w.covered()) {
+                        w.host().show(tab);
+                    }
                     w.focus_tab(tab);
                     w.request_redraw();
                 }
@@ -2546,6 +2550,13 @@ fn worth_a_frame(event: &EngineEvent, tab: TabId, shown: &[TabId]) -> bool {
     !matches!(event, EngineEvent::FrameReady(_)) || shown.contains(&tab)
 }
 
+/// Whether a tab switched to is shown to its engine now. A window nobody
+/// can see (`covered`) shows nothing: its active tab is shown at the
+/// uncover, which hides and shows the views it draws.
+fn shown_on_switch(covered: bool) -> bool {
+    !covered
+}
+
 /// The tabs a window shows on show: its active tab, and the view of the side
 /// panel it draws. It draws the panel exactly when `panel_shown` says so (the
 /// engine has side panels, the window is not in full screen, and it has
@@ -3053,6 +3064,12 @@ mod tests {
             title: "t".to_string(),
         };
         assert!(worth_a_frame(&title, hidden, &[shown]));
+    }
+
+    #[test]
+    fn a_tab_switched_to_in_a_covered_window_is_not_shown_yet() {
+        assert!(!shown_on_switch(true), "covered: the uncover shows it");
+        assert!(shown_on_switch(false), "in sight: shown now");
     }
 
     #[test]

@@ -55,6 +55,7 @@ mod shell;
 mod tab_drop;
 mod titlebar;
 mod update;
+mod visibility;
 mod window;
 
 use std::path::PathBuf;

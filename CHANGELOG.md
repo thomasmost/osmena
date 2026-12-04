@@ -69,6 +69,18 @@ All notable changes to the osmena crates. The crates version together.
   check at least 150 ms after the first (`CONFIRM_AFTER`; `recheck_at`
   gives the time of that check). A button the system reports down again,
   or whose release arrives in between, is not released.
+- A browser window that is fully covered or minimised draws no frame,
+  waits for no repaint, and tells its engine: the active tab through the
+  new defaulted `TabHost::set_covered(tab, covered)` (default: `hide` when
+  covered, `show` when not), and the side panel's view with `hide` and
+  `show`. A tab switched to meanwhile is shown at the uncover, and a
+  window given the keyboard is uncovered whatever was said before. An
+  engine must paint in full
+  when a tab is uncovered, as on a tab switch; one that lets go of hidden
+  tabs' pixels overrides `set_covered` to keep a covered tab's. On macOS
+  and X11 a covered window is one that `WindowEvent::Occluded` reports
+  (macOS reports a minimised window so too); on Windows only a window
+  minimised to nothing is known to be out of sight.
 
 - The address bar of an open tab completes ahead of the typist, as
   the Launch Panel's field does: before the first space it fills in

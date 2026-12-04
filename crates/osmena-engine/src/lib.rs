@@ -300,6 +300,21 @@ pub trait TabHost {
     fn show(&self, tab: TabId);
     /// The tab is behind another: stop painting it.
     fn hide(&self, tab: TabId);
+    /// `tab` is its window's active tab and the window can no longer be
+    /// seen (`covered`: fully covered by other windows, or minimised), or
+    /// can be seen again. Covered, the tab should stop painting as a
+    /// hidden one does, but it is still the tab its window shows: an
+    /// engine that lets go of a hidden tab's pixels keeps this one's, so
+    /// the window comes back with its page. A tab that is covered and
+    /// then put behind another receives an ordinary `hide`. Default:
+    /// `hide` when covered, `show` when not.
+    fn set_covered(&self, tab: TabId, covered: bool) {
+        if covered {
+            self.hide(tab);
+        } else {
+            self.show(tab);
+        }
+    }
     fn set_focused(&self, tab: TabId, focused: bool);
     /// The page area changed size (physical pixels). Called every frame
     /// before [`TabHost::paint_page`]; the host ignores an unchanged size.
