@@ -42,11 +42,8 @@ use winit::window::{CursorIcon, Fullscreen, ResizeDirection, Window, WindowAttri
 use crate::diagnostics::{self, lines};
 use crate::page::PageTexture;
 use crate::pinch::ZoomSteps;
-use crate::repaint::RepaintSchedule;
+use crate::repaint::{RepaintSchedule, TALLY_TARGET};
 use crate::tab_drop::{FrameRect, NEW_WINDOW_SIZE, PositionCorner, TornOff, recorded_corner};
-
-/// The run log's target for why frames were drawn (`repaint::RepaintTally`).
-const REPAINT_TARGET: &str = "osmena_shell::repaint";
 
 /// How close to a frameless window's edge (physical pixels at 1x) the
 /// pointer resizes it instead of acting on what is under it.
@@ -1122,7 +1119,7 @@ impl<E: Engine> BrowserWindow<E> {
         }
         self.judge_starvation();
         if let Some(line) = self.tally.take_line() {
-            log::debug!(target: REPAINT_TARGET, "window {}: {line}", self.id.0);
+            log::debug!(target: TALLY_TARGET, "window {}: {line}", self.id.0);
         }
         if self.chrome.diagnostics_open() {
             self.refresh_diagnostics(browser);
@@ -2165,7 +2162,9 @@ impl<E: Engine> BrowserWindow<E> {
         });
         // Outside the closure: `repaint_causes` takes the context's lock.
         let reasons = std::mem::take(&mut self.redraw_reasons);
-        if log::log_enabled!(target: REPAINT_TARGET, log::Level::Debug) {
+        // Off unless the browser's logger is asked for the target: a frame
+        // then costs no more than this check (`logger::Tee::enabled`).
+        if log::log_enabled!(target: TALLY_TARGET, log::Level::Debug) {
             let causes: Vec<String> = self
                 .egui
                 .egui_ctx

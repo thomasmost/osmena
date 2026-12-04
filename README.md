@@ -693,7 +693,12 @@ of the snapshot every minute at most, and `# clean exit` as the last line
 of a run that ended on purpose. A run log with no `# clean exit` belongs
 to a run that died, or to the run still going. Pointer moves and plain
 keys are counted, not named (`moves x37`); a key is named only with Ctrl
-or Cmd held.
+or Cmd held. The repaint tally, one `log` line a second for each window
+that drew frames (`osmena_shell::repaint`), is recorded only when the
+browser's logger shows that target at debug, as
+`RUST_LOG=osmena_shell::repaint=debug` asks for; then it goes to the
+logger and to the run log; otherwise it is not recorded, and a frame pays
+only a check that it is wanted.
 
 ### What writes a report
 

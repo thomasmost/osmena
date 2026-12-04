@@ -12,6 +12,13 @@ use std::time::{Duration, Instant};
 
 use winit::window::Window;
 
+/// The log target of the repaint tally (`RepaintTally`): one line a beat
+/// per window, naming why its frames were drawn. It is recorded only on
+/// request: the browser's logger must show it at debug (`RUST_LOG`, or a
+/// level above it), and then it is written to that logger and to the run
+/// log, see `diagnostics::logger`.
+pub(crate) const TALLY_TARGET: &str = "osmena_shell::repaint";
+
 /// The repaint requests of one egui context, and the deadline not yet
 /// reached.
 pub struct RepaintSchedule {

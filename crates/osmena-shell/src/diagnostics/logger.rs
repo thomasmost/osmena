@@ -1,11 +1,16 @@
 //! The tee in front of the browser's logger: every record goes on to it
 //! as before, and the records of the shell's and the engine's crates go
-//! to the recorder too, whatever the browser's logger shows.
+//! to the recorder too, whatever the browser's logger shows. The exception
+//! is the repaint tally (`TALLY_TARGET`): it is recorded at info and debug
+//! only when the browser's logger shows it, so `RUST_LOG` naming the target
+//! is what turns it on (`on_request`).
 
 use std::sync::{PoisonError, RwLock};
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
 use osmena_core::diagnostics::PAGE_TEXT_TARGET;
+
+use crate::repaint::TALLY_TARGET;
 
 /// The target prefixes recorded at debug level. `run` adds the engine's
 /// and the binary's crates (`record_targets`).
@@ -30,17 +35,19 @@ pub(crate) fn crate_of(type_name: &str) -> Option<String> {
     (!first.is_empty() && first != type_name).then(|| first.to_string())
 }
 
-/// Whether a record of `target` at `level` is recorded. Warn and error
-/// records are taken from any target, page text included. Below warn, a
-/// record is taken when its target starts with `osmena_` or with a non-empty
-/// prefix, except page text: `PAGE_TEXT_TARGET` and its sub-targets
-/// (`PAGE_TEXT_TARGET::…`) are refused at info and debug whatever the
-/// prefixes are. Trace is never taken.
+/// Whether a record of `target` at `level` is recorded by its prefixes.
+/// Warn and error records are taken from any target, page text included.
+/// Below warn, a record is taken when its target starts with `osmena_` or
+/// with a non-empty prefix, except two kinds that are refused at info and
+/// debug whatever the prefixes are: page text (`PAGE_TEXT_TARGET` and its
+/// sub-targets, `PAGE_TEXT_TARGET::…`), and the repaint tally (`on_request`),
+/// which the browser's logger must show before it is recorded (`Tee`). Trace
+/// is never taken.
 pub(crate) fn records(target: &str, level: Level, prefixes: &[String]) -> bool {
     if level <= Level::Warn {
         return true;
     }
-    if level > Level::Debug || is_page_text(target) {
+    if level > Level::Debug || is_page_text(target) || on_request(target) {
         return false;
     }
     target.starts_with("osmena_")
@@ -54,6 +61,15 @@ pub(crate) fn records(target: &str, level: Level, prefixes: &[String]) -> bool {
 fn is_page_text(target: &str) -> bool {
     target
         .strip_prefix(PAGE_TEXT_TARGET)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+}
+
+/// Whether `target` is the repaint tally's target or one of its sub-targets,
+/// which are recorded only when the browser's logger shows them (`Tee`). A
+/// target that only begins with its name (`osmena_shell::repaints`) is not.
+fn on_request(target: &str) -> bool {
+    target
+        .strip_prefix(TALLY_TARGET)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
 }
 
@@ -259,7 +275,18 @@ impl Tee {
 
     fn recorded(&self, metadata: &Metadata<'_>) -> bool {
         let prefixes = TARGETS.read().unwrap_or_else(PoisonError::into_inner);
-        records(metadata.target(), metadata.level(), &prefixes)
+        records(metadata.target(), metadata.level(), &prefixes) || self.shown_on_request(metadata)
+    }
+
+    /// Whether an on-request record (`on_request`) at info or debug is
+    /// recorded: when, and only when, the browser's logger shows it, so
+    /// that `RUST_LOG` naming the target is what turns it on. The record
+    /// then goes to the logger and to the run log alike.
+    fn shown_on_request(&self, metadata: &Metadata<'_>) -> bool {
+        on_request(metadata.target())
+            && matches!(metadata.level(), Level::Info | Level::Debug)
+            && metadata.level() <= self.shown
+            && self.inner.enabled(metadata)
     }
 }
 
@@ -496,6 +523,76 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_tally_is_not_enabled_or_recorded_at_debug_when_the_browsers_logger_does_not_show_it() {
+        let (tee, seen, sank) = tee(LevelFilter::Info, LevelFilter::Info);
+        let debug = Metadata::builder()
+            .level(Level::Debug)
+            .target(TALLY_TARGET)
+            .build();
+        assert!(!tee.enabled(&debug));
+        record_of(&tee, Level::Debug, TALLY_TARGET, "frame");
+        assert!(lines(&seen).is_empty());
+        assert!(lines(&sank).is_empty());
+    }
+
+    #[test]
+    fn the_tally_is_enabled_shown_and_recorded_at_debug_when_the_browsers_logger_shows_it() {
+        let (tee, seen, sank) = tee(LevelFilter::Debug, LevelFilter::Debug);
+        let debug = Metadata::builder()
+            .level(Level::Debug)
+            .target(TALLY_TARGET)
+            .build();
+        assert!(tee.enabled(&debug));
+        record_of(&tee, Level::Debug, TALLY_TARGET, "frame");
+        assert_eq!(lines(&seen), vec![format!("DEBUG {TALLY_TARGET} frame")]);
+        assert_eq!(lines(&sank), vec![format!("DEBUG {TALLY_TARGET} frame")]);
+    }
+
+    #[test]
+    fn a_warning_under_the_tally_is_recorded_whether_or_not_the_browsers_logger_shows_it() {
+        for shown in [LevelFilter::Error, LevelFilter::Info] {
+            let (tee, _, sank) = tee(shown, shown);
+            record_of(&tee, Level::Warn, TALLY_TARGET, "trouble");
+            assert_eq!(
+                lines(&sank),
+                vec![format!("WARN {TALLY_TARGET} trouble")],
+                "shown at {shown}"
+            );
+        }
+    }
+
+    #[test]
+    fn another_shell_target_at_debug_is_recorded_whatever_the_browsers_logger_shows() {
+        for shown in [LevelFilter::Error, LevelFilter::Info, LevelFilter::Debug] {
+            let (tee, _, sank) = tee(shown, shown);
+            record_of(&tee, Level::Debug, "osmena_shell::app", "d");
+            assert_eq!(lines(&sank).len(), 1, "shown at {shown}");
+        }
+    }
+
+    #[test]
+    fn on_request_is_the_tally_target_and_its_sub_targets_and_not_a_look_alike() {
+        assert!(on_request(TALLY_TARGET));
+        assert!(on_request(&format!("{TALLY_TARGET}::inner")));
+        assert!(!on_request("osmena_shell"));
+        assert!(!on_request("osmena_shell::repaint_tally"));
+        assert!(!on_request("osmena_shell::repaints"));
+    }
+
+    #[test]
+    fn the_tally_is_refused_below_warn_whatever_the_prefixes_are() {
+        let prefixes = vec!["osmena_".to_string(), "osmena_shell".to_string()];
+        let sub_target = format!("{TALLY_TARGET}::sub");
+        for target in [TALLY_TARGET, sub_target.as_str()] {
+            for level in [Level::Info, Level::Debug] {
+                assert!(!records(target, level, &prefixes), "{target} at {level}");
+            }
+        }
+        assert!(records(TALLY_TARGET, Level::Warn, &[]));
+        assert!(records("osmena_shell::repaints", Level::Debug, &[]));
     }
 
     #[test]
