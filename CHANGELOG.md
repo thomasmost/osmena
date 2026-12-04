@@ -35,9 +35,11 @@ All notable changes to the osmena crates. The crates version together.
 - A tab that loads in the background no longer redraws its window 60
   times a second: the strip's spinner turns only for the active tab
   (a background tab's arc is drawn still), and a page painted behind
-  another tab asks for no frame. `RUST_LOG=osmena_shell::repaint=debug`
-  writes, once a second per window, how many frames were drawn and what
-  asked for them.
+  another tab asks for no frame. The repaint tally is off unless the
+  browser's logger is asked for `osmena_shell::repaint` at debug
+  (`RUST_LOG=osmena_shell::repaint=debug`); then, about once a second for
+  each window that drew frames, it writes how many frames were drawn and
+  what asked for them, to that logger and to the run log.
 - A button's release that a native menu or a dialog the window is told
   of took (its own menus, the page's menu, the shell's file, folder and
   device dialogs), and that the window then makes itself, is a line of
@@ -236,11 +238,21 @@ All notable changes to the osmena crates. The crates version together.
   close and a download's "Forget" are the same glyphs in a disc, where
   they were characters in button frames, two of them from a fallback
   font.
-- The macOS menu bar's entries are built when the profile in front, its
-  model or its focus changed, and once a second regardless, where they
-  were built after every batch of events; the History menu's recent
-  pages come from `History::recent` (new), one pass over the history
-  with ten kept, not a sort of all of it.
+- The macOS menu bar's entries are built only when something they show
+  may have changed: a command or an engine event (other than a page's
+  paint or a cursor change) was applied, the profile in front changed,
+  the window's focus or the settings changed, or a beat passed. They were
+  built after every batch of events. The History menu's recent pages come
+  from `History::recent` (new): one pass over the history with ten kept,
+  not a sort of all of it.
+- `Surface::begin_frame` is documented to make the context current only
+  when it is not already, and `GlutinSurface`, the public implementation,
+  does so only then rather than on every frame (on macOS each call is a
+  set of AppKit calls). An implementor of `Surface` that relied on
+  `begin_frame` making its context current every frame has to check that
+  itself. A window moved to another display makes its context current
+  again on `WindowEvent::Moved`: glutin updates the context when it makes
+  it current, and a resize updates it alone.
 
 ### Added
 

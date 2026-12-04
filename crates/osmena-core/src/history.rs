@@ -64,7 +64,9 @@ impl History {
     /// of up to `MAX_ENTRIES`, and a sort of them all was a cost of every
     /// rebuilt menu.
     pub fn recent(&self, count: usize) -> Vec<&HistoryEntry> {
-        let mut recent: Vec<&HistoryEntry> = Vec::with_capacity(count + 1);
+        // Bounded by the history's size, so an asked-for count the history
+        // cannot reach (`usize::MAX`) neither allocates for it nor overflows.
+        let mut recent: Vec<&HistoryEntry> = Vec::with_capacity(count.min(self.entries.len()) + 1);
         if count == 0 {
             return recent;
         }
@@ -221,6 +223,16 @@ mod tests {
 
     fn url(s: &str) -> Url {
         Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn asking_for_more_pages_than_could_exist_gets_them_all_newest_first() {
+        let mut h = History::default();
+        h.record(&url("https://a.test/"), "", 1);
+        h.record(&url("https://b.test/"), "", 3);
+        h.record(&url("https://c.test/"), "", 2);
+        let recent: Vec<u64> = h.recent(usize::MAX).iter().map(|e| e.last_visit).collect();
+        assert_eq!(recent, vec![3, 2, 1]);
     }
 
     #[test]

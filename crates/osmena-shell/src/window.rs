@@ -1519,6 +1519,15 @@ impl<E: Engine> BrowserWindow<E> {
             WindowEvent::Moved(_) => {
                 self.host.close_extension_popups();
                 self.update_content_origin();
+                // A window moved to another display needs its GL context
+                // updated. glutin's CGL `make_current` runs the context's
+                // `update` and sets its view every time, `resize` runs
+                // `update` alone, and `begin_frame` makes current only when
+                // it is not, so nothing else would update it. Not a closure
+                // handed to egui: this is the event's own arm.
+                if let Err(e) = self.surface.make_current() {
+                    log::error!("{e}");
+                }
             }
             WindowEvent::RedrawRequested => {
                 let _phase = diagnostics::enter("frame");

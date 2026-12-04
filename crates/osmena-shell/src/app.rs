@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use osmena_chrome::fatal::report_fatal;
 use osmena_chrome::menus;
-use osmena_chrome::routing::EditTarget;
+use osmena_chrome::routing::{EditTarget, panel_shown};
 use osmena_core::diagnostics::{IncidentKind, Snapshot, variant_name};
 use osmena_core::profile::DEFAULT_PROFILE_NAME;
 use osmena_core::{
@@ -1055,16 +1055,16 @@ impl<E: Engine> ProfileApp<E> {
         self.windows.values_mut().find(|w| w.hosts_tab(tab))
     }
 
-    /// The tabs on show in the model's window that holds `tab`: its active
-    /// tab and its shown side panel's view. `None` when the model holds no
-    /// such window.
-    fn tabs_on_show(&self, tab: TabId) -> Option<Vec<TabId>> {
+    /// The tabs on show in the model's window that holds `tab`, as
+    /// `shown_tabs` gives them for the engine's side panels (`support`).
+    /// `None` when the model holds no such window.
+    fn tabs_on_show(
+        &self,
+        tab: TabId,
+        support: Option<&osmena_core::ExtensionSupport>,
+    ) -> Option<Vec<TabId>> {
         let window = self.browser.window(self.browser.window_of_tab(tab)?)?;
-        Some(
-            std::iter::once(window.active)
-                .chain(window.shown_panel().map(|panel| panel.view))
-                .collect(),
-        )
+        Some(shown_tabs(window, support))
     }
 
     fn window_for_core_id(&mut self, id: WindowId) -> Option<&mut BrowserWindow<E>> {
@@ -2161,7 +2161,7 @@ impl<E: Engine> ProfileApp<E> {
                 // A tab the model does not know (a side panel's view, a
                 // popup not yet adopted) keeps the redraw it always had.
                 let worth = self
-                    .tabs_on_show(tab)
+                    .tabs_on_show(tab, self.engine_info.extensions.as_ref())
                     .is_none_or(|shown| worth_a_frame(&event, tab, &shown));
                 if worth && let Some(w) = self.window_for_tab(tab) {
                     w.redraw_for(redraw_reason(&event));
@@ -2544,6 +2544,26 @@ fn unresponsive_line(tab: TabId, address: Option<&str>, unresponsive: bool) -> S
 /// draws); everything else can change the strip.
 fn worth_a_frame(event: &EngineEvent, tab: TabId, shown: &[TabId]) -> bool {
     !matches!(event, EngineEvent::FrameReady(_)) || shown.contains(&tab)
+}
+
+/// The tabs a window shows on show: its active tab, and the view of the side
+/// panel it draws. It draws the panel exactly when `panel_shown` says so (the
+/// engine has side panels, the window is not in full screen, and it has
+/// one), the same predicate `BrowserWindow::frame` applies. Whether the
+/// window is wide enough for its panel only `frame` knows, so a panel too
+/// narrow to be drawn is counted here all the same.
+fn shown_tabs(
+    window: &osmena_core::Window,
+    support: Option<&osmena_core::ExtensionSupport>,
+) -> Vec<TabId> {
+    std::iter::once(window.active)
+        .chain(
+            window
+                .shown_panel()
+                .filter(|_| panel_shown(window, support))
+                .map(|panel| panel.view),
+        )
+        .collect()
 }
 
 /// Whether a batch of commands may have changed what the menu bar is
@@ -3048,6 +3068,39 @@ mod tests {
             panel,
             &[active]
         ));
+    }
+
+    #[test]
+    fn a_window_shows_its_active_tab_and_its_panel_only_where_the_panel_is_drawn() {
+        use osmena_core::extension::SidePanel;
+        use osmena_core::{ExtensionSupport, Tab, Window};
+        let (active, view) = (TabId(1), TabId(9));
+        let mut window = Window::with_tab(
+            WindowId(1),
+            Tab::new(active, Url::parse("https://a.example/").unwrap()),
+        );
+        window.panel = Some(SidePanel {
+            extension: "e".to_string(),
+            page: "p".to_string(),
+            view,
+        });
+        let support = |side_panels| ExtensionSupport {
+            store_name: "store",
+            store_url: "https://store.example/",
+            store_item_id: |_| None,
+            side_panels,
+        };
+        assert_eq!(
+            shown_tabs(&window, Some(&support(true))),
+            vec![active, view]
+        );
+        assert_eq!(shown_tabs(&window, Some(&support(false))), vec![active]);
+        assert_eq!(shown_tabs(&window, None), vec![active]);
+        window.fullscreen = true;
+        assert_eq!(shown_tabs(&window, Some(&support(true))), vec![active]);
+        window.fullscreen = false;
+        window.panel = None;
+        assert_eq!(shown_tabs(&window, Some(&support(true))), vec![active]);
     }
 
     #[test]
