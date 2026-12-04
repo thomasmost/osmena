@@ -536,7 +536,12 @@ impl<E: Engine> ProfileApp<E> {
     /// Show `status` as where the browser is with updates: another
     /// profile moved it.
     pub(crate) fn set_update_status(&mut self, status: UpdateStatus) {
-        self.browser.update = status;
+        // The update entry of the menu bar is built from this status, so a
+        // change moves the menu; the same status again does not.
+        if self.browser.update != status {
+            self.browser.update = status;
+            self.menu_moved();
+        }
         self.redraw_all();
     }
 
@@ -1136,7 +1141,9 @@ impl<E: Engine> ProfileApp<E> {
     }
 
     pub(crate) fn run_commands(&mut self, commands: Vec<Command>, event_loop: &ActiveEventLoop) {
-        self.menu_moved();
+        if commands_move_the_menu(&commands) {
+            self.menu_moved();
+        }
         if !commands.is_empty() {
             self.session_changed();
         }
@@ -1325,7 +1332,9 @@ impl<E: Engine> ProfileApp<E> {
     }
 
     fn perform_all(&mut self, actions: Vec<EngineAction>, event_loop: &ActiveEventLoop) {
-        self.menu_moved();
+        if actions_move_the_menu(&actions) {
+            self.menu_moved();
+        }
         // A batch that quits closes the profile before its first action,
         // so a fault in any of the batch's steps is a closing fault.
         if ends_the_profile(&actions) {
@@ -2244,10 +2253,7 @@ impl<E: Engine> ProfileApp<E> {
                 }
                 _ => {}
             }
-            if !matches!(
-                event,
-                EngineEvent::FrameReady(_) | EngineEvent::CursorChanged { .. }
-            ) {
+            if event_moves_the_menu(&event) {
                 self.menu_moved();
             }
             let actions = apply(&mut self.browser, &event);
@@ -2540,6 +2546,29 @@ fn worth_a_frame(event: &EngineEvent, tab: TabId, shown: &[TabId]) -> bool {
     !matches!(event, EngineEvent::FrameReady(_)) || shown.contains(&tab)
 }
 
+/// Whether a batch of commands may have changed what the menu bar is
+/// built from. An empty batch, which most window events return, changed
+/// nothing; a batch that holds a command may have.
+fn commands_move_the_menu(commands: &[Command]) -> bool {
+    !commands.is_empty()
+}
+
+/// Whether a batch of engine actions may have changed what the menu bar is
+/// built from: as `commands_move_the_menu`, for the actions a turn performs.
+fn actions_move_the_menu(actions: &[EngineAction]) -> bool {
+    !actions.is_empty()
+}
+
+/// Whether applying an engine event may change what the menu bar is built
+/// from. A page's paint and a cursor change are what a busy page sends
+/// every turn, and the menu shows neither.
+fn event_moves_the_menu(event: &EngineEvent) -> bool {
+    !matches!(
+        event,
+        EngineEvent::FrameReady(_) | EngineEvent::CursorChanged { .. }
+    )
+}
+
 /// The repaint tally's name for an engine event's redraw.
 fn redraw_reason(event: &EngineEvent) -> &'static str {
     match event {
@@ -2628,6 +2657,10 @@ impl<E: Engine> ProfileApp<E> {
                 }
                 SettingsOutcome::Close { save } => {
                     if save {
+                        // The form writes its uncommitted edit into the
+                        // model before it reports, so the menu may read a
+                        // setting this turn has not counted.
+                        self.menu_moved();
                         self.save_settings();
                     }
                     self.settings_window = None;
@@ -3015,6 +3048,32 @@ mod tests {
             panel,
             &[active]
         ));
+    }
+
+    #[test]
+    fn an_empty_batch_of_commands_moves_nothing_and_one_command_moves_the_menu() {
+        assert!(!commands_move_the_menu(&[]));
+        assert!(commands_move_the_menu(&[Command::NewWindow]));
+    }
+
+    #[test]
+    fn an_empty_batch_of_actions_moves_nothing_and_one_action_moves_the_menu() {
+        assert!(!actions_move_the_menu(&[]));
+        assert!(actions_move_the_menu(&[EngineAction::SaveHistory]));
+    }
+
+    #[test]
+    fn a_pages_paint_and_a_cursor_change_do_not_move_the_menu_but_a_title_does() {
+        let tab = TabId(1);
+        assert!(!event_moves_the_menu(&EngineEvent::FrameReady(tab)));
+        assert!(!event_moves_the_menu(&EngineEvent::CursorChanged {
+            tab,
+            cursor: osmena_core::Cursor::Pointer,
+        }));
+        assert!(event_moves_the_menu(&EngineEvent::TitleChanged {
+            tab,
+            title: "t".to_string(),
+        }));
     }
 
     #[test]
