@@ -1266,8 +1266,8 @@ Decisions made beyond the design's text:
   commit on macos-15 and windows-2025.
 
 **Run** (2026-12-04, on the same Mac, CEF 156): Nautilus, the browser on
-Chromium, at `d56894d`, whose pins were moved to `d8530b3` in its local
-commit `8c5d108`, built against this checkout as
+Chromium, at `d56894d`, whose pins were moved to `d8530b3` in its commit
+`8c5d108`, built against this checkout as
 `cargo xtask bundle-mac --features test-hooks` (exit 0). Its scripted
 runs, one at a time:
 
@@ -1381,14 +1381,13 @@ against this tree.
 - `7382d19`'s message says that `TabHost::set_covered`'s doc states the
   texture rule; it states the engine's side only (a covered tab keeps its
   pixels), not the shell's texture or the side panel's.
-- Positions: osmena `main` was pushed once, at `d8530b3`, on the owner's
-  word (2026-12-04). Nautilus's local commit `8c5d108` pins that revision,
-  and the commits after it (`092cf66`, `1ccd9fe`, and this handoff's)
-  change documents and comments only, so the pins stay. On 2026-12-04 the
-  owner said to push everything to `main` in both repositories when the
-  work is done: once the final review is at zero issues, this repository
-  is pushed first and its CI awaited, then Nautilus, whose green push is a
-  release.
+- Positions: osmena `main` was first pushed at `d8530b3`, on the owner's
+  word (2026-12-04). Nautilus's commit `8c5d108` pins that revision, and
+  the commits after it (`092cf66`, `1ccd9fe`, and this handoff's) change
+  documents and comments only, so the pins stay. On 2026-12-04 the owner
+  said to push everything to `main` in both repositories when the work is
+  done: once the final review is at zero issues, this repository is pushed
+  first and its CI awaited, then Nautilus, whose green push is a release.
 
 ## Status and handoff (2026-12-03, diagnostics)
 
