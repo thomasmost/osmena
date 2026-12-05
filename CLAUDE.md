@@ -1167,7 +1167,10 @@ MB at 3024x1564); and the main thread redrawing continuously while nothing
 changed. Three pieces of work were chosen: tab sleeping, the release of
 hidden tabs' pixels, and the redraw cost. The design is
 `docs/design-plans/2026-12-03-tab-sleeping.md`; this repository's commits
-are `d6fde53` to `d8530b3`, and each phase was reviewed to zero issues.
+are `d6fde53` to `d8530b3`, and the documents and comment commits from
+`092cf66` on. Each of the design's eight phases was reviewed to zero
+issues; the final review of the whole work found one issue in this
+repository, fixed in `1ccd9fe`.
 
 What changed, by file (the conventions "A tab sleeps on the engine's
 word", "A window nobody can see draws nothing" and "A frame has a reason"
@@ -1355,7 +1358,16 @@ against this tree.
 - A second answer to one ask finds `asking_sleep` cleared and changes
   nothing in the model, but the shell writes a run log line for every
   `SleepAnswer`, so a second `May` after a sleep is written "was put to
-  sleep" again.
+  sleep" again. The contract now says an engine never sends one, so this
+  is what the model tolerates, not a path an engine takes.
+- Two reason texts (`SleepRefusal::reason`,
+  `crates/osmena-core/src/event.rs`) describe one case each, though
+  Nautilus now gives them for more. "a form on it has unsaved edits" (line
+  176) is also given for a page with a `beforeunload` handler; "a window
+  it opened is still open" (line 178) is also given for a tab that is
+  itself a popup whose opener is still open. The texts are left as they
+  are, since changing them would move the pinned revision. They reach the
+  run log only, as "stays awake: …".
 - A `May` that arrives after the setting was turned Off still puts the tab
   to sleep: `sleep_answer` checks `may_sleep` and the tab on show, not the
   setting.
@@ -1370,10 +1382,13 @@ against this tree.
   texture rule; it states the engine's side only (a covered tab keeps its
   pixels), not the shell's texture or the side panel's.
 - Positions: osmena `main` was pushed once, at `d8530b3`, on the owner's
-  word (2026-12-04). Nautilus's pins were moved to it in its local commit
-  `8c5d108`; Nautilus is not pushed, since its push is a release and the
-  owner's to make. This handoff's commit puts osmena one docs commit past
-  the pinned revision, and is not pushed.
+  word (2026-12-04). Nautilus's local commit `8c5d108` pins that revision,
+  and the commits after it (`092cf66`, `1ccd9fe`, and this handoff's)
+  change documents and comments only, so the pins stay. On 2026-12-04 the
+  owner said to push everything to `main` in both repositories when the
+  work is done: once the final review is at zero issues, this repository
+  is pushed first and its CI awaited, then Nautilus, whose green push is a
+  release.
 
 ## Status and handoff (2026-12-03, diagnostics)
 
