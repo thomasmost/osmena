@@ -1157,6 +1157,19 @@ No engine is needed; the workspace builds in under a minute.
 - The browsers' own docs (`README.md`, `CLAUDE.md`) describe what each one
   adds; the shared behaviour is documented here only.
 
+## Status and handoff (2026-12-08, the Memory saved chip)
+
+The owner's report: a slept tab reloads when clicked, but no chip is seen.
+The chip was drawn (seen in a capture of a scripted wake in Nautilus, and
+the owner's run log shows the wakes as designed); it was a small grey
+label on a 6% fill, the zoom chip's look. `e8891eb`: `toolbar_chip` takes
+`news`, and a chip with news (`memory_chip`) has its label, a one-pixel
+edge and a wash (`news_chip_fill`) in `Palette::accent`;
+`a_news_chips_label_keeps_aa_on_its_wash_on_every_swatch` holds the label
+at 4.5:1. Seen in `sheet_of_the_memory_chip` only, light and dark on one
+swatch; not in a real window. The chip names no amount: nothing records
+what a tab's sleep freed.
+
 ## Status and handoff (2026-12-04, tab sleeping, frame release, redraw cost)
 
 The owner's report: a review of the memory of the owner's browser on
