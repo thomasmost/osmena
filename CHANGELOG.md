@@ -59,6 +59,12 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Changed
 
+- The "Memory saved" chip of a tab that slept and was woken is drawn in
+  the profile's accent: its label, a one-pixel edge and a light wash
+  over the toolbar. It was a small grey label on a 6% fill, the zoom
+  chip's look, and was not noticed in a real toolbar. The zoom chip is
+  unchanged.
+
 - A tab that loads in the background no longer redraws its window 60
   times a second: the strip's spinner turns only for the active tab
   (a background tab's arc is drawn still), and a page painted behind

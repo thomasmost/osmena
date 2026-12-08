@@ -4323,31 +4323,67 @@ pub(crate) fn site_icon_texture<'a>(
 
 /// A small chip beside the address bar: a label on a faint fill that
 /// darkens under the pointer. Clicking it is the caller's to act on.
-fn toolbar_chip(ui: &mut Ui, palette: &Palette, id: Id, label: String) -> egui::Response {
-    let text = ui.painter().layout_no_wrap(
-        label,
-        TextStyle::Small.resolve(ui.style()),
-        ui.visuals().text_color(),
-    );
+/// The fill of a chip that carries news, at rest and under the pointer:
+/// the toolbar washed with the profile's accent, which is also its edge
+/// and its label.
+fn news_chip_fill(palette: &Palette, lit: bool) -> Color32 {
+    blend(
+        palette.toolbar,
+        palette.accent,
+        if lit { 0.18 } else { 0.12 },
+    )
+}
+
+fn toolbar_chip(
+    ui: &mut Ui,
+    palette: &Palette,
+    id: Id,
+    label: String,
+    news: bool,
+) -> egui::Response {
+    // News is written in the accent too, which reads on its own wash in
+    // both themes (deep in light, pastel in dark).
+    let ink = if news {
+        palette.accent
+    } else {
+        ui.visuals().text_color()
+    };
+    let text = ui
+        .painter()
+        .layout_no_wrap(label, TextStyle::Small.resolve(ui.style()), ink);
     let (rect, _) = ui.allocate_exact_size(
         Vec2::new(text.size().x + 2.0 * BAR_CHIP_PADDING, ACTION_SIZE),
         Sense::hover(),
     );
     let response = ui.interact(rect, id, Sense::click());
     if ui.is_rect_visible(rect) {
-        let fill = if response.hovered() || response.is_pointer_button_down_on() {
-            blend(palette.toolbar, ui.visuals().text_color(), 0.12)
+        let lit = response.hovered() || response.is_pointer_button_down_on();
+        if news {
+            // A chip that tells the user something happened is meant to be
+            // seen: the profile's accent as a wash and as its edge.
+            let fill = news_chip_fill(palette, lit);
+            ui.painter().rect_filled(rect, 4.0, fill);
+            ui.painter().rect_stroke(
+                rect.shrink(0.5),
+                4.0,
+                Stroke::new(1.0_f32, palette.accent),
+                egui::StrokeKind::Inside,
+            );
         } else {
-            blend(palette.toolbar, ui.visuals().text_color(), 0.06)
-        };
-        ui.painter().rect_filled(rect, 4.0, fill);
+            let fill = blend(
+                palette.toolbar,
+                ui.visuals().text_color(),
+                if lit { 0.18 } else { 0.12 },
+            );
+            ui.painter().rect_filled(rect, 4.0, fill);
+        }
         ui.painter().galley(
             Pos2::new(
                 rect.center().x - text.size().x / 2.0,
                 rect.center().y - text.size().y / 2.0,
             ),
             text,
-            ui.visuals().text_color(),
+            ink,
         );
     }
     response
@@ -4361,6 +4397,7 @@ fn zoom_chip(ui: &mut Ui, palette: &Palette, window: &Window, percent: u16) -> e
         palette,
         Id::new(("zoom-chip", window.id)),
         format!("{percent}%"),
+        false,
     )
 }
 
@@ -4371,6 +4408,7 @@ fn memory_chip(ui: &mut Ui, palette: &Palette, window: &Window) -> egui::Respons
         palette,
         Id::new(("memory-chip", window.id)),
         "Memory saved".to_string(),
+        true,
     )
 }
 
@@ -7116,6 +7154,24 @@ mod tests {
                     ratio >= 4.5,
                     "the hint on the surface of {color:?} (dark: {dark_mode}): {ratio:.2}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_news_chips_label_keeps_aa_on_its_wash_on_every_swatch() {
+        // "Memory saved" is written in the accent on the accent's wash
+        // over the toolbar, at rest and under the pointer.
+        for dark_mode in [false, true] {
+            for color in ChromeColor::ALL {
+                let p = Palette::new(color, dark_mode);
+                for lit in [false, true] {
+                    let ratio = wcag_contrast(p.accent, news_chip_fill(&p, lit));
+                    assert!(
+                        ratio >= 4.5,
+                        "the label on its wash (lit: {lit}) of {color:?} (dark: {dark_mode}): {ratio:.2}"
+                    );
+                }
             }
         }
     }
