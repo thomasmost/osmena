@@ -130,7 +130,7 @@ impl<S: Surface> SettingsWindow<S> {
         surface.make_current()?;
         let egui = EguiGlow::new(event_loop, surface.gl(), None, None, false);
         theme::install(&egui.egui_ctx);
-        let repaints = RepaintSchedule::install(&egui.egui_ctx);
+        let repaints = RepaintSchedule::install(&egui.egui_ctx, &window);
         Ok(SettingsWindow {
             dirty: false,
             modifiers: ModifiersState::default(),
@@ -226,6 +226,7 @@ impl<S: Surface> SettingsWindow<S> {
                     .resize(PhysicalSize::new(size.width.max(1), size.height.max(1)));
                 self.window.request_redraw();
             }
+            WindowEvent::RedrawRequested if !self.repaints.admit() => {}
             WindowEvent::RedrawRequested => {
                 let updates = UpdatesSection {
                     brand: self.brand,

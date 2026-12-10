@@ -59,6 +59,18 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Changed
 
+- `GlutinSurface::present` no longer waits for the display's refresh: the
+  surface is made with `SwapInterval::DontWait`, so the thread that
+  presents, which is the one an engine's own work runs on, is not kept in
+  the swap. The shell paces frames itself: a window draws at most one frame
+  for each refresh of the display it is on (`repaint::FramePace`, inside
+  `RepaintSchedule`: `admit` at `RedrawRequested`, and a frame refused is
+  asked for again by `poll` when the refresh has passed). The interval is
+  the monitor's, read at the window's opening and at every beat, and
+  60 Hz for a display that does not say. `RepaintSchedule::install` takes
+  the window. An engine with a `Surface` of its own is paced the same way
+  and keeps whatever swap interval it set.
+
 - A pointer move over a page no longer draws a frame of the window. The
   browser window gives egui a move only when the pointer is the chrome's
   (`egui_move` in `window.rs`); on the way from the chrome onto a page

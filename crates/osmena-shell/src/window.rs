@@ -272,7 +272,7 @@ impl<E: Engine> BrowserWindow<E> {
         egui.egui_ctx.options_mut(|options| {
             options.zoom_with_keyboard = false;
         });
-        let repaints = RepaintSchedule::install(&egui.egui_ctx);
+        let repaints = RepaintSchedule::install(&egui.egui_ctx, &window);
 
         Ok(BrowserWindow {
             id,
@@ -1196,6 +1196,7 @@ impl<E: Engine> BrowserWindow<E> {
             self.check_capture = true;
         }
         self.judge_starvation();
+        self.repaints.follow_display(&self.window);
         self.drop_undrawn_textures(browser, Instant::now());
         self.write_tally_line();
         if self.chrome.diagnostics_open() {
@@ -1650,6 +1651,12 @@ impl<E: Engine> BrowserWindow<E> {
                 // reasons asked for meanwhile are dropped (`redraw_for`).
                 if self.visibility.covered() {
                     self.redraw_reasons.clear();
+                    return Vec::new();
+                }
+                // Sooner than a refresh after the last frame: drawn when
+                // the refresh has passed (`redraw_deadline`), with the
+                // reasons kept.
+                if !self.repaints.admit() {
                     return Vec::new();
                 }
                 let _phase = diagnostics::enter("frame");

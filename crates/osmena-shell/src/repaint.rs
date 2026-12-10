@@ -27,18 +27,35 @@ pub struct RepaintSchedule {
     requested: Arc<Mutex<Option<Instant>>>,
     /// The earliest moment a frame is wanted at, past the last poll.
     due: Option<Instant>,
+    /// At most one frame for each refresh of the window's display.
+    pace: FramePace,
 }
 
 impl RepaintSchedule {
-    /// Install the callback on `ctx` and return the schedule to poll.
-    pub fn install(ctx: &egui::Context) -> RepaintSchedule {
+    /// Install the callback on `ctx` and return the schedule to poll,
+    /// for a window on the display `window` is on now.
+    pub fn install(ctx: &egui::Context, window: &Window) -> RepaintSchedule {
         let requested: Arc<Mutex<Option<Instant>>> = Arc::default();
         let shared = requested.clone();
         ctx.set_request_repaint_callback(move |info| request(&shared, info.delay));
         RepaintSchedule {
             requested,
             due: None,
+            pace: FramePace::new(refresh_of(window)),
         }
+    }
+
+    /// The window's `RedrawRequested` arrived: whether a frame is drawn
+    /// now. One that comes sooner than a refresh after the last is asked
+    /// for again by `poll` once the refresh has passed.
+    pub fn admit(&mut self) -> bool {
+        self.pace.admit(Instant::now())
+    }
+
+    /// Read the refresh interval of the display `window` is on again: it
+    /// may have been moved to another.
+    pub fn follow_display(&mut self, window: &Window) {
+        self.pace.set_interval(refresh_of(window));
     }
 
     /// Act on what egui asked for since the last poll: request a redraw
@@ -51,7 +68,14 @@ impl RepaintSchedule {
             self.due = None;
             window.request_redraw();
         }
-        self.due
+        let owed = match self.pace.owed(Instant::now()) {
+            Ok(()) => {
+                window.request_redraw();
+                None
+            }
+            Err(at) => at,
+        };
+        earliest(self.due, owed)
     }
 }
 
@@ -74,6 +98,90 @@ pub fn earliest(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
     match (a, b) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
+    }
+}
+
+/// The refresh interval taken for a display that does not say its own.
+const DEFAULT_REFRESH: Duration = Duration::from_micros(16_667);
+
+/// How much sooner than a full refresh interval after the last frame the
+/// next one may be drawn: a frame asked for on a 60 Hz clock of its own
+/// (an engine's) arrives a little early as often as a little late.
+const PACE_SLACK: Duration = Duration::from_millis(1);
+
+/// The refresh interval of a display that reports `millihertz`.
+fn refresh_interval(millihertz: Option<u32>) -> Duration {
+    match millihertz {
+        Some(mhz) if mhz > 0 => Duration::from_nanos(1_000_000_000_000 / u64::from(mhz)),
+        _ => DEFAULT_REFRESH,
+    }
+}
+
+/// The refresh interval of the display `window` is on.
+fn refresh_of(window: &Window) -> Duration {
+    refresh_interval(
+        window
+            .current_monitor()
+            .and_then(|monitor| monitor.refresh_rate_millihertz()),
+    )
+}
+
+/// At most one frame for each refresh of the display. The surface's swap
+/// does not wait for the refresh, so nothing else keeps a window that is
+/// asked for frames continuously (an animation, a pointer moving over the
+/// chrome) from drawing more of them than anyone sees.
+#[derive(Debug)]
+struct FramePace {
+    interval: Duration,
+    last: Option<Instant>,
+    /// When the frame that was refused may be drawn.
+    owed: Option<Instant>,
+}
+
+impl FramePace {
+    fn new(interval: Duration) -> FramePace {
+        FramePace {
+            interval,
+            last: None,
+            owed: None,
+        }
+    }
+
+    /// The display's refresh interval, as it is now.
+    fn set_interval(&mut self, interval: Duration) {
+        self.interval = interval;
+    }
+
+    /// A frame is asked for at `now`: whether it is drawn. A frame
+    /// refused is owed, at the moment `owed` gives.
+    fn admit(&mut self, now: Instant) -> bool {
+        let earliest = self
+            .last
+            .and_then(|last| last.checked_add(self.interval.saturating_sub(PACE_SLACK)));
+        match earliest {
+            Some(at) if now < at => {
+                self.owed = Some(at);
+                false
+            }
+            _ => {
+                self.last = Some(now);
+                self.owed = None;
+                true
+            }
+        }
+    }
+
+    /// The frame owed, if any: `Ok(())` when its time has come (it is
+    /// owed no longer: ask for it now), else `Err` with the moment to
+    /// wait for, `None` when nothing is owed.
+    fn owed(&mut self, now: Instant) -> Result<(), Option<Instant>> {
+        match self.owed {
+            Some(at) if at <= now => {
+                self.owed = None;
+                Ok(())
+            }
+            other => Err(other),
+        }
     }
 }
 
@@ -141,6 +249,62 @@ impl RepaintTally {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_display_that_says_nothing_is_taken_for_sixty_hertz() {
+        assert_eq!(refresh_interval(None), DEFAULT_REFRESH);
+        assert_eq!(refresh_interval(Some(0)), DEFAULT_REFRESH);
+        assert_eq!(
+            refresh_interval(Some(120_000)),
+            Duration::from_nanos(8_333_333)
+        );
+    }
+
+    #[test]
+    fn the_first_frame_is_drawn_and_one_too_soon_after_it_is_owed() {
+        let start = Instant::now();
+        let mut pace = FramePace::new(Duration::from_millis(10));
+        assert!(pace.admit(start));
+        assert_eq!(pace.owed(start), Err(None));
+        // Two milliseconds later: refused, and owed at the interval less
+        // the slack after the frame drawn.
+        let soon = start + Duration::from_millis(2);
+        assert!(!pace.admit(soon));
+        let due = start + Duration::from_millis(9);
+        assert_eq!(pace.owed(soon), Err(Some(due)));
+        // Its time has come: asked for once, then nothing is owed.
+        assert_eq!(pace.owed(due), Ok(()));
+        assert_eq!(pace.owed(due), Err(None));
+        assert!(pace.admit(due));
+    }
+
+    #[test]
+    fn a_frame_a_refresh_after_the_last_is_drawn_a_little_early_too() {
+        let start = Instant::now();
+        let mut pace = FramePace::new(Duration::from_millis(10));
+        assert!(pace.admit(start));
+        assert!(pace.admit(start + Duration::from_micros(9_500)));
+        assert!(pace.admit(start + Duration::from_millis(30)));
+    }
+
+    #[test]
+    fn a_frame_drawn_clears_what_was_owed() {
+        let start = Instant::now();
+        let mut pace = FramePace::new(Duration::from_millis(10));
+        assert!(pace.admit(start));
+        assert!(!pace.admit(start + Duration::from_millis(1)));
+        assert!(pace.admit(start + Duration::from_millis(12)));
+        assert_eq!(pace.owed(start + Duration::from_millis(40)), Err(None));
+    }
+
+    #[test]
+    fn a_new_interval_is_what_the_next_frame_is_held_to() {
+        let start = Instant::now();
+        let mut pace = FramePace::new(Duration::from_millis(10));
+        assert!(pace.admit(start));
+        pace.set_interval(Duration::from_millis(5));
+        assert!(pace.admit(start + Duration::from_millis(5)));
+    }
 
     #[test]
     fn the_earliest_of_two_moments_wins_and_none_is_ignored() {

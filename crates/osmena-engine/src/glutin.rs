@@ -14,7 +14,8 @@ use glutin::context::{
 };
 use glutin::display::{Display, DisplayApiPreference, GlDisplay};
 use glutin::surface::{
-    GlSurface as _, Surface as GlutinWindowSurface, SurfaceAttributesBuilder, WindowSurface,
+    GlSurface as _, Surface as GlutinWindowSurface, SurfaceAttributesBuilder, SwapInterval,
+    WindowSurface,
 };
 use raw_window_handle::{DisplayHandle, WindowHandle};
 
@@ -31,7 +32,8 @@ pub struct GlutinSurface {
 
 impl GlutinSurface {
     /// A double-buffered RGBA8 surface on `window` with a desktop GL 3.3
-    /// core context.
+    /// core context, whose `present` does not wait for the display's
+    /// refresh.
     pub fn new(
         display: DisplayHandle<'_>,
         window: WindowHandle<'_>,
@@ -81,6 +83,13 @@ impl GlutinSurface {
         let context = context
             .make_current(&surface)
             .map_err(|e| EngineError(format!("making the GL context current: {e}")))?;
+        // A swap that waits for the display's refresh keeps the thread
+        // that presents, which is the thread an engine's own work runs
+        // on. The system's compositor shows whole frames either way; the
+        // shell paces its frames to the refresh itself.
+        if let Err(e) = surface.set_swap_interval(&context, SwapInterval::DontWait) {
+            log::warn!("the GL surface's swaps wait for the display's refresh: {e}");
+        }
         // SAFETY: the context is current; the loader resolves GL entry
         // points for it.
         let gl = unsafe {
