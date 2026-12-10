@@ -5,7 +5,12 @@ model, the egui chrome, and the winit application, generic over an engine
 trait. The browsers are separate repositories that depend on these crates by
 git revision. `README.md` has the crate table and the engine contract.
 
-_Last updated: 2026-12-04 (tab sleeping: `Settings::tab_sleep`,
+_Last updated: 2026-12-10 (a performance round on the branch
+`render-perf`: a pointer move over a page draws no frame, the swap no
+longer waits for the refresh and `repaint::FramePace` paces frames, the
+session and the history are written by `saver.rs`'s thread,
+`SuggestionCache`, `osmena_engine::glow`; see the status section of that
+date; before that 2026-12-04, tab sleeping: `Settings::tab_sleep`,
 `Command::SleepTab`, `EngineAction::AskSleep`, `TabHost::ask_sleep`,
 `EngineEvent::SleepAnswer`, `Tab::slept`, `Tab::woke`, the shell's
 `sleep.rs` timers, the "Memory saved" chip and the Tab sleep row, with
@@ -287,7 +292,10 @@ No engine is needed; the workspace builds in under a minute.
   shell only shows the file dialog (`EngineAction::PickFile`, `rfd`)
   and writes the file (`EngineAction::ExportBookmarks`). Suggestions
   come from `suggest::suggestions`, never from `History::matches`
-  directly, so bookmarks and history rank together. Site favicons are
+  directly, so bookmarks and history rank together; a field that draws
+  them every frame asks a `SuggestionCache`, which works them out again
+  only when the query, `History::stamp` or `Bookmarks::fingerprint`
+  changed (a new way to change the history calls `History::changed`). Site favicons are
   the shell's (`favicons.rs`, `Profile::favicons_dir`), handed to the
   chrome as `ChromeContext::site_icons` by host (`Bookmarks::site_key`).
   A chip's drag along the bar is `ChromeState::bar_drag`, and like a
@@ -980,6 +988,25 @@ No engine is needed; the workspace builds in under a minute.
 - **egui's repaint requests go through `repaint::RepaintSchedule`.** A
   due request becomes `request_redraw`, a delayed one (caret blink,
   tooltip) the event loop's `WaitUntil`, set in `Shell::about_to_wait`.
+  The schedule also paces: the glutin surface swaps without waiting for
+  the refresh (`SwapInterval::DontWait`), so `RedrawRequested` asks
+  `RepaintSchedule::admit` first and a window draws at most one frame a
+  refresh of its display (`FramePace`; a frame refused is asked for
+  again by `poll`). A new window that draws does the same.
+- **A pointer move over a page is the page's alone.** The browser
+  window gives egui a `CursorMoved` only when the pointer is the
+  chrome's (`egui_move`, `BrowserWindow::over_egui` in `window.rs`);
+  on the way onto a page egui is told once that the pointer is gone,
+  and a click or wheel turn that reaches the chrome with no move before
+  it gives egui the position first. Something new of the chrome's drawn
+  over the page must be a layer `over_egui` finds, or it gets no hover.
+- **The shell's files are written by the saver.** `write_session` and
+  `save_history` serialise on the main thread and hand the text to
+  `saver::Saver`, whose thread writes it (`write_atomically`, with its
+  sync) and skips text equal to what the file last got; `shutdown` and
+  `teardown_after_panic` call `settle`, which waits for the writes. A
+  new file written on a timer goes the same way; one written once, on
+  the user's action, need not.
   Never read `Context::has_requested_repaint` to decide on a redraw: it
   counts delayed requests, and the window would redraw continuously
   while a text field has focus.
@@ -1156,6 +1183,52 @@ No engine is needed; the workspace builds in under a minute.
 - Commit to `main` unless asked for a branch. Conventional Commits.
 - The browsers' own docs (`README.md`, `CLAUDE.md`) describe what each one
   adds; the shared behaviour is documented here only.
+
+## Status and handoff (2026-12-10, a performance round)
+
+The owner asked for a performance review of the shell and then for its
+first six findings, a commit each. Four are here (the third and sixth
+are Nautilus's, in its handoff of this date), on the branch
+`render-perf` in a worktree (`.worktrees/render-perf/osmena`, beside
+Nautilus's): the main checkouts held someone's uncommitted work. Pushed
+to `main` on the owner's word the same day; Nautilus pins it next.
+
+- `84b4d66` a pointer move over a page draws no frame (`window.rs`).
+- `c7cd63d` the swap does not wait; `FramePace` (`glutin.rs`,
+  `repaint.rs`; `RepaintSchedule::install` takes the window).
+- `ad7e9af` `osmena_engine::glow`, for an engine that draws by itself.
+- `6fc95c9` `saver.rs`; `osmena_core::write_atomically` is public.
+- `be49e51` `SuggestionCache`, `History::stamp`,
+  `Bookmarks::fingerprint`.
+
+**Verified**: `cargo fmt --all --check`; clippy with `-D warnings` and
+tests with `--features osmena-engine/glutin,osmena-shell/test-hooks` at
+`be49e51`: chrome 355 passed (8 ignored), core 414, engine 10, shell
+403 (4 ignored), xtask 6.
+
+**Run** (Nautilus's `test-hooks` bundle built against this branch, the
+same Mac): an animating page drew 60 to 62 frames a second with the
+page's `requestAnimationFrame` at 60 to 61; the browser idle at 0.46 s
+of CPU over 58 s; the main thread about 145 of 3000 samples in the swap
+while animating; `ci/memory/run.sh live released minimised` and
+`ci/diagnostics/run.sh` (91 checks) each exit 0.
+
+**Not verified**: anything by hand, so the hover states and tooltips of
+the chrome as the pointer crosses onto a page and back, a menu or
+overlay over the page under a real pointer, and tearing or judder with
+the swap unpaced by the system (a capture cannot show it); a display
+other than 60 Hz; a window moved to a display of another rate (read at
+the next beat); the saver under a slow disk, and a quit by Cmd+Q (the
+scripted exits go through the same `shutdown`); the address bar's and
+the Launch Panel's lists by eye; Windows and Linux; Paladin, whose own
+`Surface` keeps its swap interval and is paced on top of it.
+
+**Known and left**: a write the saver's thread fails is logged there and
+tried again only at the next change; the history's stamp is the
+process's counter, so a `History` deserialised twice has stamp 0 both
+times (equal stamps then mean equal text only for one object, which is
+how the cache uses it: it is held per field, and a profile's history is
+replaced only at load).
 
 ## Status and handoff (2026-12-08, the Memory saved chip)
 
