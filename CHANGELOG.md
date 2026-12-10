@@ -63,6 +63,14 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Changed
 
+- A profile's session and history are written off the main thread. The
+  shell makes the text as before and hands it to a writer thread of the
+  profile's own (`saver.rs`), which writes the files in the order they
+  were handed over and skips a text the file already holds; the sync to
+  disk that makes a write safe against a crash (about 5 ms each on an
+  Apple SSD, more on a slow disk) no longer holds up the engine's thread.
+  A profile's close waits for both files before it tears anything down.
+  `osmena_core::write_atomically` is public for it.
 - `GlutinSurface::present` no longer waits for the display's refresh: the
   surface is made with `SwapInterval::DontWait`, so the thread that
   presents, which is the one an engine's own work runs on, is not kept in

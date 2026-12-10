@@ -50,6 +50,7 @@ mod profiles;
 #[path = "../../osmena-chrome/src/raster.rs"]
 mod raster;
 mod repaint;
+mod saver;
 mod settings_window;
 mod shell;
 mod sleep;

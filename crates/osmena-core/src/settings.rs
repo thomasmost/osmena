@@ -534,8 +534,9 @@ impl Settings {
 /// goes to a sibling `<path>.tmp` first, is synced to disk, and is then
 /// renamed over `path`, so a crash mid-write leaves the previous file intact
 /// rather than a truncated one. The temporary file is removed if any step
-/// fails.
-pub(crate) fn write_atomically(path: &Path, text: &str) -> io::Result<()> {
+/// fails. Every file of a profile is written this way; it is public for a
+/// shell that writes one from a text made earlier, on another thread.
+pub fn write_atomically(path: &Path, text: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }

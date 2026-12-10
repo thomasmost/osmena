@@ -76,7 +76,7 @@ pub use session::{
 };
 pub use settings::{
     ChromeColor, DownloadSettings, ProfileSettings, SearchSettings, Settings, SettingsError,
-    TabSleep, UrlTemplate,
+    TabSleep, UrlTemplate, write_atomically,
 };
 pub use suggest::{Completion, Suggestion, SuggestionSource, completion, suggestions};
 pub use update::{Asset, AvailableUpdate, BuildId, Manifest, UpdateSource, UpdateStatus};

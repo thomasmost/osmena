@@ -35,6 +35,7 @@ use crate::load::Opened;
 use crate::media_prompt;
 use crate::profiles;
 use crate::repaint;
+use crate::saver::Saver;
 use crate::settings_window::{SettingsOutcome, SettingsWindow};
 use crate::tab_drop::{
     DropTarget, Screen, WindowFrame, note_focus, tab_drop_target, torn_off_place, torn_off_screen,
@@ -176,6 +177,8 @@ pub struct ProfileApp<E: Engine> {
     window_failed: bool,
     /// When the history last changed without being saved since.
     history_dirty: Option<Instant>,
+    /// Writes the session and the history off this thread (`saver.rs`).
+    saver: Saver,
     /// The strip as the engine was last told it (`Engine::strip_changed`):
     /// the next is sent only when it differs. `None` until the first, and
     /// always for an engine that runs no extensions.
@@ -286,6 +289,7 @@ impl<E: Engine> ProfileApp<E> {
             closing: false,
             window_failed: false,
             history_dirty: None,
+            saver: Saver::new(),
             last_strip: None,
             delete_on_exit,
             update_lead: false,
@@ -782,11 +786,14 @@ impl<E: Engine> ProfileApp<E> {
         Session::capture(&self.browser, &geometry)
     }
 
+    /// Hand the session to the saver: on disk a moment later, or once
+    /// `Saver::settle` returns.
     fn write_session(&mut self, session: &Session) {
         self.session_dirty = None;
         let path = self.browser.profile.session_path();
-        if let Err(e) = session.save(&path) {
-            log::error!("cannot save the session to {}: {e}", path.display());
+        match session.to_toml() {
+            Ok(text) => self.saver.save(path, text),
+            Err(e) => log::error!("cannot save the session to {}: {e}", path.display()),
         }
     }
 
@@ -2383,14 +2390,15 @@ impl<E: Engine> ProfileApp<E> {
         }
     }
 
-    /// Write the history if it changed, now.
+    /// Hand the history to the saver if it changed.
     fn save_history(&mut self) {
         if self.history_dirty.take().is_none() {
             return;
         }
         let path = self.browser.profile.history_path();
-        if let Err(e) = self.browser.history.save(&path) {
-            log::error!("cannot save history to {}: {e}", path.display());
+        match self.browser.history.to_toml() {
+            Ok(text) => self.saver.save(path, text),
+            Err(e) => log::error!("cannot save history to {}: {e}", path.display()),
         }
     }
 
@@ -2960,6 +2968,9 @@ impl<E: Engine> ProfileApp<E> {
         // The windows as they were, for the next start (not for a
         // profile on its way out).
         self.save_session_for_exit(None);
+        // Both are on disk before anything is torn down, and before a
+        // profile on its way out has its directory removed.
+        self.saver.settle();
         // What was still downloading is cut short with the engine.
         if self
             .browser
@@ -3050,6 +3061,7 @@ impl<E: Engine> ProfileApp<E> {
                 self.session_final = true;
             }),
         );
+        step("writing both to disk", contain(|| self.saver.settle()));
         step(
             "ending the downloads",
             contain(|| {
