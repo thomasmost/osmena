@@ -33,6 +33,26 @@ pub struct Bookmarks {
     pub groups: Vec<BookmarkGroup>,
 }
 
+impl Bookmarks {
+    /// A number that differs when the groups, their order, or any
+    /// bookmark's title or address does (but for a hash's collision), for
+    /// whoever keeps something worked out from them. The groups are
+    /// public, so it is read off what they hold now.
+    pub fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for group in &self.groups {
+            group.name.hash(&mut hasher);
+            group.bookmarks.len().hash(&mut hasher);
+            for bookmark in &group.bookmarks {
+                bookmark.title.hash(&mut hasher);
+                bookmark.url.as_str().hash(&mut hasher);
+            }
+        }
+        hasher.finish()
+    }
+}
+
 #[derive(Debug)]
 pub enum BookmarksError {
     Io(io::Error),

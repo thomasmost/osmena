@@ -63,6 +63,13 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Changed
 
+- The address bar's and the Launch Panel's matches are worked out when
+  the typing, the history or the bookmarks change, not on every frame the
+  list is drawn: `osmena_core::SuggestionCache` keeps them by the query,
+  `History::stamp` (new: another number after every `record` and
+  `retitle`) and `Bookmarks::fingerprint` (new). Working them out reads
+  every remembered page, up to 5000. `History`'s equality is still that of
+  its entries.
 - A profile's session and history are written off the main thread. The
   shell makes the text as before and hands it to a writer thread of the
   profile's own (`saver.rs`), which writes the files in the order they

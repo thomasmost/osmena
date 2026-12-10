@@ -29,6 +29,47 @@ pub struct Suggestion {
     pub source: SuggestionSource,
 }
 
+/// The suggestions last worked out, kept for as long as the query, the
+/// history and the bookmarks stay what they were. A field that shows
+/// suggestions asks for them every frame it is drawn, and working them out
+/// reads every remembered page.
+#[derive(Default)]
+pub struct SuggestionCache {
+    /// The query, [`History::stamp`] and [`Bookmarks::fingerprint`] the
+    /// matches were worked out from.
+    from: Option<(String, u64, u64)>,
+    matches: Vec<Suggestion>,
+    /// How often the matches were worked out, for the tests.
+    #[cfg(test)]
+    worked_out: usize,
+}
+
+impl SuggestionCache {
+    /// [`suggestions`] for `query`, worked out only when something they
+    /// are made from changed since the last call.
+    pub fn suggestions(
+        &mut self,
+        history: &History,
+        bookmarks: &Bookmarks,
+        query: &str,
+    ) -> &[Suggestion] {
+        let (stamp, fingerprint) = (history.stamp(), bookmarks.fingerprint());
+        let fresh = self
+            .from
+            .as_ref()
+            .is_some_and(|(q, h, b)| q == query && *h == stamp && *b == fingerprint);
+        if !fresh {
+            self.matches = suggestions(history, bookmarks, query);
+            self.from = Some((query.to_string(), stamp, fingerprint));
+            #[cfg(test)]
+            {
+                self.worked_out += 1;
+            }
+        }
+        &self.matches
+    }
+}
+
 impl Suggestion {
     /// The title, or the address for an untitled page.
     pub fn display_title(&self) -> &str {
@@ -327,6 +368,75 @@ mod tests {
 
     fn urls(suggestions: &[Suggestion]) -> Vec<&str> {
         suggestions.iter().map(|s| s.url.as_str()).collect()
+    }
+
+    #[test]
+    fn kept_suggestions_are_worked_out_again_only_when_something_changed() {
+        let mut history = History::default();
+        history.record(&url("https://example.com/a"), "Alpha", 10);
+        let mut bookmarks = Bookmarks::default();
+        let mut cache = SuggestionCache::default();
+        let first = cache.suggestions(&history, &bookmarks, "exa").to_vec();
+        assert_eq!(urls(&first), ["https://example.com/a"]);
+        // The same question again: the same answer, not worked out.
+        assert_eq!(cache.suggestions(&history, &bookmarks, "exa"), first);
+        assert_eq!(cache.worked_out, 1);
+        // Another query.
+        assert!(cache.suggestions(&history, &bookmarks, "zzz").is_empty());
+        assert_eq!(cache.worked_out, 2);
+        // A page visited meanwhile.
+        history.record(&url("https://example.com/b"), "Bravo", 11);
+        history.record(&url("https://zzz.example/"), "Zed", 12);
+        assert_eq!(
+            urls(cache.suggestions(&history, &bookmarks, "zzz")),
+            ["https://zzz.example/"]
+        );
+        assert_eq!(cache.worked_out, 3);
+        // A title that arrived, of the same length as the one it replaces.
+        history.retitle(&url("https://zzz.example/"), "Zap");
+        assert_eq!(
+            cache.suggestions(&history, &bookmarks, "zzz")[0].title,
+            "Zap"
+        );
+        assert_eq!(cache.worked_out, 4);
+        // A retitle that changes nothing changes no stamp.
+        history.retitle(&url("https://zzz.example/"), "Zap");
+        cache.suggestions(&history, &bookmarks, "zzz");
+        assert_eq!(cache.worked_out, 4);
+        // A bookmark made of the page: it is a bookmark's row now.
+        bookmarks.add(
+            "Bookmarks",
+            vec![Bookmark {
+                title: "Zed's".to_string(),
+                url: url("https://zzz.example/"),
+            }],
+        );
+        let now = cache.suggestions(&history, &bookmarks, "zzz");
+        assert_eq!(now[0].source, SuggestionSource::Bookmark);
+        assert_eq!(now[0].title, "Zed's");
+        assert_eq!(cache.worked_out, 5);
+        // A bookmark retitled in place, through the public groups.
+        bookmarks.groups[0].bookmarks[0].title = "Zee's".to_string();
+        assert_eq!(
+            cache.suggestions(&history, &bookmarks, "zzz")[0].title,
+            "Zee's"
+        );
+        assert_eq!(cache.worked_out, 6);
+    }
+
+    #[test]
+    fn two_histories_that_changed_never_share_a_stamp() {
+        let mut one = History::default();
+        let mut other = History::default();
+        assert_eq!(one.stamp(), 0);
+        one.record(&url("https://example.com/"), "", 1);
+        other.record(&url("https://example.org/"), "", 1);
+        assert_ne!(one.stamp(), 0);
+        assert_ne!(one.stamp(), other.stamp());
+        // What a history holds is what makes two equal, not their stamps.
+        let mut same = History::default();
+        same.record(&url("https://example.com/"), "", 1);
+        assert_eq!(one, same);
     }
 
     #[test]

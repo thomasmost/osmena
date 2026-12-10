@@ -18,8 +18,8 @@ use osmena_core::{
     Avatar, BlockedPage, Bookmark, Bookmarks, Brand, ChromeColor, Command, CommandKind, Completion,
     EngineInfo, Extension, Favicon, Folder, FolderId, FolderTarget, History, KeyChord, Keymap,
     LaunchData, LaunchSettings, LoadState, ProfileForm, Prompt, RgbaImage, StripItem, Suggestion,
-    SuggestionSource, Tab, TabId, UpdateStatus, UrlTemplate, Window, WindowId, completion,
-    suggestions,
+    SuggestionCache, SuggestionSource, Tab, TabId, UpdateStatus, UrlTemplate, Window, WindowId,
+    completion,
 };
 use url::{ParseError, Url};
 
@@ -747,6 +747,8 @@ struct Suggest {
     completion: Option<Completion>,
     picked: Option<usize>,
     open: bool,
+    /// The matches for `typed`, kept between frames.
+    matches: SuggestionCache,
 }
 
 /// A [`Prompt`] being answered: the typed text, and which existing
@@ -2983,7 +2985,11 @@ fn address_suggestions(
         .completion
         .as_ref()
         .map(|c| c.suggestion.clone());
-    let mut matches = suggestions(history, bookmarks, &state.suggest.typed);
+    let mut matches = state
+        .suggest
+        .matches
+        .suggestions(history, bookmarks, &state.suggest.typed)
+        .to_vec();
     if let Some(head) = &head {
         matches.retain(|m| m.url != head.url);
     }

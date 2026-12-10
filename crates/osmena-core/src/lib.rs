@@ -78,6 +78,8 @@ pub use settings::{
     ChromeColor, DownloadSettings, ProfileSettings, SearchSettings, Settings, SettingsError,
     TabSleep, UrlTemplate, write_atomically,
 };
-pub use suggest::{Completion, Suggestion, SuggestionSource, completion, suggestions};
+pub use suggest::{
+    Completion, Suggestion, SuggestionCache, SuggestionSource, completion, suggestions,
+};
 pub use update::{Asset, AvailableUpdate, BuildId, Manifest, UpdateSource, UpdateStatus};
 pub use zoom::{SiteZoom, ZOOM_MAX, ZOOM_MIN, ZOOM_STEPS, ZoomError, next_step};

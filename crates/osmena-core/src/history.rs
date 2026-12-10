@@ -28,11 +28,27 @@ pub struct HistoryEntry {
     pub last_visit: u64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct History {
     #[serde(default, rename = "entry")]
     entries: Vec<HistoryEntry>,
+    /// Which change this history last saw ([`History::stamp`]); not part
+    /// of what it holds.
+    #[serde(skip)]
+    stamp: u64,
 }
+
+impl PartialEq for History {
+    fn eq(&self, other: &History) -> bool {
+        self.entries == other.entries
+    }
+}
+
+impl Eq for History {}
+
+/// The next stamp: one count for every history of the process, so two
+/// histories that changed never share one.
+static NEXT_STAMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 #[derive(Debug)]
 pub enum HistoryError {
@@ -54,6 +70,17 @@ impl std::fmt::Display for HistoryError {
 impl std::error::Error for HistoryError {}
 
 impl History {
+    /// A number that is another after every change (`record`, `retitle`),
+    /// for whoever keeps something worked out from the entries. It is 0
+    /// for a history not changed since it was made or read.
+    pub fn stamp(&self) -> u64 {
+        self.stamp
+    }
+
+    fn changed(&mut self) {
+        self.stamp = NEXT_STAMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn entries(&self) -> &[HistoryEntry] {
         &self.entries
     }
@@ -98,6 +125,7 @@ impl History {
         if !History::remembers(url) {
             return false;
         }
+        self.changed();
         match self.entries.iter_mut().find(|e| e.url == *url) {
             Some(entry) => {
                 entry.visits = entry.visits.saturating_add(1);
@@ -137,6 +165,7 @@ impl History {
         match self.entries.iter_mut().find(|e| e.url == *url) {
             Some(entry) if entry.title != title => {
                 entry.title = title.to_string();
+                self.changed();
                 true
             }
             _ => false,

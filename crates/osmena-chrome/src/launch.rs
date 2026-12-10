@@ -18,8 +18,8 @@ use osmena_core::launch::{
     DriveKind, DriveState, Fetched, TOP_SITES, TopSite, Units, WeatherCode, WidgetKind, top_sites,
 };
 use osmena_core::{
-    Bookmarks, Command, Completion, LaunchSettings, Suggestion, UrlTemplate, Window, WindowId,
-    completion, suggestions,
+    Bookmarks, Command, Completion, LaunchSettings, Suggestion, SuggestionCache, UrlTemplate,
+    Window, WindowId, completion,
 };
 use url::Url;
 
@@ -250,6 +250,8 @@ pub(crate) struct Launcher {
     /// The most visited sites, worked out once per opening (and again
     /// after one is hidden).
     top: Option<Vec<TopSite>>,
+    /// The matches for `typed`, kept between frames.
+    matches: SuggestionCache,
 }
 
 impl Launcher {
@@ -690,7 +692,10 @@ fn address_field(
     let mut matches = if launcher.asking {
         Vec::new()
     } else {
-        suggestions(context.history, context.bookmarks, &launcher.typed)
+        launcher
+            .matches
+            .suggestions(context.history, context.bookmarks, &launcher.typed)
+            .to_vec()
     };
     if let Some(c) = &launcher.completion {
         matches.retain(|m| m.url != c.suggestion.url);
