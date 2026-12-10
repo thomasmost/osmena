@@ -164,6 +164,10 @@ pub struct BrowserWindow<E: Engine> {
     /// closes, and by the first frame that no longer draws that view.
     keyboard_in_panel: Option<TabId>,
     pointer_in_content: bool,
+    /// egui has been given a pointer position and not yet told the
+    /// pointer is gone. False while the pointer is over a page: its
+    /// moves there are not egui's (`egui_move`).
+    egui_has_pointer: bool,
     /// The view the pointer is in, which got its last move: a tab's page
     /// or the side panel's view. It hears the pointer leave.
     hovered: Option<TabId>,
@@ -296,6 +300,7 @@ impl<E: Engine> BrowserWindow<E> {
             panel: None,
             keyboard_in_panel: None,
             pointer_in_content: false,
+            egui_has_pointer: false,
             hovered: None,
             page_cursor: CursorIcon::Default,
             panel_cursor: CursorIcon::Default,
@@ -604,7 +609,7 @@ impl<E: Engine> BrowserWindow<E> {
         let ctx = &self.egui.egui_ctx;
         // One call of egui's at a time, each into a local: nothing of
         // egui's is called inside a closure handed to its context.
-        let over_egui = ctx.is_pointer_over_egui();
+        let over_egui = self.over_egui();
         let wants_keyboard = ctx.egui_wants_keyboard_input();
         let wants_pointer = ctx.egui_wants_pointer_input();
         let dragged = ctx.dragged_id();
@@ -1471,6 +1476,24 @@ impl<E: Engine> BrowserWindow<E> {
         self.window.is_minimized() == Some(true)
     }
 
+    /// Whether the pointer is over an interactable egui layer drawn over
+    /// the page area (a menu, a popover, an overlay), by the layers of the
+    /// last pass and the window's own cursor position. egui's
+    /// `is_pointer_over_egui` goes by the position egui was last given,
+    /// and egui is given none while the pointer is over a page
+    /// (`egui_move`). The panels above the page are no layer of their own:
+    /// `content_region` says when the pointer is over them.
+    fn over_egui(&self) -> bool {
+        let Some(p) = self.cursor else {
+            return false;
+        };
+        let ctx = &self.egui.egui_ctx;
+        let per_point = ctx.pixels_per_point();
+        let pos = egui::pos2(p.x as f32 / per_point, p.y as f32 / per_point);
+        ctx.layer_id_at(pos)
+            .is_some_and(|layer| layer.order != egui::Order::Background)
+    }
+
     /// Who the pointer belongs to right now: the side holding a capture,
     /// otherwise whatever [`route_pointer`] decides from the position and
     /// egui's state. The side panel's header is the chrome's.
@@ -1490,7 +1513,7 @@ impl<E: Engine> BrowserWindow<E> {
             ),
             over_panel: region == Some(ContentRegion::Panel),
             content_is_egui: self.content_is_egui,
-            over_egui: self.egui.egui_ctx.is_pointer_over_egui(),
+            over_egui: self.over_egui(),
             popup_open: !self.pointer_holds().is_empty(),
         };
         route_pointer(self.capture.captured(), ctx)
@@ -1687,7 +1710,10 @@ impl<E: Engine> BrowserWindow<E> {
                 forward_to_egui = false;
                 self.file_drag.dropped(path.clone());
             }
-            WindowEvent::CursorMoved { position, .. } => {
+            WindowEvent::CursorMoved {
+                position,
+                device_id,
+            } => {
                 if self.chrome.diagnostics_open() {
                     self.pointer_counts.note_move();
                 }
@@ -1730,6 +1756,21 @@ impl<E: Engine> BrowserWindow<E> {
                             self.enter_content(view, x, y);
                         }
                         _ => self.leave_content(),
+                    }
+                    // A move over a page is the page's alone: egui would
+                    // answer each with a frame of the whole window.
+                    match egui_move(target, self.egui_has_pointer) {
+                        EguiMove::Forward => {}
+                        EguiMove::Gone => {
+                            forward_to_egui = false;
+                            self.egui_has_pointer = false;
+                            let left = WindowEvent::CursorLeft {
+                                device_id: *device_id,
+                            };
+                            let _ = self.egui.on_window_event(&self.window, &left);
+                            self.redraw_for("pointer left the chrome");
+                        }
+                        EguiMove::Nothing => forward_to_egui = false,
                     }
                 }
             }
@@ -2011,6 +2052,28 @@ impl<E: Engine> BrowserWindow<E> {
         }
 
         if forward_to_egui {
+            match event {
+                WindowEvent::CursorMoved { .. } => self.egui_has_pointer = true,
+                WindowEvent::CursorLeft { .. } => self.egui_has_pointer = false,
+                // egui-winit drops a button or a wheel it has no pointer
+                // position for, and egui was given none while the pointer
+                // was over a page: a popup opened by a key under a resting
+                // pointer, then a click.
+                WindowEvent::MouseInput { device_id, .. }
+                | WindowEvent::MouseWheel { device_id, .. }
+                    if !self.egui_has_pointer =>
+                {
+                    if let Some(position) = self.cursor {
+                        let here = WindowEvent::CursorMoved {
+                            device_id: *device_id,
+                            position,
+                        };
+                        let _ = self.egui.on_window_event(&self.window, &here);
+                        self.egui_has_pointer = true;
+                    }
+                }
+                _ => {}
+            }
             let response = self.egui.on_window_event(&self.window, event);
             if response.repaint {
                 self.window.request_redraw();
@@ -2759,6 +2822,53 @@ fn cursor_icon(cursor: Cursor) -> CursorIcon {
         Cursor::NwseResize => CursorIcon::NwseResize,
         Cursor::ZoomIn => CursorIcon::ZoomIn,
         Cursor::ZoomOut => CursorIcon::ZoomOut,
+    }
+}
+
+/// What egui is given of a pointer move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EguiMove {
+    /// The move itself: the pointer is the chrome's.
+    Forward,
+    /// Word that the pointer is gone, once, so hover states and tooltips
+    /// end: the pointer went from the chrome onto a page.
+    Gone,
+    /// Nothing: the pointer is moving over a page.
+    Nothing,
+}
+
+/// What egui is given of a move that belongs to `target`, when egui
+/// `has_pointer` (it was given a position and not told it is gone since).
+/// egui-winit asks for a frame at every move it is given, so a move over
+/// a page, which changes nothing the chrome draws, is kept from it.
+fn egui_move(target: PointerTarget, has_pointer: bool) -> EguiMove {
+    match (target, has_pointer) {
+        (PointerTarget::Egui, _) => EguiMove::Forward,
+        (_, true) => EguiMove::Gone,
+        (_, false) => EguiMove::Nothing,
+    }
+}
+
+#[cfg(test)]
+mod egui_move_tests {
+    use super::*;
+
+    #[test]
+    fn a_move_over_the_chrome_is_eguis_whatever_it_knew() {
+        assert_eq!(egui_move(PointerTarget::Egui, true), EguiMove::Forward);
+        assert_eq!(egui_move(PointerTarget::Egui, false), EguiMove::Forward);
+    }
+
+    #[test]
+    fn the_first_move_onto_a_page_or_a_panel_tells_egui_the_pointer_is_gone() {
+        assert_eq!(egui_move(PointerTarget::Page, true), EguiMove::Gone);
+        assert_eq!(egui_move(PointerTarget::Panel, true), EguiMove::Gone);
+    }
+
+    #[test]
+    fn further_moves_over_a_page_or_a_panel_reach_egui_not_at_all() {
+        assert_eq!(egui_move(PointerTarget::Page, false), EguiMove::Nothing);
+        assert_eq!(egui_move(PointerTarget::Panel, false), EguiMove::Nothing);
     }
 }
 

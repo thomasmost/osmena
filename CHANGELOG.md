@@ -59,6 +59,17 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Changed
 
+- A pointer move over a page no longer draws a frame of the window. The
+  browser window gives egui a move only when the pointer is the chrome's
+  (`egui_move` in `window.rs`); on the way from the chrome onto a page
+  egui is told once that the pointer is gone, so hover states and tooltips
+  end. Whether the pointer is over a menu or an overlay drawn over the page
+  is now judged from the window's own cursor position and the layers of
+  the last pass (`BrowserWindow::over_egui`), not from the position egui
+  was last given. A click or a wheel turn that reaches the chrome with no
+  move before it (a popup opened by a key under a resting pointer) gives
+  egui the pointer's position first.
+
 - The "Memory saved" chip of a tab that slept and was woken is drawn in
   the profile's accent: its label, a one-pixel edge and a light wash
   over the toolbar. It was a small grey label on a 6% fill, the zoom
