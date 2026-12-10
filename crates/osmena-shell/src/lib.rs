@@ -39,6 +39,7 @@ mod page;
 mod pinch;
 pub mod process;
 mod profiles;
+mod pump_gate;
 // The chrome's software rasteriser, compiled into this crate's tests as
 // well so the settings window has sheets of its own (`settings_window`'s
 // `sheet_…` tests): one file, two crates, since a test-only module is

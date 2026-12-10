@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -102,15 +103,40 @@ pub enum AppEvent {
     Typed(String),
 }
 
-pub(crate) struct WinitWaker(pub(crate) Mutex<EventLoopProxy<AppEvent>>);
+/// The engines' waker. At most one `AppEvent::Wake` is in the event
+/// loop's queue at a time: an engine may ask hundreds of times a second,
+/// and each ask is the same ask until the shell has taken the one queued
+/// (`taken`, as the wake is handled).
+pub(crate) struct WinitWaker {
+    proxy: Mutex<EventLoopProxy<AppEvent>>,
+    queued: AtomicBool,
+}
+
+impl WinitWaker {
+    pub(crate) fn new(proxy: EventLoopProxy<AppEvent>) -> WinitWaker {
+        WinitWaker {
+            proxy: Mutex::new(proxy),
+            queued: AtomicBool::new(false),
+        }
+    }
+
+    /// The queued wake was taken off the queue: the next ask sends one.
+    pub(crate) fn taken(&self) {
+        self.queued.store(false, Ordering::SeqCst);
+    }
+}
 
 impl Waker for WinitWaker {
     fn wake(&self) {
+        if self.queued.swap(true, Ordering::SeqCst) {
+            return;
+        }
         let proxy = self
-            .0
+            .proxy
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Err(e) = proxy.send_event(AppEvent::Wake) {
+            self.queued.store(false, Ordering::SeqCst);
             log::warn!("failed to wake the event loop: {e}");
         }
     }

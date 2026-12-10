@@ -5,7 +5,7 @@ model, the egui chrome, and the winit application, generic over an engine
 trait. The browsers are separate repositories that depend on these crates by
 git revision. `README.md` has the crate table and the engine contract.
 
-_Last updated: 2026-12-10 (a touchpad's pinch magnifies about the pointer where the engine can: `EngineInput::Pinch`, `EngineInfo::pinch_zoom`, `pinch::magnification`; see the status section "the pinch"; before that, the same day, a performance round on the branch
+_Last updated: 2026-12-10 (an engine's wake is served once a pass of the event loop: `pump_gate.rs`, `WinitWaker` keeps one wake queued; see the convention "An engine's wake is served once a pass" and the status section "the passkey dialog's freeze"; before that, the same day, a touchpad's pinch magnifies about the pointer where the engine can: `EngineInput::Pinch`, `EngineInfo::pinch_zoom`, `pinch::magnification`; see the status section "the pinch"; before that, the same day, a performance round on the branch
 `render-perf`: a pointer move over a page draws no frame, the swap no
 longer waits for the refresh and `repaint::FramePace` paces frames, the
 session and the history are written by `saver.rs`'s thread,
@@ -991,6 +991,17 @@ No engine is needed; the workspace builds in under a minute.
   `TextEdit` inserts only after an `Enabled` at the same caret), the
   active page as `EngineInput::ImeCommit`, so an engine must accept a
   commit with no composition open. The hook never swallows a message.
+- **An engine's wake is served once a pass.** `AppEvent::Wake` (the
+  engines' `Waker`, `app::WinitWaker`, which keeps at most one in the
+  queue) pumps the engines only if nothing pumped them yet in this pass
+  of the event loop (`pump_gate::PumpGate`); a later one is owed, and
+  `Shell::about_to_wait` sends one wake for it. On macOS winit drains
+  user events with `try_iter`, which takes every event sent during the
+  drain, so a wake served every time it arrives lets an engine that asks
+  again from inside its spin keep the drain, and the system's input and
+  frames, waiting for ever. A pump for a window's event, a menu pick or
+  a relaunch still runs and counts for the pass. Do not serve a wake
+  from anywhere but that arm.
 - **egui's repaint requests go through `repaint::RepaintSchedule`.** A
   due request becomes `request_redraw`, a delayed one (caret blink,
   tooltip) the event loop's `WaitUntil`, set in `Shell::about_to_wait`.
@@ -1189,6 +1200,48 @@ No engine is needed; the workspace builds in under a minute.
 - Commit to `main` unless asked for a branch. Conventional Commits.
 - The browsers' own docs (`README.md`, `CLAUDE.md`) describe what each one
   adds; the shared behaviour is documented here only.
+
+## Status and handoff (2026-12-10, the passkey dialog's freeze)
+
+The owner's report: a click on Schwab's passkey sign-in froze the whole
+browser, not only the tab. Nautilus's run log had stalls of 3 to 72 s and
+two hangs, all "in pump/engine.spin"; a sample of the hung process showed
+the main thread in Chromium's message pump doing ordinary work, again and
+again, not one stuck task. Reproduced on a local page calling
+`navigator.credentials.get` with a user gesture (Nautilus's test control):
+while Chromium's own passkey dialog is up, Chromium asks for immediate work
+about 200 times a second; each ask was an `AppEvent::Wake`, each wake a
+spin of every profile's engine (about 10 ms), and winit's macOS drain
+(`map_user_event`, `try_iter`) took the wakes sent during the drain too,
+so it never returned to AppKit: no input, no frame, beats late.
+
+What changed: `pump_gate.rs` (new, pure, five tests, among them a drain
+whose every pump sends another wake), `Shell::user_event`'s `Wake` arm,
+`Shell::pump` (counts), `Shell::about_to_wait` (sends the owed wake), and
+`WinitWaker` (`app.rs`) with a `queued` flag cleared by `taken`. No trait,
+command or setting changed: a browser only moves its pins.
+
+Verified: `cargo fmt --all --check`; clippy with `-D warnings` with and
+without `osmena-shell/test-hooks`; `cargo test --workspace --features
+osmena-engine/glutin`, rebased on the pinch (`945b71a`): osmena-core
+414, osmena-chrome 355 (8 ignored), osmena-shell 394 (4 ignored),
+osmena-engine 10, osmena-xtask 6; with `test-hooks` osmena-shell 409. In
+Nautilus's `test-hooks` bundle built against this change before the
+rebase, the same repro: Chromium still asked about 200 times a
+second and was spun about 98 times a second, and the run log had no stall
+and no hang while the dialog was up (before the fix, the same run had
+stalls of 2.4 to 5.1 s); pointer moves over the window reached it during
+the dialog.
+
+Not verified: by hand in a real window (a click or a key while the dialog
+is up); Windows, whose winit drain differs; `WinitWaker`'s coalescing by a
+unit test (it needs an event loop); Paladin.
+
+Left, and known: while such a flood lasts the main thread is still busy
+about 100 % (a spin is Chromium's 10 ms slice), so the browser is slower,
+not frozen; with several profiles a pump spins each, so a pass costs that
+many slices. An engine call that blocks for long still freezes the shell:
+the engine runs on the main thread.
 
 ## Status and handoff (2026-12-10, the pinch)
 

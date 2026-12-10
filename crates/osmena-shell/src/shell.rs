@@ -34,6 +34,7 @@ use crate::diagnostics::{self, PanicNote};
 use crate::instance::{Primary, Relaunch};
 use crate::load::{self, Opened};
 use crate::profiles;
+use crate::pump_gate::PumpGate;
 use crate::repaint;
 use crate::update::Updater;
 
@@ -115,6 +116,8 @@ pub(crate) struct Shell<E: Engine> {
     waiting: Vec<Fault>,
     /// When the snapshot was last published to the recorder.
     published: Option<Instant>,
+    /// At most one pump a pass for an engine's wake (`pump_gate.rs`).
+    pump_gate: PumpGate,
 }
 
 impl<E: Engine> Shell<E> {
@@ -167,7 +170,7 @@ impl<E: Engine> Shell<E> {
                 open: Rc::new(RefCell::new(BTreeSet::new())),
                 retired: Rc::new(RefCell::new(BTreeSet::new())),
             },
-            waker: Arc::new(WinitWaker(Mutex::new(event_loop.create_proxy()))),
+            waker: Arc::new(WinitWaker::new(event_loop.create_proxy())),
             first: Some(first),
             startup,
             menu_bar: native_menu::MenuBar::default(),
@@ -184,6 +187,7 @@ impl<E: Engine> Shell<E> {
             faults: Faults::default(),
             waiting: Vec::new(),
             published: None,
+            pump_gate: PumpGate::default(),
         }
     }
 
@@ -645,6 +649,7 @@ impl<E: Engine> Shell<E> {
 
     /// Spin every engine and fold its events into its profile's model.
     fn pump(&mut self, event_loop: &ActiveEventLoop) {
+        self.pump_gate.pumped();
         let now = Instant::now();
         for app in &mut self.profiles {
             if !app.is_exiting() {
@@ -824,7 +829,12 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
             return;
         }
         match event {
-            AppEvent::Wake => self.pump(event_loop),
+            AppEvent::Wake => {
+                self.waker.taken();
+                if self.pump_gate.wake() {
+                    self.pump(event_loop);
+                }
+            }
             AppEvent::Menu => {
                 self.menu_picks(event_loop);
                 self.pump(event_loop);
@@ -951,6 +961,11 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
             Some(at) => ControlFlow::WaitUntil(at),
             None => ControlFlow::Wait,
         });
+        // A wake the engines were owed in this pass is served in the
+        // next, after the system has delivered what it holds.
+        if self.pump_gate.pass_ended() {
+            self.waker.wake();
+        }
     }
 
     /// Runs on every exit path, including macOS `terminate:` from the

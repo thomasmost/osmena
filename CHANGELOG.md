@@ -57,6 +57,17 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Fixed
 
+- An engine that asks for turns faster than it can take them no longer
+  freezes the whole browser. On macOS winit hands over every user event
+  sent while it drains them, so a spin that asked for another turn kept
+  the drain going and no click, key or frame got through (an engine's own
+  native dialog, a passkey prompt, froze every window, and the watchdog
+  recorded stalls and hangs "in pump/engine.spin"). Now the
+  engines are pumped at most once a pass of the event loop for a wake
+  (`pump_gate.rs`); a wake that comes after is served in the next pass,
+  after the system has delivered its input. The engines' `Waker` also
+  keeps at most one wake in the queue. No trait changed.
+
 - `scrub` reduces a `data:` or `javascript:` address to its scheme: the
   token at a word start, followed by a character that is not white
   space, is kept with its colon and the rest of its line is replaced by
