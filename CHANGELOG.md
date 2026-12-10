@@ -6,6 +6,10 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Added
 
+- `osmena_engine::glow`: the crate re-exports the `glow` it is built
+  against, so an engine that answers `TabHost::paint_page` with a
+  `PagePaint::Blit` names the GL context type the shell hands its blit
+  without a dependency of its own to keep in step.
 - Tab sleeping, in the model and the contract. `Command::SleepTab(tab)` is
   refused with no action for a tab that must stay awake (the tab on show;
   deferred, warming, crashed, blocked or unresponsive; capturing; showing

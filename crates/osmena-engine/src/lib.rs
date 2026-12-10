@@ -25,6 +25,9 @@ use raw_window_handle::{DisplayHandle, WindowHandle};
 use url::Url;
 
 pub use dpi::PhysicalSize;
+// An engine that paints with `PagePaint::Blit` is handed this crate's GL
+// context type, and must build against the same `glow`.
+pub use glow;
 pub use keyboard_types;
 pub use raw_window_handle;
 
