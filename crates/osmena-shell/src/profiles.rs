@@ -454,6 +454,7 @@ mod tests {
         page_tools: PageTools::NONE,
         profiles_in_process: false,
         unhandled_keys: false,
+        pinch_zoom: false,
     };
 
     #[test]

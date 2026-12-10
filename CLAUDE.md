@@ -5,7 +5,7 @@ model, the egui chrome, and the winit application, generic over an engine
 trait. The browsers are separate repositories that depend on these crates by
 git revision. `README.md` has the crate table and the engine contract.
 
-_Last updated: 2026-12-10 (a performance round on the branch
+_Last updated: 2026-12-10 (a touchpad's pinch magnifies about the pointer where the engine can: `EngineInput::Pinch`, `EngineInfo::pinch_zoom`, `pinch::magnification`; see the status section "the pinch"; before that, the same day, a performance round on the branch
 `render-perf`: a pointer move over a page draws no frame, the swap no
 longer waits for the refresh and `repaint::FramePace` paces frames, the
 session and the history are written by `saver.rs`'s thread,
@@ -444,7 +444,13 @@ No engine is needed; the workspace builds in under a minute.
   a notch at a time, and a touchpad's pinch the same way (`pinch.rs`:
   on Windows the wheel message's own Ctrl flag, noted by the message
   hook because winit does not pass it on; on macOS winit's
-  `PinchGesture`, a step per `PINCH_STEP`). The settings window's default goes through
+  `PinchGesture`, a step per `PINCH_STEP`), unless the engine can
+  magnify a page about a point (`EngineInfo::pinch_zoom`): then the
+  macOS gesture is the engine's, sent as `EngineInput::Pinch` with the
+  pointer's place and half the system's magnification
+  (`pinch::magnification`, `PINCH_GAIN`), and is no part of the model's
+  zoom: not per site, not kept, not in the chip. The Windows wheel with
+  Ctrl still steps the model's zoom on every engine. The settings window's default goes through
   `command::apply_default_zoom`.
 - **Blocked sites are the model's list; the engine refuses, the chrome
   reminds.** `Browser::blocked` (`BlockedSites`, `blocked.toml`) is a
@@ -1183,6 +1189,27 @@ No engine is needed; the workspace builds in under a minute.
 - Commit to `main` unless asked for a branch. Conventional Commits.
 - The browsers' own docs (`README.md`, `CLAUDE.md`) describe what each one
   adds; the shared behaviour is documented here only.
+
+## Status and handoff (2026-12-10, the pinch)
+
+The owner's report: zoom is about twice too sensitive, and zooms on the
+middle of the page, not where the pointer is. Read as the touchpad's
+pinch, which stepped the model's zoom (a new layout, which knows no
+point). Now an engine that can is sent the gesture (the zoom
+convention; Nautilus's handoff of this date has how Chromium is made to
+do it). `input.rs` (`EngineInput::Pinch`), `brand.rs`
+(`EngineInfo::pinch_zoom`), `pinch.rs` (`magnification`, `PINCH_GAIN`,
+`PINCH_STEP` doubled), `window.rs` (the `PinchGesture` arm). Made on
+the branch `pinch-zoom` in the `render-perf` worktree and pushed to
+`main` on the owner's word the same day.
+
+Verified: fmt, clippy with `-D warnings`, tests (shell 404, the others
+as before). The shell's arm itself has no test and was not run: no
+gesture can be scripted here; Nautilus's scripted run starts at the
+engine's input. Not verified: a real pinch, so the gain by feel (0.5 is
+the owner's "about 2x", not a measurement); a pinch over a side panel;
+Windows, unchanged by design; Paladin, which needs `pinch_zoom: false`
+in its `INFO` when its pin moves.
 
 ## Status and handoff (2026-12-10, a performance round)
 

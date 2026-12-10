@@ -6,6 +6,13 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Added
 
+- A touchpad's pinch can magnify the page about the pointer.
+  `EngineInfo::pinch_zoom` (new field, so an `EngineInfo` literal needs
+  it; `false` keeps today's behaviour) says the engine can, and the
+  shell then sends the macOS gesture to the view under the pointer as
+  `EngineInput::Pinch { factor, x, y }` and leaves the model's zoom
+  alone. The factor is half of what the system reports
+  (`pinch::PINCH_GAIN`).
 - `osmena_engine::glow`: the crate re-exports the `glow` it is built
   against, so an engine that answers `TabHost::paint_page` with a
   `PagePaint::Blit` names the GL context type the shell hands its blit
@@ -63,6 +70,9 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Changed
 
+- For an engine without `pinch_zoom`, a pinch needs twice the travel for
+  a zoom step (`PINCH_STEP` 0.30, from 0.15): the owner found it about
+  twice too sensitive.
 - The address bar's and the Launch Panel's matches are worked out when
   the typing, the history or the bookmarks change, not on every frame the
   list is drawn: `osmena_core::SuggestionCache` keeps them by the query,

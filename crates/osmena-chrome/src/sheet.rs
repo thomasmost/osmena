@@ -60,6 +60,7 @@ static ENGINE: EngineInfo = EngineInfo {
     page_tools: PageTools::ALL,
     profiles_in_process: false,
     unhandled_keys: false,
+    pinch_zoom: false,
 };
 
 /// Where the sheets are written.

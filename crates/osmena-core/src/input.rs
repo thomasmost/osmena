@@ -66,6 +66,17 @@ pub enum EngineInput {
         y: f32,
         modifiers: Modifiers,
     },
+    /// Two fingers spread or pinched on a touchpad with the pointer at
+    /// `(x, y)`: magnify the page's picture by `factor` (above 1 larger,
+    /// below 1 smaller) about that point, without laying the page out
+    /// again. Sent only to an engine whose `EngineInfo::pinch_zoom` is
+    /// true; the magnification is the engine's to keep and to bound, and
+    /// is no part of the model's zoom.
+    Pinch {
+        factor: f64,
+        x: f32,
+        y: f32,
+    },
     Key(KeyInput),
     ImeStart,
     ImePreedit(String),

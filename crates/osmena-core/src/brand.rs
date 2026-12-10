@@ -190,6 +190,12 @@ pub struct EngineInfo {
     /// on that word. An engine that cannot say gets no such key: the
     /// command runs at once and the page never sees it, as before.
     pub unhandled_keys: bool,
+    /// Whether the engine can magnify a page about a point
+    /// (`EngineInput::Pinch`), as a browser does for a touchpad's pinch.
+    /// The shell then sends a pinch gesture there and leaves the model's
+    /// zoom alone; for an engine that cannot, the gesture steps the
+    /// model's zoom, which knows no point.
+    pub pinch_zoom: bool,
 }
 
 #[cfg(test)]
@@ -225,6 +231,7 @@ pub(crate) mod test_support {
         page_tools: PageTools::ALL,
         profiles_in_process: false,
         unhandled_keys: false,
+        pinch_zoom: false,
     };
 }
 

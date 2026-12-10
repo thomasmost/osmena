@@ -1881,10 +1881,11 @@ impl<E: Engine> BrowserWindow<E> {
                     }
                 }
             }
-            // Two fingers spread or pinched on a macOS touchpad: the
-            // page under the pointer zooms a step for every
-            // `PINCH_STEP` of magnification. Never egui's: it would
-            // scale the whole chrome.
+            // Two fingers spread or pinched on a macOS touchpad: an
+            // engine that can magnifies the page about the pointer;
+            // otherwise the page under the pointer zooms a step for
+            // every `PINCH_STEP` of magnification. Never egui's: it
+            // would scale the whole chrome.
             WindowEvent::PinchGesture { delta, phase, .. } => {
                 forward_to_egui = false;
                 if matches!(phase, TouchPhase::Started) {
@@ -1894,8 +1895,16 @@ impl<E: Engine> BrowserWindow<E> {
                 if target == PointerTarget::Page
                     && let Some(tab) = self.pointer_view(browser, active, target)
                 {
-                    let steps = self.zoom_pinch.add(*delta, crate::pinch::PINCH_STEP);
-                    push_zoom(&mut commands, tab, steps);
+                    if self.engine_info.pinch_zoom {
+                        if let (Some(factor), Some((x, y))) =
+                            (crate::pinch::magnification(*delta), self.view_point(target))
+                        {
+                            self.host.input(tab, EngineInput::Pinch { factor, x, y });
+                        }
+                    } else {
+                        let steps = self.zoom_pinch.add(*delta, crate::pinch::PINCH_STEP);
+                        push_zoom(&mut commands, tab, steps);
+                    }
                 }
                 if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
                     self.zoom_pinch.reset();

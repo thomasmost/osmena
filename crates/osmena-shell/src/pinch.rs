@@ -13,10 +13,14 @@
 //! window reads it while it handles the wheel event winit makes of the
 //! same message ([`wheel_has_control`]).
 //!
-//! Either way the outcome is the model's zoom, a step at a time
-//! ([`ZoomSteps`]), the same as Ctrl and a real wheel: per site, kept,
-//! and shown in the address bar's chip. It is not Chromium's own pinch,
-//! which magnifies the picture without laying the page out again.
+//! What the gesture does depends on the engine. One that can magnify a
+//! page about a point (`EngineInfo::pinch_zoom`) is sent the macOS
+//! gesture as `EngineInput::Pinch` with the pointer's place
+//! ([`magnification`]): the picture grows under the fingers, the page is
+//! not laid out again, and the model's zoom is untouched. For any other
+//! engine, and for the Windows wheel with Ctrl, the outcome is the
+//! model's zoom, a step at a time ([`ZoomSteps`]), the same as Ctrl and
+//! a real wheel: per site, kept, and shown in the address bar's chip.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -27,7 +31,20 @@ const MK_CONTROL: usize = 0x0008;
 
 /// How much magnification, as winit reports it on macOS (a fraction:
 /// 0.1 is ten per cent larger), makes one zoom step.
-pub(crate) const PINCH_STEP: f64 = 0.15;
+pub(crate) const PINCH_STEP: f64 = 0.30;
+
+/// How much of the gesture's magnification a page is magnified by. At 1
+/// the picture follows the fingers as the system reports them, which the
+/// owner found about twice too fast (2026-12-10).
+pub(crate) const PINCH_GAIN: f64 = 0.5;
+
+/// The factor to magnify a page by for a pinch `delta` as winit reports
+/// it on macOS (a fraction: 0.1 is ten per cent larger). `None` for a
+/// delta that is no number or would turn the picture inside out.
+pub(crate) fn magnification(delta: f64) -> Option<f64> {
+    let factor = 1.0 + delta * PINCH_GAIN;
+    (factor.is_finite() && factor > 0.1).then_some(factor)
+}
 
 /// Whether the wheel message being dispatched carries Ctrl. One event
 /// loop, one thread: the hook writes it just before winit handles the
@@ -118,15 +135,28 @@ mod tests {
     }
 
     #[test]
+    fn a_pinch_magnifies_by_half_of_what_the_system_reports() {
+        assert_eq!(magnification(0.0), Some(1.0));
+        assert_eq!(magnification(0.1), Some(1.05));
+        assert_eq!(magnification(-0.1), Some(0.95));
+        // What is no number, or would shrink the page to nothing or
+        // past it, magnifies nothing.
+        assert_eq!(magnification(f64::NAN), None);
+        assert_eq!(magnification(f64::INFINITY), None);
+        assert_eq!(magnification(-2.0), None);
+        assert_eq!(magnification(-4.0), None);
+    }
+
+    #[test]
     fn travel_adds_up_to_steps_and_keeps_the_rest() {
         let mut zoom = ZoomSteps::default();
         // Small pinch deltas: nothing until they make a step.
-        assert_eq!(zoom.add(0.06, PINCH_STEP), 0);
-        assert_eq!(zoom.add(0.06, PINCH_STEP), 0);
-        assert_eq!(zoom.add(0.06, PINCH_STEP), 1);
+        assert_eq!(zoom.add(0.4 * PINCH_STEP, PINCH_STEP), 0);
+        assert_eq!(zoom.add(0.4 * PINCH_STEP, PINCH_STEP), 0);
+        assert_eq!(zoom.add(0.4 * PINCH_STEP, PINCH_STEP), 1);
         // The other way, past what was left over.
-        assert_eq!(zoom.add(-0.10, PINCH_STEP), 0);
-        assert_eq!(zoom.add(-0.10, PINCH_STEP), -1);
+        assert_eq!(zoom.add(-0.7 * PINCH_STEP, PINCH_STEP), 0);
+        assert_eq!(zoom.add(-0.7 * PINCH_STEP, PINCH_STEP), -1);
         // A big notch of the wheel makes several at once.
         let mut zoom = ZoomSteps::default();
         assert_eq!(zoom.add(250.0, 100.0), 2);

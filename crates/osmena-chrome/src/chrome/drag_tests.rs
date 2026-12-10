@@ -51,6 +51,7 @@ static ENGINE: EngineInfo = EngineInfo {
     page_tools: PageTools::ALL,
     profiles_in_process: false,
     unhandled_keys: false,
+    pinch_zoom: false,
 };
 
 const SIZE: Vec2 = Vec2::new(900.0, 600.0);
