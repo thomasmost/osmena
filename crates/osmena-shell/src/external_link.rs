@@ -12,6 +12,9 @@ const OPEN: &str = "Open";
 const CANCEL: &str = "Cancel";
 
 /// What the system says about `link` before anyone is asked.
+// Only macOS names the application or says there is none; elsewhere the
+// answer is always `Unknown`, and the other two are never made.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum Handler {
     /// It opens such links with the application of this name.
     Named(String),
