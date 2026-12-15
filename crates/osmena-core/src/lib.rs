@@ -19,6 +19,7 @@ pub mod diagnostics;
 pub mod download;
 pub mod event;
 pub mod extension;
+pub mod external;
 pub mod history;
 pub mod input;
 pub mod keymap;
@@ -57,6 +58,7 @@ pub use extension::{
     InstalledExtension, InstalledExtensions, InstalledExtensionsError, ShortcutVerdict,
     ShortcutsOff, SidePanel, shortcut_verdict,
 };
+pub use external::{ExternalAnswer, ExternalAnswers};
 pub use history::{History, HistoryEntry, HistoryError};
 pub use input::{ButtonAction, EngineInput, KeyInput, MouseButton};
 pub use keymap::{ChordParseError, CommandKind, KeyChord, Keymap, KeymapError, Platform};

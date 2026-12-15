@@ -30,6 +30,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use crate::clipboard;
 use crate::default_browser;
 use crate::diagnostics::{self, ReportParts, lines};
+use crate::external_link;
 use crate::favicons::FaviconCache;
 use crate::launch::LaunchFetcher;
 use crate::load::Opened;
@@ -2032,6 +2033,59 @@ impl<E: Engine> ProfileApp<E> {
                     event_loop,
                 );
             }
+            EngineAction::AskExternalLink { window, tab, url } => {
+                // The scheme alone is logged: the rest of such a link is
+                // what the page composed (a meeting's password, say).
+                let scheme = url.scheme().to_string();
+                let Some(page) = self.browser.tab(tab).map(|t| t.url.clone()) else {
+                    return;
+                };
+                let app = match external_link::handler(&url) {
+                    external_link::Handler::None => {
+                        log::info!("tab {}: no application opens {scheme}: links", tab.0);
+                        self.run_commands(
+                            vec![Command::AnswerExternalLink {
+                                tab,
+                                url,
+                                allow: false,
+                            }],
+                            event_loop,
+                        );
+                        return;
+                    }
+                    external_link::Handler::Named(name) => Some(name),
+                    external_link::Handler::Unknown => None,
+                };
+                let source = self.source();
+                let parent = self.window_for_core_id(window).map(|w| w.native());
+                diagnostics::journal(&source, "dialog open (link for another application)");
+                let allow = {
+                    let _phase = diagnostics::enter_modal("dialog");
+                    external_link::ask(parent, &page, &url, app.as_deref())
+                };
+                diagnostics::journal(
+                    &source,
+                    format!(
+                        "dialog closed (link for another application): {}",
+                        if allow { "opened" } else { "refused" }
+                    ),
+                );
+                log::info!(
+                    "tab {}: a {scheme}: link {}",
+                    tab.0,
+                    if allow { "opened" } else { "refused" }
+                );
+                self.after_dialog("after the link question");
+                self.run_commands(
+                    vec![Command::AnswerExternalLink { tab, url, allow }],
+                    event_loop,
+                );
+            }
+            EngineAction::OpenExternal(url) => {
+                if let Err(e) = external_link::open(&url) {
+                    log::warn!("could not open a {}: link: {e}", url.scheme());
+                }
+            }
             EngineAction::AnswerMediaAccess {
                 tab,
                 request,
@@ -2725,6 +2779,7 @@ fn tab_of(event: &EngineEvent) -> Option<TabId> {
         | EngineEvent::TabUnresponsive { tab, .. }
         | EngineEvent::NavigationBlocked { tab, .. }
         | EngineEvent::MediaAccessRequested { tab, .. }
+        | EngineEvent::ExternalLinkRequested { tab, .. }
         | EngineEvent::SleepAnswer { tab, .. }
         | EngineEvent::MediaCaptureChanged { tab, .. }
         | EngineEvent::FrameReady(tab)

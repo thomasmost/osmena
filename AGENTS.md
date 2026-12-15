@@ -5,7 +5,7 @@ model, the egui chrome, and the winit application, generic over an engine
 trait. The browsers are separate repositories that depend on these crates by
 git revision. `README.md` has the crate table and the engine contract.
 
-_Last updated: 2026-12-10 (an engine's wake is served once a pass of the event loop: `pump_gate.rs`, `WinitWaker` keeps one wake queued; see the convention "An engine's wake is served once a pass" and the status section "the passkey dialog's freeze"; before that, the same day, a touchpad's pinch magnifies about the pointer where the engine can: `EngineInput::Pinch`, `EngineInfo::pinch_zoom`, `pinch::magnification`; see the status section "the pinch"; before that, the same day, a performance round on the branch
+_Last updated: 2026-12-15 (links for another application: `EngineEvent::ExternalLinkRequested`, `EngineAction::AskExternalLink` and `OpenExternal`, `Command::AnswerExternalLink`, `Tab::external`, `osmena_core::external`, the shell's `external_link.rs`; see the convention "A link for another application is the user's to open"; before that 2026-12-10, an engine's wake is served once a pass of the event loop: `pump_gate.rs`, `WinitWaker` keeps one wake queued; see the convention "An engine's wake is served once a pass" and the status section "the passkey dialog's freeze"; before that, the same day, a touchpad's pinch magnifies about the pointer where the engine can: `EngineInput::Pinch`, `EngineInfo::pinch_zoom`, `pinch::magnification`; see the status section "the pinch"; before that, the same day, a performance round on the branch
 `render-perf`: a pointer move over a page draws no frame, the swap no
 longer waits for the refresh and `repaint::FramePace` paces frames, the
 session and the history are written by `saver.rs`'s thread,
@@ -527,6 +527,24 @@ No engine is needed; the workspace builds in under a minute.
   native menu it blocks the event loop while it is up. The words are
   `MediaRequest::question`, tested in core; nothing in a test shows
   the dialog.
+- **A link for another application is the user's to open.** An engine
+  refuses a navigation to a scheme it does not show and reports
+  `EngineEvent::ExternalLinkRequested`. `apply` (`external_link` in
+  `event.rs`) drops it for a warming tab or a web scheme
+  (`external::is_external`), opens it at once where `Tab::external` says
+  the scheme was allowed for the tab's address, drops it where it was
+  refused or is being asked, and otherwise sets `Asking` and answers
+  `EngineAction::AskExternalLink`. The shell (`external_link.rs`) asks the
+  system which application opens the link (`Handler`: on macOS its
+  bundle's name, or none, which refuses with no dialog; elsewhere
+  unknown), asks in `rfd`'s dialog as the microphone question does, and
+  runs `Command::AnswerExternalLink`; `dispatch` records the answer only
+  while the question is still `Asking` and answers
+  `EngineAction::OpenExternal`, which the shell hands to the system.
+  `UrlChanged` to another address clears `Tab::external`. Nothing records
+  more of such a link than its scheme: its query is the page's (a
+  meeting's password). Tests: `external.rs`, the link tests of `event.rs`,
+  `external_link::tests`.
 - **The strip keeps three things out of the tabs' reach.** The tabs
   scroll in what `tabs_room` leaves: the "+" stands outside the scroll
   area, straight after it, and on a frameless window at least
@@ -1200,6 +1218,32 @@ No engine is needed; the workspace builds in under a minute.
 - Commit to `main` unless asked for a branch. Conventional Commits.
 - The browsers' own docs (`README.md`, `CLAUDE.md`) describe what each one
   adds; the shared behaviour is documented here only.
+
+## Status and handoff (2026-12-15, links for another application)
+
+The owner's report, twice: Zoom links do not open in Nautilus, and the tab
+shows an error page. The convention "A link for another application is the
+user's to open" says what was built: `osmena_core::external`,
+`EngineEvent::ExternalLinkRequested`, `EngineAction::AskExternalLink` and
+`OpenExternal`, `Command::AnswerExternalLink`, `Tab::external`, and the
+shell's `external_link.rs`. It was written on 2026-12-09 and left
+uncommitted in this checkout while other work was pushed, so no browser
+pinned it; on 2026-12-15 it was rebased onto `main` (the code applied
+cleanly) and run.
+
+Verified on the rebased tree: `cargo fmt --all --check`; clippy with `-D
+warnings` with and without `osmena-shell/test-hooks`; `cargo test
+--workspace --features osmena-engine/glutin`: osmena-core 422 passed,
+osmena-chrome 355 passed and 8 ignored, osmena-shell 395 passed and 4
+ignored (410 with `test-hooks`), osmena-engine 10, osmena-xtask 6. In
+Nautilus's bundle built against this checkout, on a scratch `--data-dir`:
+a local page going to a `zoommtg:` address was asked about in the system's
+dialog and, answered Open, logged `tab 1: a zoommtg: link opened`.
+
+Not verified: Cancel, a second ask on the same page, a scheme with no
+application, by hand; the dialog on Windows and `ShellExecuteW`, and
+`xdg-open`, which nothing here ran; Paladin, which reports no such link
+and was not built.
 
 ## Status and handoff (2026-12-10, the passkey dialog's freeze)
 

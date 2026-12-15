@@ -150,6 +150,10 @@ pub struct Tab {
     /// The microphone and the camera, while the page is using them:
     /// the strip marks the tab (`EngineEvent::MediaCaptureChanged`).
     pub capture: crate::media::MediaCapture,
+    /// What the user said about the links for another application this
+    /// tab's page asked to open, by scheme (`crate::external`). Cleared
+    /// when the tab's address changes.
+    pub external: crate::external::ExternalAnswers,
 }
 
 impl Tab {
@@ -175,6 +179,7 @@ impl Tab {
             blocked: None,
             panel: None,
             capture: crate::media::MediaCapture::default(),
+            external: crate::external::ExternalAnswers::default(),
         }
     }
 

@@ -6,6 +6,23 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Added
 
+- Links for another application (`zoommtg:`, `zoomus:`, `mailto:`,
+  `msteams:`). An engine that refuses a navigation to a scheme no browser
+  shows reports `EngineEvent::ExternalLinkRequested { tab, url }`; `apply`
+  answers `EngineAction::AskExternalLink { window, tab, url }`, which the
+  shell turns into a dialog of the system's naming the application
+  (macOS: "Open Zoom?", with Open and Cancel; Yes and No elsewhere), and the
+  answer is `Command::AnswerExternalLink`, whose `dispatch` emits
+  `EngineAction::OpenExternal(url)` for the shell to hand to the system
+  (`NSWorkspace` on macOS, `ShellExecuteW` on Windows, `xdg-open`
+  elsewhere). The answer stands per scheme for the tab's address
+  (`Tab::external`, `ExternalAnswers`), so a page that asks twice is asked
+  about once; a scheme with no application on macOS is refused with no
+  dialog. A warming tab asks nothing, and an `http`, `https`, `file`,
+  `data`, `blob`, `about`, `javascript`, `ws`, `wss` or `view-source`
+  address is never handed over whatever the engine says
+  (`external::is_external`). Only the scheme is logged. No trait changed;
+  an engine that does not report keeps its behaviour.
 - A touchpad's pinch can magnify the page about the pointer.
   `EngineInfo::pinch_zoom` (new field, so an `EngineInfo` literal needs
   it; `false` keeps today's behaviour) says the engine can, and the

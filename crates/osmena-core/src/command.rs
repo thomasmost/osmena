@@ -473,6 +473,14 @@ pub enum Command {
         request: MediaRequest,
         allow: bool,
     },
+    /// The user's answer to `EngineAction::AskExternalLink`: whether to
+    /// hand `url` to the application the system opens it with. The answer
+    /// stands for the link's scheme until `tab`'s address changes.
+    AnswerExternalLink {
+        tab: TabId,
+        url: Url,
+        allow: bool,
+    },
     /// Close the side panel `window` shows: the active tab's, else the
     /// window's (the panel's close control).
     CloseSidePanel {
@@ -900,6 +908,17 @@ pub enum EngineAction {
         tab: TabId,
         request: MediaRequest,
     },
+    /// Ask the user, in a dialog of the system's over `window`, whether
+    /// to open `url`, a link `tab`'s page asked for, in another
+    /// application; the answer is `Command::AnswerExternalLink`, and a
+    /// dialog closed any other way is a refusal. Comes from `apply`.
+    AskExternalLink {
+        window: WindowId,
+        tab: TabId,
+        url: Url,
+    },
+    /// Hand `url` to the application the system opens its scheme with.
+    OpenExternal(Url),
     /// Answer the media request the engine reported for `tab` as
     /// `request` (`MediaRequest::id`).
     AnswerMediaAccess {
@@ -1906,6 +1925,30 @@ pub fn dispatch(browser: &mut Browser, cmd: &Command) -> Vec<EngineAction> {
                 request: request.id,
                 allow: *allow,
             }]
+        }
+        Command::AnswerExternalLink { tab, url, allow } => {
+            use crate::external::ExternalAnswer;
+            let Some(t) = browser.tab(*tab) else {
+                return Vec::new();
+            };
+            // Kept only while the question is still the page's: an answer
+            // that comes after the tab moved on opens what was asked
+            // about and remembers nothing.
+            if t.external.get(url.scheme()) == Some(ExternalAnswer::Asking) {
+                let answer = if *allow {
+                    ExternalAnswer::Allowed
+                } else {
+                    ExternalAnswer::Refused
+                };
+                if let Some(t) = browser.tab_mut(*tab) {
+                    t.external.set(url.scheme(), answer);
+                }
+            }
+            if *allow {
+                vec![EngineAction::OpenExternal(url.clone())]
+            } else {
+                Vec::new()
+            }
         }
         Command::CloseSidePanel { window } => close_shown_panel(browser, *window),
         Command::ExtensionCommand {

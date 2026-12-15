@@ -224,6 +224,11 @@ The engine contract, in `osmena-engine`:
   `EngineEvent::MediaAccessRequested` and holds open meanwhile: the
   shell asks the user in a dialog of the system's, and an origin
   allowed once is answered without asking for the rest of the run.
+  A navigation to an address no browser shows (`zoommtg:`, `mailto:`)
+  is the engine's to refuse and report as
+  `EngineEvent::ExternalLinkRequested`: the shell asks the user in a
+  dialog of the system's and hands the link to the system itself, so
+  the engine never opens another application.
   `diagnose` (defaulted to nothing) gives what the engine holds for one
   view, as `Fact`s, for a diagnostic report's snapshot; the shell calls
   it for each view in the same calls as `Engine::diagnose`: each published

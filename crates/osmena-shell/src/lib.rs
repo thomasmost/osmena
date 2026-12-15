@@ -26,6 +26,7 @@ mod boundary;
 mod clipboard;
 mod default_browser;
 pub mod diagnostics;
+mod external_link;
 mod favicons;
 mod file_drop;
 mod instance;

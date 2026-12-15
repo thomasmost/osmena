@@ -268,6 +268,16 @@ pub enum EngineEvent {
         tab: TabId,
         request: MediaRequest,
     },
+    /// A page in `tab` (its own frame or one inside it) navigated to
+    /// `url`, an address for another application (`zoommtg:`,
+    /// `mailto:`; `external::is_external`). The engine refused the
+    /// navigation, so the tab is still on its page; the model asks the
+    /// user, once per scheme for the tab's address, whether to hand the
+    /// link to the system.
+    ExternalLinkRequested {
+        tab: TabId,
+        url: Url,
+    },
     /// The engine's answer to `EngineAction::AskSleep` for `tab`. Each
     /// ask is answered at most once: exactly once, unless the tab is
     /// closed meanwhile or the same tab is asked again before the answer,
@@ -382,6 +392,9 @@ pub fn apply(browser: &mut Browser, event: &EngineEvent) -> Vec<EngineAction> {
             let level = browser.zoom.level_for(url, browser.settings.page_zoom);
             let mut actions = Vec::new();
             with_tab(browser, *tab, |t| {
+                if t.url != *url {
+                    t.external.clear();
+                }
                 t.url = url.clone();
                 // A navigation ends an ask in flight, and a woken tab's
                 // mark once its waking load is over.
@@ -612,6 +625,7 @@ pub fn apply(browser: &mut Browser, event: &EngineEvent) -> Vec<EngineAction> {
                 None => answer(false),
             }
         }
+        EngineEvent::ExternalLinkRequested { tab, url } => external_link(browser, *tab, url),
         EngineEvent::SleepAnswer { tab, verdict } => sleep_answer(browser, *tab, *verdict),
         // The engine refused a navigation to a blocked site before any
         // request: the tab shows the block page for the address it was
@@ -658,6 +672,38 @@ pub fn apply(browser: &mut Browser, event: &EngineEvent) -> Vec<EngineAction> {
             request,
         } => extension_request(browser, *token, extension, request),
     }
+}
+
+/// A page asked to open a link for another application: opened at once
+/// where the user allowed its scheme for the tab's address, dropped where
+/// they refused it or are being asked, and otherwise asked about in the
+/// tab's window. A tab nobody is looking at (a restored tab being warmed)
+/// opens nothing and asks nothing, and neither does an address a browser
+/// shows itself, whatever the engine said.
+fn external_link(browser: &mut Browser, tab: TabId, url: &Url) -> Vec<EngineAction> {
+    use crate::external::{ExternalAnswer, is_external};
+    let Some(t) = browser.tab(tab) else {
+        return Vec::new();
+    };
+    if t.warming || !is_external(url) {
+        return Vec::new();
+    }
+    match t.external.get(url.scheme()) {
+        Some(ExternalAnswer::Allowed) => return vec![EngineAction::OpenExternal(url.clone())],
+        Some(ExternalAnswer::Refused | ExternalAnswer::Asking) => return Vec::new(),
+        None => {}
+    }
+    let Some(window) = browser.window_of_tab(tab) else {
+        return Vec::new();
+    };
+    with_tab(browser, tab, |t| {
+        t.external.set(url.scheme(), ExternalAnswer::Asking);
+    });
+    vec![EngineAction::AskExternalLink {
+        window,
+        tab,
+        url: url.clone(),
+    }]
 }
 
 fn with_tab(browser: &mut Browser, tab: TabId, f: impl FnOnce(&mut Tab)) {
@@ -1320,6 +1366,162 @@ mod tests {
             microphone: true,
             camera: false,
         }
+    }
+
+    fn zoom_link() -> Url {
+        url("zoommtg://zoom.us/join?confno=1&pwd=x")
+    }
+
+    fn link_asked(b: &mut Browser, tab: TabId, link: &Url) -> Vec<EngineAction> {
+        apply(
+            b,
+            &EngineEvent::ExternalLinkRequested {
+                tab,
+                url: link.clone(),
+            },
+        )
+    }
+
+    #[test]
+    fn a_link_for_another_application_is_asked_about_once_while_the_question_is_up() {
+        let (mut b, window, tab) = one_window();
+        let link = zoom_link();
+        assert_eq!(
+            link_asked(&mut b, tab, &link),
+            vec![EngineAction::AskExternalLink {
+                window,
+                tab,
+                url: link.clone(),
+            }]
+        );
+        // The page asks again (an iframe and a script, say) before the
+        // answer: no second question.
+        assert_eq!(link_asked(&mut b, tab, &link), Vec::new());
+    }
+
+    #[test]
+    fn an_allowed_scheme_opens_without_asking_until_the_address_changes() {
+        let (mut b, _, tab) = one_window();
+        let link = zoom_link();
+        link_asked(&mut b, tab, &link);
+        assert_eq!(
+            dispatch(
+                &mut b,
+                &Command::AnswerExternalLink {
+                    tab,
+                    url: link.clone(),
+                    allow: true,
+                },
+            ),
+            vec![EngineAction::OpenExternal(link.clone())]
+        );
+        assert_eq!(
+            link_asked(&mut b, tab, &link),
+            vec![EngineAction::OpenExternal(link.clone())]
+        );
+        // Another scheme is its own question.
+        assert!(matches!(
+            link_asked(&mut b, tab, &url("mailto:a@example.com")).as_slice(),
+            [EngineAction::AskExternalLink { .. }]
+        ));
+        // The same address reported again keeps the answer; another one
+        // drops it.
+        apply(
+            &mut b,
+            &EngineEvent::UrlChanged {
+                tab,
+                url: url("https://a.example/"),
+            },
+        );
+        assert_eq!(
+            link_asked(&mut b, tab, &link),
+            vec![EngineAction::OpenExternal(link.clone())]
+        );
+        apply(
+            &mut b,
+            &EngineEvent::UrlChanged {
+                tab,
+                url: url("https://b.example/"),
+            },
+        );
+        assert!(matches!(
+            link_asked(&mut b, tab, &link).as_slice(),
+            [EngineAction::AskExternalLink { .. }]
+        ));
+    }
+
+    #[test]
+    fn a_refused_scheme_is_dropped_without_asking() {
+        let (mut b, _, tab) = one_window();
+        let link = zoom_link();
+        link_asked(&mut b, tab, &link);
+        assert_eq!(
+            dispatch(
+                &mut b,
+                &Command::AnswerExternalLink {
+                    tab,
+                    url: link.clone(),
+                    allow: false,
+                },
+            ),
+            Vec::new()
+        );
+        assert_eq!(link_asked(&mut b, tab, &link), Vec::new());
+    }
+
+    #[test]
+    fn an_answer_after_the_tab_moved_on_opens_what_was_asked_and_keeps_nothing() {
+        let (mut b, _, tab) = one_window();
+        let link = zoom_link();
+        link_asked(&mut b, tab, &link);
+        apply(
+            &mut b,
+            &EngineEvent::UrlChanged {
+                tab,
+                url: url("https://b.example/"),
+            },
+        );
+        assert_eq!(
+            dispatch(
+                &mut b,
+                &Command::AnswerExternalLink {
+                    tab,
+                    url: link.clone(),
+                    allow: true,
+                },
+            ),
+            vec![EngineAction::OpenExternal(link.clone())]
+        );
+        assert_eq!(b.tab(tab).unwrap().external, Default::default());
+    }
+
+    #[test]
+    fn a_web_address_a_warming_tab_or_a_gone_tab_asks_nothing() {
+        let (mut b, _, tab) = one_window();
+        assert_eq!(
+            link_asked(&mut b, tab, &url("https://zoom.us/j/1")),
+            Vec::new()
+        );
+        assert_eq!(
+            link_asked(&mut b, tab, &url("javascript:alert(1)")),
+            Vec::new()
+        );
+        assert_eq!(link_asked(&mut b, TabId(999), &zoom_link()), Vec::new());
+        b.tab_mut(tab).unwrap().warming = true;
+        assert_eq!(link_asked(&mut b, tab, &zoom_link()), Vec::new());
+        assert_eq!(b.tab(tab).unwrap().external, Default::default());
+        // An answer for a tab that is gone opens nothing.
+        assert_eq!(
+            dispatch(
+                &mut b,
+                &Command::AnswerExternalLink {
+                    tab: TabId(999),
+                    url: zoom_link(),
+                    allow: true,
+                },
+            ),
+            Vec::new()
+        );
     }
 
     #[test]
