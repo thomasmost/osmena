@@ -2,7 +2,9 @@
 //! in the profile (`favicons/<host>.png`) so the bookmarks bar can show
 //! a site's icon before any tab of it is open. A file is written when a
 //! page reports its icon and the one on disk is missing or a week old;
-//! the icons of bookmarked sites are read when the bookmarks change.
+//! the icons of bookmarked sites are read when the bookmarks change,
+//! and any other when the chrome wanted it and did not have it (a field
+//! completed to the site: `ChromeState::take_site_icon_misses`).
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -39,8 +41,10 @@ impl FaviconCache {
         &self.icons
     }
 
-    /// Read the icons of `hosts` that are not in memory yet.
-    pub fn preload(&mut self, hosts: impl Iterator<Item = String>) {
+    /// Read the icons of `hosts` that are not in memory yet. Says
+    /// whether any was found.
+    pub fn preload(&mut self, hosts: impl Iterator<Item = String>) -> bool {
+        let mut found = false;
         for host in hosts {
             if self.icons.contains_key(&host) || self.missing.contains(&host) {
                 continue;
@@ -48,12 +52,14 @@ impl FaviconCache {
             match read_png(&self.path_for(&host)) {
                 Some(icon) => {
                     self.icons.insert(host, icon);
+                    found = true;
                 }
                 None => {
                     self.missing.insert(host);
                 }
             }
         }
+        found
     }
 
     /// A page of `host` reported `icon`: keep it, and write it to disk
@@ -154,7 +160,12 @@ mod tests {
         // A new cache reads it back; a host without a file is remembered
         // as missing and not read again.
         let mut fresh = FaviconCache::new(dir.path().join("favicons"));
-        fresh.preload(["a.example".to_string(), "b.example".to_string()].into_iter());
+        assert!(
+            fresh.preload(["a.example".to_string(), "b.example".to_string()].into_iter()),
+            "one of the two was found"
+        );
+        // Asked again, nothing new is found: nothing to draw again for.
+        assert!(!fresh.preload(["a.example".to_string(), "b.example".to_string()].into_iter()));
         assert_eq!(fresh.icons()["a.example"], icon(16, 7));
         assert!(!fresh.icons().contains_key("b.example"));
         assert!(fresh.missing.contains("b.example"));

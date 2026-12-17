@@ -1101,6 +1101,12 @@ impl<E: Engine> BrowserWindow<E> {
         self.window.request_redraw();
     }
 
+    /// The sites whose icon the chrome wanted and was not given, since
+    /// the last call (`ChromeState::take_site_icon_misses`).
+    pub fn take_site_icon_misses(&mut self) -> Vec<String> {
+        self.chrome.take_site_icon_misses()
+    }
+
     /// Close the launcher, if it is open, with nothing opened.
     pub fn close_launcher(&mut self) {
         if self.chrome.has_launcher() {

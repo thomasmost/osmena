@@ -117,3 +117,48 @@ fn the_arrows_pick_a_match_and_come_back_to_the_completion() {
     assert_eq!(rig.state.suggest.picked, None);
     assert_eq!(rig.state.address_text, "github.com");
 }
+
+#[test]
+fn the_lead_stands_for_what_enter_opens_and_for_the_page_at_rest() {
+    let page = url("https://docs.example/guide");
+    let github = Completion {
+        suggestion: Suggestion {
+            url: url("https://github.com/"),
+            title: "GitHub".to_string(),
+            source: SuggestionSource::History,
+        },
+        text: "github.com".to_string(),
+    };
+    // At rest, whatever the field reads: the tab's own page.
+    assert_eq!(
+        address_lead("gi", Some(&github), false, &page),
+        AddressLead::Site(page.clone())
+    );
+    // Completed, while the field still reads so.
+    assert_eq!(
+        address_lead("github.com", Some(&github), true, &page),
+        AddressLead::Site(url("https://github.com/"))
+    );
+    // The typist went on past the completion: what the text is.
+    assert_eq!(
+        address_lead("gitlab.com", Some(&github), true, &page),
+        AddressLead::Site(url("https://gitlab.com/"))
+    );
+    assert_eq!(
+        address_lead("rust egui", None, true, &page),
+        AddressLead::Search
+    );
+    assert_eq!(address_lead("", None, true, &page), AddressLead::Search);
+}
+
+#[test]
+fn a_completed_sites_icon_is_asked_of_the_shell_once() {
+    let mut rig = visited();
+    // The page at rest asked for its own; that is not this test's.
+    rig.state.take_site_icon_misses();
+    type_text(&mut rig, "gi");
+    assert_eq!(rig.state.address_text, "github.com");
+    // The rig hands the chrome no icons, as a shell that has not read
+    // this one yet: the host is noted, once for all the frames.
+    assert_eq!(rig.state.take_site_icon_misses(), vec!["github.com"]);
+}

@@ -26,7 +26,7 @@ use url::Url;
 use crate::chrome::{
     ChromeContext, ChromeState, LAUNCHER_FONT_SIZE, Palette, SUGGESTION_ICON, SUGGESTION_PADDING,
     SUGGESTION_TITLE_MAX_CHARS, blend, caret_to_end, location_input_to_url, select_range,
-    site_icon_texture, step_pick, suggestion_row, truncate,
+    site_icon, step_pick, suggestion_row, truncate,
 };
 use crate::favicon;
 use crate::icons::{self, Icon};
@@ -468,10 +468,8 @@ fn paint_field_icon(
             let ppp = ui.painter().pixels_per_point();
             let px = favicon::icon_px(FIELD_ICON, ppp);
             let slot = Rect::from_center_size(c, Vec2::splat(FIELD_ICON));
-            let texture = Bookmarks::site_key(url).and_then(|host| {
-                let favicon = scene.context.site_icons.get(&host)?;
-                Some(site_icon_texture(ui, state, &host, favicon, px).id())
-            });
+            let texture = Bookmarks::site_key(url)
+                .and_then(|host| site_icon(ui, scene.context, state, &host, px));
             match texture {
                 Some(texture) => {
                     ui.painter().image(
@@ -1479,10 +1477,7 @@ fn top_sites_tile(
         ui.painter()
             .circle_filled(disc, SHORTCUT_DISC / 2.0, disc_fill);
         let icon_rect = Rect::from_center_size(disc, Vec2::splat(SHORTCUT_ICON));
-        let texture = context
-            .site_icons
-            .get(&site.host)
-            .map(|favicon| site_icon_texture(ui, state, &site.host, favicon, px).id());
+        let texture = site_icon(ui, context, state, &site.host, px);
         match texture {
             Some(texture) => {
                 ui.painter().image(

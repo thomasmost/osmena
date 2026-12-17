@@ -114,7 +114,16 @@ const POPUP_ACTION: f32 = 24.0;
 const POPUP_SMALL_ACTION: f32 = 20.0;
 /// The padding inside the address bar: a notch taller than a settings
 /// field, so the pill is as tall as the buttons beside it.
-const ADDRESS_MARGIN: Margin = Margin::symmetric(12, 7);
+const ADDRESS_MARGIN: Margin = Margin {
+    left: (ADDRESS_LEAD_INSET + FAVICON_SIZE + ADDRESS_LEAD_GAP) as i8,
+    right: 12,
+    top: 7,
+    bottom: 7,
+};
+/// The icon at the address bar's left end (`AddressLead`): how far in
+/// from the pill's edge it starts, and the gap before the text.
+const ADDRESS_LEAD_INSET: f32 = 10.0;
+const ADDRESS_LEAD_GAP: f32 = 6.0;
 /// The widest a folder's name is drawn in the strip.
 const FOLDER_NAME_MAX_CHARS: usize = 18;
 /// How long a tab or chip takes to slide to a new place in the strip.
@@ -715,6 +724,10 @@ pub struct ChromeState {
     bookmark_anchor: Option<Rect>,
     /// The uploaded favicons of bookmarked sites, by host.
     site_icons: HashMap<(String, u32), CachedFavicon>,
+    /// The hosts whose icon a frame wanted and `ChromeContext::site_icons`
+    /// did not have, since the shell last took them: it reads them off
+    /// disk (`take_site_icon_misses`).
+    site_icon_misses: Vec<String>,
     /// A chip of the bookmarks bar being dragged along it: its index.
     bar_drag: Option<usize>,
     /// The find bar's field text, synced from the model when the bar
@@ -783,6 +796,14 @@ impl ChromeState {
     /// not over the strip (the tabs then go to the end).
     pub fn strip_drop_index(&self, point: Pos2) -> Option<usize> {
         self.strip_places.drop_index(point)
+    }
+
+    /// The sites whose icon was wanted since the last call and was not
+    /// among `ChromeContext::site_icons`: a field completed to one, a
+    /// chip or a tile is for one. The shell looks for them on disk and
+    /// draws again when it finds any.
+    pub fn take_site_icon_misses(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.site_icon_misses)
     }
 
     /// The menu the user asked for since the last call, if any.
@@ -1796,6 +1817,19 @@ pub fn draw(
                     commands.extend(address_suggestions(
                         ui, window, history, bookmarks, state, &field, active.id,
                     ));
+                    // The icon of what Enter opens (the completed page,
+                    // above all), drawn once the completion is known.
+                    let lead = address_lead(
+                        &state.address_text,
+                        state.suggest.completion.as_ref(),
+                        field.has_focus() && state.address_dirty,
+                        &active.url,
+                    );
+                    let lead_at = Pos2::new(
+                        field.rect.left() + ADDRESS_LEAD_INSET + FAVICON_SIZE / 2.0,
+                        field.rect.center().y,
+                    );
+                    paint_address_lead(ui, context, state, &lead, lead_at);
                     if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                         // The page the field completed the typing to, while
                         // the field still reads so; else a URL loads and
@@ -4451,10 +4485,8 @@ fn bookmark_chip(
         ),
         Vec2::splat(FAVICON_SIZE),
     );
-    let icon = Bookmarks::site_key(&bookmark.url).and_then(|host| {
-        let favicon = context.site_icons.get(&host)?;
-        Some(site_icon_texture(ui, state, &host, favicon, px).id())
-    });
+    let icon = Bookmarks::site_key(&bookmark.url)
+        .and_then(|host| site_icon(ui, context, state, &host, px));
     match icon {
         Some(texture) => {
             ui.painter().image(
@@ -4513,6 +4545,92 @@ pub(crate) fn site_icon_texture<'a>(
         favicon,
         px,
     )
+}
+
+/// The texture of `host`'s icon at `px` pixels, when the shell has the
+/// icon; a host it has none for is noted for it to look up
+/// (`ChromeState::take_site_icon_misses`), so the icon is there a frame
+/// or two later if the profile ever kept one.
+pub(crate) fn site_icon(
+    ui: &Ui,
+    context: &ChromeContext<'_>,
+    state: &mut ChromeState,
+    host: &str,
+    px: u32,
+) -> Option<egui::TextureId> {
+    match context.site_icons.get(host) {
+        Some(favicon) => Some(site_icon_texture(ui, state, host, favicon, px).id()),
+        None => {
+            if !state.site_icon_misses.iter().any(|h| h == host) {
+                state.site_icon_misses.push(host.to_string());
+            }
+            None
+        }
+    }
+}
+
+/// What the address bar's left end shows: the site Enter would open (or
+/// the page on show, at rest), or a search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AddressLead {
+    Site(Url),
+    Search,
+}
+
+/// The lead of an address bar that reads `text`. While it is not being
+/// edited it stands for `page`, the tab's own. Edited, it stands for
+/// what Enter opens: the page the field completed the typing to while
+/// it still reads so, else the address the text is (a picked match's
+/// address stands in the field), else a search.
+fn address_lead(
+    text: &str,
+    completion: Option<&Completion>,
+    editing: bool,
+    page: &Url,
+) -> AddressLead {
+    if !editing {
+        return AddressLead::Site(page.clone());
+    }
+    if let Some(c) = completion.filter(|c| c.text == text) {
+        return AddressLead::Site(c.suggestion.url.clone());
+    }
+    match location_input_to_url(text.trim()) {
+        Some(url) => AddressLead::Site(url),
+        None => AddressLead::Search,
+    }
+}
+
+/// Paint the address bar's lead centred on `c`: the site's icon as the
+/// shell has it (a globe for a site with none), or the magnifier.
+fn paint_address_lead(
+    ui: &Ui,
+    context: &ChromeContext<'_>,
+    state: &mut ChromeState,
+    lead: &AddressLead,
+    c: Pos2,
+) {
+    let weak = ui.visuals().weak_text_color();
+    match lead {
+        AddressLead::Site(url) => {
+            let ppp = ui.painter().pixels_per_point();
+            let px = favicon::icon_px(FAVICON_SIZE, ppp);
+            let slot = Rect::from_center_size(c, Vec2::splat(FAVICON_SIZE));
+            let texture =
+                Bookmarks::site_key(url).and_then(|host| site_icon(ui, context, state, &host, px));
+            match texture {
+                Some(texture) => {
+                    ui.painter().image(
+                        texture,
+                        favicon::snap(slot, px, ppp),
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                None => icons::paint(ui.painter(), Icon::Globe, c, icons::SIZE, weak),
+            }
+        }
+        AddressLead::Search => icons::paint(ui.painter(), Icon::Search, c, icons::SIZE, weak),
+    }
 }
 
 /// A small chip beside the address bar: a label on a faint fill that

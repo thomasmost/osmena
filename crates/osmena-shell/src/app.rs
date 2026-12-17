@@ -2890,6 +2890,12 @@ impl<E: Engine> ProfileApp<E> {
                 .expect("checked by contains_key");
             let commands =
                 window.handle_event(&self.browser, &self.keymap, self.favicons.icons(), &event);
+            // An icon a field or a chip wanted and the cache did not
+            // hold: read it from the profile, and draw again with it.
+            let wanted = window.take_site_icon_misses();
+            if !wanted.is_empty() && self.favicons.preload(wanted.into_iter()) {
+                window.redraw_for("site icon read");
+            }
             let drop = window.take_tab_drop();
             self.run_commands(commands, event_loop);
             if let Some(drop) = drop

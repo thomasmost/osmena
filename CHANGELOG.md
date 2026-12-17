@@ -6,6 +6,11 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Added
 
+- The address bar of an open tab leads with an icon: the page's own at
+  rest; while typing, the icon of what Enter opens (the page the field
+  completed to, a picked match, a typed address), a globe for a site
+  with no icon kept, a magnifier for a search (`AddressLead`,
+  `address_lead`). The field's text starts 20 points further right.
 - A folder has an icon, picked from a palette in the dialog that names
   it. `Folder::icon` (`FolderIcon`, 24 of them, `FolderIcon::ALL` in
   rows of `COLUMNS`, the default `Folder` first) is new, as are
@@ -96,6 +101,13 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Fixed
 
+- The Launch Panel's field showed a globe for most completed pages: it
+  asked for the site's icon, but the shell held icons only for
+  bookmarked sites, the five most visited and sites loaded in this
+  run. The chrome now notes a host whose icon it wanted and was not
+  given (`chrome::site_icon`, `ChromeState::take_site_icon_misses`),
+  and the shell reads it from the profile's `favicons` and draws again
+  (`FaviconCache::preload` says whether it found any).
 - An engine that asks for turns faster than it can take them no longer
   freezes the whole browser. On macOS winit hands over every user event
   sent while it drains them, so a spin that asked for another turn kept
