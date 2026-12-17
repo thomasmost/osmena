@@ -16,10 +16,10 @@ use keyboard_types::Code;
 use osmena_core::profile::DEFAULT_PROFILE_NAME;
 use osmena_core::{
     Avatar, BlockedPage, Bookmark, Bookmarks, Brand, ChromeColor, Command, CommandKind, Completion,
-    EngineInfo, Extension, Favicon, Folder, FolderId, FolderTarget, History, KeyChord, Keymap,
-    LaunchData, LaunchSettings, LoadState, ProfileForm, Prompt, RgbaImage, StripItem, Suggestion,
-    SuggestionCache, SuggestionSource, Tab, TabId, UpdateStatus, UrlTemplate, Window, WindowId,
-    completion,
+    EngineInfo, Extension, Favicon, Folder, FolderIcon, FolderId, FolderTarget, History, KeyChord,
+    Keymap, LaunchData, LaunchSettings, LoadState, ProfileForm, Prompt, RgbaImage, StripItem,
+    Suggestion, SuggestionCache, SuggestionSource, Tab, TabId, UpdateStatus, UrlTemplate, Window,
+    WindowId, completion,
 };
 use url::{ParseError, Url};
 
@@ -767,6 +767,8 @@ struct PromptState {
     avatar_tab: usize,
     /// The text field takes focus on the first frame.
     focus: bool,
+    /// The icon picked in a folder's dialog.
+    icon: FolderIcon,
 }
 
 impl ChromeState {
@@ -831,6 +833,12 @@ impl ChromeState {
             _ => ProfileForm::default(),
         };
         let avatar_tab = avatar_tab_for(form.avatar);
+        // A new folder starts on the palette's first icon; a folder being
+        // renamed on its own.
+        let icon = match &prompt {
+            Prompt::RenameFolder { icon, .. } => *icon,
+            _ => FolderIcon::default(),
+        };
         if !matches!(prompt, Prompt::Bookmark { .. }) {
             self.bookmark_anchor = None;
         }
@@ -843,6 +851,7 @@ impl ChromeState {
             form,
             avatar_tab,
             focus: true,
+            icon,
         });
         self.open_folder = None;
     }
@@ -854,7 +863,14 @@ impl ChromeState {
     /// Open the Launch Panel (`EngineAction::ShowLauncher`): nothing is
     /// opened until the user answers it; see `crate::launch`.
     pub fn open_launcher(&mut self) {
-        self.launcher = Some(crate::launch::Launcher::new());
+        self.open_launcher_for(None);
+    }
+
+    /// Open the Launch Panel for a tab that is to go in `folder`
+    /// (`EngineAction::ShowLauncher`'s `folder`): what the panel opens
+    /// is then sent inside `Command::NewTabInFolder`.
+    pub fn open_launcher_for(&mut self, folder: Option<FolderId>) {
+        self.launcher = Some(crate::launch::Launcher::new(folder));
         self.open_folder = None;
     }
 
@@ -2360,6 +2376,15 @@ fn strip_row(
     // The active tab (or the chip standing for it) is painted after
     // the rest: its body flares out over its neighbours' feet.
     let mut late: Vec<egui::Shape> = Vec::new();
+    // An expanded folder's body goes under its chip and tabs, and is
+    // known only once they are placed: its room among the shapes is
+    // kept here. It reaches a margin over the row and past its end.
+    let margin = hug_margin(ppp);
+    let hug_painter = ui
+        .painter()
+        .with_clip_rect(ui.clip_rect().expand2(Vec2::splat(margin)));
+    let hug_room = hug_painter.add(egui::Shape::Noop);
+    let mut hugs = Hugs::default();
     // The slots that stay, each sliding to where it belongs now.
     for slot in &slots {
         if slot.dragged {
@@ -2389,13 +2414,18 @@ fn strip_row(
         .round_to_pixels(ppp);
         match &slot.kind {
             SlotKind::Tab(tab) => {
+                hugs.tab(tab.folder, rect);
                 strip_tab(ui, rect, window, tab, look, state, commands, &mut late);
             }
             SlotKind::Chip(chip) => {
+                if chip.expanded {
+                    hugs.chip(chip.folder, rect);
+                }
                 strip_folder(ui, rect, chip, window, state, commands, &mut late)
             }
         }
     }
+    hug_painter.set(hug_room, hugs.shapes(look.palette, ppp));
     // The dragged tabs ride with the pointer, over the rest. Their slide
     // keys follow them with no delay, so on the drop they slide from
     // where they were let go to where they landed.
@@ -2423,11 +2453,18 @@ fn strip_row(
         } else {
             (&mut *ui, &mut late)
         };
+        // A folder riding by its chip keeps its body under it.
+        let ride_painter = target
+            .painter()
+            .with_clip_rect(target.clip_rect().expand2(Vec2::splat(margin)));
+        let ride_room = ride_painter.add(egui::Shape::Noop);
+        let mut ride_hugs = Hugs::default();
         for (ride, width) in &riders {
             let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(*width, TAB_HEIGHT))
                 .round_to_pixels(ppp);
             match ride {
                 Ride::Tab(tab) => {
+                    ride_hugs.tab(tab.folder, rect);
                     ctx.animate_value_with_time(tab_slide_id(tab.id), x - row.left(), 0.0);
                     ctx.animate_value_with_time(Id::new(("strip-width", tab.id)), *width, 0.0);
                     strip_tab(
@@ -2443,11 +2480,15 @@ fn strip_row(
                 }
                 Ride::Chip(chip) => {
                     ctx.animate_value_with_time(chip_slide_id(chip.folder), x - row.left(), 0.0);
+                    if chip.expanded {
+                        ride_hugs.chip(chip.folder, rect);
+                    }
                     strip_folder(target, rect, chip, window, state, commands, target_late);
                 }
             }
             x += width + spacing;
         }
+        ride_painter.set(ride_room, ride_hugs.shapes(look.palette, ppp));
         over.painter().extend(over_late);
     }
     if !late.is_empty() {
@@ -2653,6 +2694,7 @@ struct Chip {
     tabs: Vec<TabId>,
     name: String,
     expanded: bool,
+    icon: FolderIcon,
     /// The active tab's page shows through a collapsed chip: it takes
     /// the active tab's look.
     as_active: bool,
@@ -2684,13 +2726,14 @@ impl Chip {
             palette.tab_selected
         });
         let galley = ui.painter().layout_no_wrap(label, font, text_color);
-        // Room for the disclosure triangle before the name.
+        // Room for the folder's icon before the name.
         let width = TAB_PADDING_X + CHIP_GLYPH_WIDTH + galley.size().x + TAB_PADDING_X;
         Chip {
             folder: f.id,
             tabs,
             name: f.name.clone(),
             expanded: f.expanded,
+            icon: f.icon,
             as_active,
             text_color,
             galley,
@@ -2701,8 +2744,68 @@ impl Chip {
     }
 }
 
-/// Room for a chip's disclosure triangle before its name.
-const CHIP_GLYPH_WIDTH: f32 = 12.0;
+/// Room for a chip's icon before its name: the glyph and a gap.
+const CHIP_GLYPH_WIDTH: f32 = icons::SIZE + 5.0;
+
+/// How far the body of an expanded folder reaches over and past its
+/// tabs, in points (a pixel at least, see `hug_margin`).
+const FOLDER_HUG: f32 = 1.0;
+
+/// `FOLDER_HUG` in whole pixels, and never less than one.
+fn hug_margin(ppp: f32) -> f32 {
+    (FOLDER_HUG * ppp).round().max(1.0) / ppp
+}
+
+/// Where the expanded folders of a row are as it is drawn: each chip's
+/// rect grown over the rects of the tabs that follow it, so the folder
+/// can be given one body behind them all.
+#[derive(Default)]
+struct Hugs(Vec<(FolderId, Rect)>);
+
+impl Hugs {
+    /// An expanded folder's chip was drawn at `rect`.
+    fn chip(&mut self, folder: FolderId, rect: Rect) {
+        self.0.push((folder, rect));
+    }
+
+    /// A tab of `folder` was drawn at `rect`. A tab whose chip is not
+    /// here (it rides apart from its folder) is nobody's.
+    fn tab(&mut self, folder: Option<FolderId>, rect: Rect) {
+        if let Some((_, hug)) = self.0.iter_mut().find(|(f, _)| Some(*f) == folder) {
+            *hug = hug.union(rect);
+        }
+    }
+
+    /// The bodies: for each folder a tab's shape, in the chip's fill
+    /// and outline, from the chip's left edge to a margin past its last
+    /// tab and a margin over them all. Painted under the chip and the
+    /// tabs, so they stand on it.
+    fn shapes(&self, palette: &Palette, ppp: f32) -> egui::Shape {
+        let px = 1.0 / ppp;
+        let margin = hug_margin(ppp);
+        egui::Shape::Vec(
+            self.0
+                .iter()
+                .flat_map(|(_, rect)| {
+                    inactive_tab_body(
+                        hug_rect(*rect, margin),
+                        palette.tab_selected,
+                        Some(palette.tab_outline),
+                        px,
+                    )
+                })
+                .collect(),
+        )
+    }
+}
+
+/// The body of an expanded folder whose chip and tabs cover `covered`.
+fn hug_rect(covered: Rect, margin: f32) -> Rect {
+    Rect::from_min_max(
+        Pos2::new(covered.left(), covered.top() - margin),
+        Pos2::new(covered.right() + margin, covered.bottom()),
+    )
+}
 
 /// Where the top of a galley goes for its text to sit centred on `y`.
 ///
@@ -2778,10 +2881,17 @@ fn strip_folder(
         let ppp = ui.painter().pixels_per_point();
         let px = 1.0 / ppp;
         let mut shapes: Vec<egui::Shape> = Vec::new();
+        let lit = response.hovered() || state.open_folder == Some(folder);
         if as_active {
             shapes.extend(active_tab_body(rect, palette, px));
+        } else if expanded {
+            // The folder's body is behind the chip already, under its
+            // tabs too (`Hugs`): the chip only lights up on it.
+            if lit {
+                shapes.extend(inactive_tab_body(rect, palette.tab_hover, None, px));
+            }
         } else {
-            let fill = if response.hovered() || state.open_folder == Some(folder) {
+            let fill = if lit {
                 palette.tab_hover
             } else {
                 palette.tab_selected
@@ -2798,27 +2908,16 @@ fn strip_folder(
         } else {
             0.0
         };
-        // The disclosure triangle, drawn (the fonts lack the glyphs):
-        // pointing right when collapsed, down when expanded.
-        let c = Pos2::new(rect.left() + TAB_PADDING_X + lead + 4.0, rect.center().y);
-        let h = 4.0;
-        let points = if expanded {
-            vec![
-                Pos2::new(c.x - h, c.y - h / 2.0),
-                Pos2::new(c.x + h, c.y - h / 2.0),
-                Pos2::new(c.x, c.y + h / 2.0 + 1.0),
-            ]
-        } else {
-            vec![
-                Pos2::new(c.x - h / 2.0, c.y - h),
-                Pos2::new(c.x - h / 2.0, c.y + h),
-                Pos2::new(c.x + h / 2.0 + 1.0, c.y),
-            ]
-        };
-        shapes.push(egui::Shape::convex_polygon(
-            points,
+        // The folder's icon leads its name.
+        shapes.push(icons::shape(
+            ui.painter(),
+            icons::folder_icon(chip.icon),
+            Pos2::new(
+                rect.left() + TAB_PADDING_X + lead + icons::SIZE / 2.0,
+                rect.center().y,
+            ),
+            icons::SIZE,
             text_color,
-            Stroke::NONE,
         ));
         let font = egui::FontId::new(TAB_FONT_SIZE, FontFamily::Proportional);
         shapes.push(egui::Shape::galley(
@@ -3232,6 +3331,10 @@ fn draw_prompt(
             | Prompt::QuitWithDownloads { .. }
             | Prompt::BlockSites { .. } => return Vec::new(),
         };
+    let folder_icons = matches!(
+        prompt.prompt,
+        Prompt::MoveToFolder { .. } | Prompt::RenameFolder { .. }
+    );
     let mut answered = false;
     let mut cancelled = false;
     egui::Window::new(title)
@@ -3257,6 +3360,17 @@ fn draw_prompt(
             }
             if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 answered = true;
+            }
+            if folder_icons {
+                ui.add_space(6.0);
+                ui.label("Icon");
+                // An existing folder keeps the icon it has.
+                if folder_icon_palette(ui, &mut prompt.icon, prompt.existing.is_none()) {
+                    // The keyboard goes back to the name, so Enter
+                    // still answers after a pick.
+                    let name = field.id;
+                    ui.memory_mut(|m| m.request_focus(name));
+                }
             }
             if !existing.is_empty() {
                 ui.add_space(6.0);
@@ -3310,6 +3424,7 @@ fn draw_prompt(
         prompt,
         text,
         existing: chosen,
+        icon: picked,
         ..
     }) = state.prompt.take()
     else {
@@ -3321,7 +3436,7 @@ fn draw_prompt(
             let folder = match chosen.and_then(|i| folders.get(i)) {
                 Some((id, _)) => FolderTarget::Existing(*id),
                 None if name.is_empty() => return Vec::new(),
-                None => FolderTarget::New { name },
+                None => FolderTarget::New { name, icon: picked },
             };
             vec![Command::MoveTabsToFolder { tabs, folder }]
         }
@@ -3333,11 +3448,18 @@ fn draw_prompt(
             };
             vec![Command::BookmarkTabs { tabs, group }]
         }
-        Prompt::RenameFolder { folder, .. } => {
+        Prompt::RenameFolder { folder, icon, .. } => {
             if name.is_empty() {
                 return Vec::new();
             }
-            vec![Command::RenameFolder { folder, name }]
+            let mut commands = vec![Command::RenameFolder { folder, name }];
+            if picked != icon {
+                commands.push(Command::SetFolderIcon {
+                    folder,
+                    icon: picked,
+                });
+            }
+            commands
         }
         Prompt::RenameBookmarkGroup { group } => {
             if name.is_empty() {
@@ -3353,6 +3475,72 @@ fn draw_prompt(
         | Prompt::QuitWithDownloads { .. }
         | Prompt::BlockSites { .. } => Vec::new(),
     }
+}
+
+/// The side of a cell of the folder dialog's icon palette.
+const FOLDER_ICON_CELL: f32 = 30.0;
+
+/// The widget id of `icon`'s cell in the folder dialog's palette.
+fn folder_icon_id(icon: FolderIcon) -> Id {
+    Id::new(("folder-icon", icon))
+}
+
+/// The palette of a folder's dialog: every `FolderIcon`, in rows of
+/// `FolderIcon::COLUMNS`, the picked one ringed in the accent. A click
+/// picks. Faded and inert when `enabled` is false (the tabs are going
+/// to a folder that has its icon). Says whether one was picked.
+fn folder_icon_palette(ui: &mut Ui, picked: &mut FolderIcon, enabled: bool) -> bool {
+    let mut clicked = false;
+    let text = ui.visuals().text_color();
+    let ring = ui.visuals().selection.stroke.color;
+    let wash = ui.visuals().selection.bg_fill;
+    let hover = ui.visuals().widgets.hovered.bg_fill;
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    for row in FolderIcon::ALL.chunks(FolderIcon::COLUMNS) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for &icon in row {
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::splat(FOLDER_ICON_CELL), Sense::hover());
+                let response = ui
+                    .interact(rect, folder_icon_id(icon), sense)
+                    .on_hover_text(icon.label());
+                if response.clicked() {
+                    *picked = icon;
+                    clicked = true;
+                }
+                if !ui.is_rect_visible(rect) {
+                    continue;
+                }
+                let chosen = *picked == icon;
+                let cell = rect.shrink(1.0);
+                if chosen && enabled {
+                    ui.painter().rect_filled(cell, theme::CORNER, wash);
+                    ui.painter().rect_stroke(
+                        cell,
+                        theme::CORNER,
+                        Stroke::new(1.5_f32, ring),
+                        egui::StrokeKind::Inside,
+                    );
+                } else if enabled && response.hovered() {
+                    ui.painter().rect_filled(cell, theme::CORNER, hover);
+                }
+                let ink = if enabled { text } else { faded(text, 72) };
+                icons::paint(
+                    ui.painter(),
+                    icons::folder_icon(icon),
+                    rect.center(),
+                    icons::SIZE,
+                    ink,
+                );
+            }
+        });
+    }
+    clicked
 }
 
 /// The find bar, a pill at the top right of the page while
@@ -7789,6 +7977,8 @@ mod bookmark_tests;
 mod diagnostics_tests;
 #[cfg(test)]
 mod drag_tests;
+#[cfg(test)]
+mod folder_tests;
 #[cfg(test)]
 mod repaint_tests;
 #[cfg(test)]

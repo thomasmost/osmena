@@ -69,8 +69,8 @@ pub use launch::{
 };
 pub use media::{MediaCapture, MediaGrants, MediaRequest};
 pub use model::{
-    Browser, Favicon, FindState, Folder, FolderId, LoadState, RgbaImage, StripItem, Tab, TabId,
-    Window, WindowId, about_blank, site_key,
+    Browser, Favicon, FindState, Folder, FolderIcon, FolderId, LoadState, RgbaImage, StripItem,
+    Tab, TabId, Window, WindowId, about_blank, site_key,
 };
 pub use profile::{Avatar, Profile, ProfileEntry, ProfileError};
 pub use session::{

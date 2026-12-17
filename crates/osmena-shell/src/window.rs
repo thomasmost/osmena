@@ -1094,9 +1094,10 @@ impl<E: Engine> BrowserWindow<E> {
         commands
     }
 
-    /// Open the new-tab launcher over this window.
-    pub fn open_launcher(&mut self) {
-        self.chrome.open_launcher();
+    /// Open the new-tab launcher over this window, for a tab that is to
+    /// go in `folder` when one is named.
+    pub fn open_launcher(&mut self, folder: Option<osmena_core::FolderId>) {
+        self.chrome.open_launcher_for(folder);
         self.window.request_redraw();
     }
 

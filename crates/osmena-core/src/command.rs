@@ -18,8 +18,8 @@ use crate::launch::{
 };
 use crate::media::MediaRequest;
 use crate::model::{
-    Browser, FindState, Folder, FolderId, LoadState, Tab, TabId, Window, WindowId, about_blank,
-    site_key,
+    Browser, FindState, Folder, FolderIcon, FolderId, LoadState, Tab, TabId, Window, WindowId,
+    about_blank, site_key,
 };
 use crate::profile::{Avatar, DEFAULT_PROFILE_NAME, ProfileEntry};
 use crate::session::{Session, WindowGeometry};
@@ -35,6 +35,19 @@ pub enum Command {
     NewTab {
         window: WindowId,
         url: Option<Url>,
+    },
+    /// A new tab in `folder`, at its end, with the folder expanded (the
+    /// folder menu's "New tab in folder"). With no `open` the Launch
+    /// Panel is asked first, as for `NewTab`, and it answers with this
+    /// command again around its own answer: a `NewTab` with a URL, a
+    /// `SearchInNewTab` or an `AskInNewTab`, which opens as it would
+    /// alone and then joins the folder. Any other command in `open` does
+    /// nothing. A folder that is gone by the time of the answer (its
+    /// last tab closed under the panel) leaves the tab loose, at the
+    /// end.
+    NewTabInFolder {
+        folder: FolderId,
+        open: Option<Box<Command>>,
     },
     CloseTab(TabId),
     /// Make `tab` active and the only selected tab (a plain click).
@@ -146,6 +159,11 @@ pub enum Command {
     RenameFolder {
         folder: FolderId,
         name: String,
+    },
+    /// Put `icon` on the folder's chip (the rename dialog's palette).
+    SetFolderIcon {
+        folder: FolderId,
+        icon: FolderIcon,
     },
     /// Dissolve the folder; its tabs stay where they are.
     Ungroup(FolderId),
@@ -587,10 +605,11 @@ pub struct ProfileForm {
 /// The folder `Command::MoveTabsToFolder` puts tabs in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FolderTarget {
-    /// A new folder called `name`; empty, the window's next suggested
-    /// name ("Folder A", ...).
+    /// A new folder called `name` with `icon` on its chip; empty, the
+    /// window's next suggested name ("Folder A", ...).
     New {
         name: String,
+        icon: FolderIcon,
     },
     Existing(FolderId),
 }
@@ -611,9 +630,12 @@ pub enum Prompt {
         tabs: Vec<TabId>,
         groups: Vec<String>,
     },
+    /// A new name for the folder, and the icon for its chip: `name` and
+    /// `icon` are what it has.
     RenameFolder {
         folder: FolderId,
         name: String,
+        icon: FolderIcon,
     },
     /// Configure a profile: `form` is prefilled (the current profile's
     /// values, or a new profile's defaults when `new`); `deletable`
@@ -855,9 +877,12 @@ pub enum EngineAction {
     /// Show the new-tab launcher over `window`: a large field in which
     /// the user types an address or a search, or picks a page from the
     /// history. Nothing is opened until they do; cancelling opens
-    /// nothing.
+    /// nothing. With `folder` the tab is for that folder: the panel
+    /// answers with `Command::NewTabInFolder` around what it would have
+    /// answered.
     ShowLauncher {
         window: WindowId,
+        folder: Option<FolderId>,
     },
     /// Show `prompt` in `window`'s chrome.
     ShowPrompt {
@@ -992,13 +1017,11 @@ pub fn dispatch(browser: &mut Browser, cmd: &Command) -> Vec<EngineAction> {
     match cmd {
         Command::NewTab { window, url } => match url {
             Some(url) => new_tab(browser, *window, url.clone()),
-            None if browser.window(*window).is_some() => {
-                let mut actions = vec![EngineAction::ShowLauncher { window: *window }];
-                actions.extend(launch_fetches(browser, false));
-                actions
-            }
-            None => Vec::new(),
+            None => show_launcher(browser, *window, None),
         },
+        Command::NewTabInFolder { folder, open } => {
+            new_tab_in_folder(browser, *folder, open.as_deref())
+        }
         Command::CloseTab(tab) => {
             remember_closed(browser, &[*tab]);
             close_tab(browser, *tab)
@@ -1161,6 +1184,12 @@ pub fn dispatch(browser: &mut Browser, cmd: &Command) -> Vec<EngineAction> {
                 && let Some(f) = folder_mut(browser, *folder)
             {
                 f.name = name.to_string();
+            }
+            Vec::new()
+        }
+        Command::SetFolderIcon { folder, icon } => {
+            if let Some(f) = folder_mut(browser, *folder) {
+                f.icon = *icon;
             }
             Vec::new()
         }
@@ -1506,16 +1535,17 @@ pub fn dispatch(browser: &mut Browser, cmd: &Command) -> Vec<EngineAction> {
             let Some(window) = browser.window_of_folder(*folder) else {
                 return Vec::new();
             };
-            let name = browser
+            let (name, icon) = browser
                 .window(window)
                 .and_then(|w| w.folder(*folder))
-                .map(|f| f.name.clone())
+                .map(|f| (f.name.clone(), f.icon))
                 .unwrap_or_default();
             vec![EngineAction::ShowPrompt {
                 window,
                 prompt: Prompt::RenameFolder {
                     folder: *folder,
                     name,
+                    icon,
                 },
             }]
         }
@@ -2017,6 +2047,7 @@ pub fn restore_session(browser: &mut Browser, session: &Session) -> Vec<EngineAc
                 id: *id,
                 name: f.name.clone(),
                 expanded: f.expanded,
+                icon: f.icon,
             });
         }
         let created = w.tabs.remove(0);
@@ -2357,7 +2388,7 @@ fn move_tabs_to_folder(
             }
             *id
         }
-        FolderTarget::New { name } => {
+        FolderTarget::New { name, icon } => {
             let id = browser.allocate_folder_id();
             let w = browser.window_mut(window).expect("window_of_tab");
             let name = match name.trim() {
@@ -2368,6 +2399,7 @@ fn move_tabs_to_folder(
                 id,
                 name,
                 expanded: false,
+                icon: *icon,
             });
             id
         }
@@ -2723,6 +2755,64 @@ fn find_follows_switch(w: &mut Window, previous: Option<TabId>) -> Vec<EngineAct
     actions
 }
 
+/// Ask for a new tab's address over `window`: the Launch Panel, and
+/// the fetches its tiles are due. `folder` is where the tab is to go.
+fn show_launcher(
+    browser: &mut Browser,
+    window: WindowId,
+    folder: Option<FolderId>,
+) -> Vec<EngineAction> {
+    if browser.window(window).is_none() {
+        return Vec::new();
+    }
+    let mut actions = vec![EngineAction::ShowLauncher { window, folder }];
+    actions.extend(launch_fetches(browser, false));
+    actions
+}
+
+/// See `Command::NewTabInFolder`.
+fn new_tab_in_folder(
+    browser: &mut Browser,
+    folder: FolderId,
+    open: Option<&Command>,
+) -> Vec<EngineAction> {
+    let window = browser.window_of_folder(folder);
+    let Some(open) = open else {
+        return match window {
+            Some(window) => show_launcher(browser, window, Some(folder)),
+            None => Vec::new(),
+        };
+    };
+    if !matches!(
+        open,
+        Command::NewTab { url: Some(_), .. }
+            | Command::SearchInNewTab { .. }
+            | Command::AskInNewTab { .. }
+    ) {
+        return Vec::new();
+    }
+    let before: Vec<TabId> = window
+        .and_then(|window| browser.window(window))
+        .map(|w| w.tabs.iter().map(|t| t.id).collect())
+        .unwrap_or_default();
+    let actions = dispatch(browser, open);
+    // The tab the answer opened is the folder's window's active tab,
+    // if it opened one there.
+    if let Some(w) = window.and_then(|window| browser.window_mut(window))
+        && !before.contains(&w.active)
+    {
+        let new = w.active;
+        if let Some(t) = w.tabs.iter_mut().find(|t| t.id == new) {
+            t.folder = Some(folder);
+        }
+        if let Some(f) = w.folder_mut(folder) {
+            f.expanded = true;
+        }
+        w.gather_folder(folder);
+    }
+    actions
+}
+
 /// A new tab at `url`, active, with the focus left on its page.
 fn new_tab(browser: &mut Browser, window: WindowId, url: Url) -> Vec<EngineAction> {
     if browser.window(window).is_none() {
@@ -2999,13 +3089,18 @@ fn move_tabs_to_window(
     actions
 }
 
-/// The name and expanded state of `folder`, to make it again around
-/// its tabs in the window they move to. `None` when no folder is being
-/// moved, or it is not there.
-fn folder_to_carry(browser: &Browser, folder: Option<FolderId>) -> Option<(String, bool)> {
+/// The name, expanded state and icon of `folder`, to make it again
+/// around its tabs in the window they move to. `None` when no folder is
+/// being moved, or it is not there.
+fn folder_to_carry(
+    browser: &Browser,
+    folder: Option<FolderId>,
+) -> Option<(String, bool, FolderIcon)> {
     let folder = folder?;
     let window = browser.window(browser.window_of_folder(folder)?)?;
-    window.folder(folder).map(|f| (f.name.clone(), f.expanded))
+    window
+        .folder(folder)
+        .map(|f| (f.name.clone(), f.expanded, f.icon))
 }
 
 /// Put `window`'s tabs from `from` on (the ones that just arrived, at
@@ -3015,11 +3110,16 @@ fn fold_arrived(
     browser: &mut Browser,
     window: WindowId,
     from: usize,
-    (name, expanded): (String, bool),
+    (name, expanded, icon): (String, bool, FolderIcon),
 ) -> FolderId {
     let id = browser.allocate_folder_id();
     if let Some(w) = browser.window_mut(window) {
-        w.folders.push(Folder { id, name, expanded });
+        w.folders.push(Folder {
+            id,
+            name,
+            expanded,
+            icon,
+        });
         for tab in w.tabs.iter_mut().skip(from) {
             tab.folder = Some(id);
         }
@@ -3419,6 +3519,7 @@ fn answer_request(
             let target = match folder {
                 Some(folder) => FolderTarget::Existing(*folder),
                 None => FolderTarget::New {
+                    icon: FolderIcon::default(),
                     name: session_folder_name(browser, extension),
                 },
             };
@@ -3717,6 +3818,7 @@ mod tests {
             &Command::MoveTabsToFolder {
                 tabs: vec![opener],
                 folder: FolderTarget::New {
+                    icon: FolderIcon::default(),
                     name: String::new(),
                 },
             },
@@ -3823,7 +3925,10 @@ mod tests {
         assert_eq!(
             actions,
             vec![
-                EngineAction::ShowLauncher { window },
+                EngineAction::ShowLauncher {
+                    window,
+                    folder: None,
+                },
                 EngineAction::FetchLocation { units: None }
             ]
         );
@@ -4364,6 +4469,7 @@ mod tests {
             &Command::MoveTabsToFolder {
                 tabs: vec![a, bb],
                 folder: FolderTarget::New {
+                    icon: FolderIcon::default(),
                     name: "F".to_string(),
                 },
             },
@@ -4420,6 +4526,7 @@ mod tests {
                 &Command::MoveTabsToFolder {
                     tabs,
                     folder: FolderTarget::New {
+                        icon: FolderIcon::default(),
                         name: name.to_string(),
                     },
                 },
@@ -4600,6 +4707,7 @@ mod tests {
             &Command::MoveTabsToFolder {
                 tabs: vec![a, bb],
                 folder: FolderTarget::New {
+                    icon: FolderIcon::default(),
                     name: "Moved".to_string(),
                 },
             },
@@ -4625,6 +4733,7 @@ mod tests {
             &Command::MoveTabsToFolder {
                 tabs: vec![stay[1], stay[2]],
                 folder: FolderTarget::New {
+                    icon: FolderIcon::default(),
                     name: "There".to_string(),
                 },
             },
@@ -5003,6 +5112,7 @@ mod tests {
             &Command::MoveTabsToFolder {
                 tabs: stay.clone(),
                 folder: FolderTarget::New {
+                    icon: FolderIcon::default(),
                     name: "Reading".to_string(),
                 },
             },
@@ -5790,6 +5900,7 @@ mod tests {
                 folders: vec![SessionFolder {
                     name: "Reading".to_string(),
                     expanded: true,
+                    icon: Default::default(),
                 }],
                 tabs: vec![
                     SessionTab {
@@ -5832,10 +5943,12 @@ mod tests {
                 SessionFolder {
                     name: "Reading".to_string(),
                     expanded: true,
+                    icon: Default::default(),
                 },
                 SessionFolder {
                     name: "Reading".to_string(),
                     expanded: false,
+                    icon: Default::default(),
                 },
             ],
             tabs: vec![
@@ -5934,6 +6047,7 @@ title = "B"
             folders: vec![SessionFolder {
                 name: "Reading".to_string(),
                 expanded: true,
+                icon: Default::default(),
             }],
             tabs: vec![
                 tab("https://a.example/", "A", Some(0)),
@@ -6689,6 +6803,7 @@ title = "B"
             &Command::MoveTabsToFolder {
                 tabs: vec![t[3], t[1]],
                 folder: FolderTarget::New {
+                    icon: FolderIcon::default(),
                     name: "  ".to_string(),
                 },
             },
@@ -6718,6 +6833,7 @@ title = "B"
             &Command::MoveTabsToFolder {
                 tabs: vec![t[4], t[2]],
                 folder: FolderTarget::New {
+                    icon: FolderIcon::default(),
                     name: String::new(),
                 },
             },
@@ -6742,6 +6858,7 @@ title = "B"
                 &Command::MoveTabsToFolder {
                     tabs: vec![TabId(99)],
                     folder: FolderTarget::New {
+                        icon: FolderIcon::default(),
                         name: "x".to_string()
                     },
                 }
@@ -6759,6 +6876,7 @@ title = "B"
             &Command::MoveTabsToFolder {
                 tabs: vec![t[1], t[2]],
                 folder: FolderTarget::New {
+                    icon: FolderIcon::default(),
                     name: "Work".to_string(),
                 },
             },
@@ -6807,6 +6925,7 @@ title = "B"
             &Command::MoveTabsToFolder {
                 tabs: vec![t[0], t[3]],
                 folder: FolderTarget::New {
+                    icon: FolderIcon::default(),
                     name: "Again".to_string(),
                 },
             },
@@ -6824,6 +6943,7 @@ title = "B"
             &Command::MoveTabsToFolder {
                 tabs: vec![t[3]],
                 folder: FolderTarget::New {
+                    icon: FolderIcon::default(),
                     name: "Gone".to_string(),
                 },
             },
@@ -6835,6 +6955,184 @@ title = "B"
         assert_eq!(b.closed_tabs.len(), closed + 1);
         assert_eq!(order(&b, window), vec![t[0]]);
         assert!(dispatch(&mut b, &Command::CloseFolder(FolderId(99))).is_empty());
+    }
+
+    #[test]
+    fn a_folder_has_the_icon_it_was_made_with_until_another_is_picked() {
+        let (mut b, window, t) = three_tabs();
+        dispatch(
+            &mut b,
+            &Command::MoveTabsToFolder {
+                tabs: vec![t[0]],
+                folder: FolderTarget::New {
+                    name: "Trips".to_string(),
+                    icon: FolderIcon::MapPin,
+                },
+            },
+        );
+        let folder = b.window(window).unwrap().folders[0].id;
+        assert_eq!(
+            b.window(window).unwrap().folders[0].icon,
+            FolderIcon::MapPin
+        );
+        // The rename dialog is told what the folder has.
+        assert_eq!(
+            dispatch(&mut b, &Command::PromptRenameFolder(folder)),
+            vec![EngineAction::ShowPrompt {
+                window,
+                prompt: Prompt::RenameFolder {
+                    folder,
+                    name: "Trips".to_string(),
+                    icon: FolderIcon::MapPin,
+                },
+            }]
+        );
+        dispatch(
+            &mut b,
+            &Command::SetFolderIcon {
+                folder,
+                icon: FolderIcon::Coffee,
+            },
+        );
+        assert_eq!(
+            b.window(window).unwrap().folders[0].icon,
+            FolderIcon::Coffee
+        );
+        // A folder nobody has: nothing.
+        assert!(
+            dispatch(
+                &mut b,
+                &Command::SetFolderIcon {
+                    folder: FolderId(99),
+                    icon: FolderIcon::Star,
+                },
+            )
+            .is_empty()
+        );
+        // The session keeps it, and a restored folder has it again.
+        let session = Session::capture(&b, &|_| None);
+        assert_eq!(session.windows[0].folders[0].icon, FolderIcon::Coffee);
+        let mut again = browser();
+        restore_session(&mut again, &session);
+        assert_eq!(again.windows[0].folders[0].icon, FolderIcon::Coffee);
+    }
+
+    #[test]
+    fn a_new_tab_in_a_folder_asks_first_and_joins_at_the_folders_end() {
+        let (mut b, window, t, first, _second) = two_folders();
+        let members = b.window(window).unwrap().folder_tabs(first);
+        dispatch(
+            &mut b,
+            &Command::SetFolderExpanded {
+                folder: first,
+                expanded: false,
+            },
+        );
+        // Asking opens the panel for the folder, and no tab.
+        let actions = dispatch(
+            &mut b,
+            &Command::NewTabInFolder {
+                folder: first,
+                open: None,
+            },
+        );
+        assert_eq!(
+            actions[0],
+            EngineAction::ShowLauncher {
+                window,
+                folder: Some(first),
+            }
+        );
+        assert_eq!(b.window(window).unwrap().tabs.len(), t.len());
+
+        // The panel's answer opens the tab, active, as the folder's
+        // last, and the folder opens to show it.
+        let actions = dispatch(
+            &mut b,
+            &Command::NewTabInFolder {
+                folder: first,
+                open: Some(Box::new(Command::NewTab {
+                    window,
+                    url: Some(url("https://new.example/")),
+                })),
+            },
+        );
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, EngineAction::CreateTab { .. }))
+        );
+        let w = b.window(window).unwrap();
+        let new = w.active;
+        assert!(!t.contains(&new));
+        let mut expected = members.clone();
+        expected.push(new);
+        assert_eq!(w.folder_tabs(first), expected);
+        assert!(w.folder(first).unwrap().expanded);
+        // Together in the strip: the new tab stands right after the
+        // folder's old last tab.
+        let at = |id| w.tabs.iter().position(|t| t.id == id).unwrap();
+        assert_eq!(at(new), at(*members.last().unwrap()) + 1);
+
+        // A search joins the same way.
+        dispatch(
+            &mut b,
+            &Command::NewTabInFolder {
+                folder: first,
+                open: Some(Box::new(Command::SearchInNewTab {
+                    window,
+                    query: "tides".to_string(),
+                })),
+            },
+        );
+        let w = b.window(window).unwrap();
+        assert_eq!(w.folder_tabs(first).len(), members.len() + 2);
+        assert_eq!(w.tab(w.active).unwrap().folder, Some(first));
+    }
+
+    #[test]
+    fn a_new_tab_for_a_folder_that_is_gone_opens_loose_and_other_commands_do_nothing() {
+        let (mut b, window, t, first, _second) = two_folders();
+        // Nothing but a tab's opening is carried.
+        assert!(
+            dispatch(
+                &mut b,
+                &Command::NewTabInFolder {
+                    folder: first,
+                    open: Some(Box::new(Command::CloseTab(t[0]))),
+                },
+            )
+            .is_empty()
+        );
+        assert_eq!(b.window(window).unwrap().tabs.len(), t.len());
+        // No panel for a folder nobody has.
+        assert!(
+            dispatch(
+                &mut b,
+                &Command::NewTabInFolder {
+                    folder: FolderId(99),
+                    open: None,
+                },
+            )
+            .is_empty()
+        );
+        // The folder went while the panel was up: the tab still opens,
+        // at the end and in no folder.
+        dispatch(&mut b, &Command::Ungroup(first));
+        dispatch(
+            &mut b,
+            &Command::NewTabInFolder {
+                folder: first,
+                open: Some(Box::new(Command::NewTab {
+                    window,
+                    url: Some(url("https://new.example/")),
+                })),
+            },
+        );
+        let w = b.window(window).unwrap();
+        assert_eq!(w.tabs.len(), t.len() + 1);
+        assert_eq!(w.tabs.last().unwrap().id, w.active);
+        assert_eq!(w.tabs.last().unwrap().folder, None);
     }
 
     #[test]
@@ -6909,6 +7207,7 @@ title = "B"
             &Command::MoveTabsToFolder {
                 tabs: vec![t[0]],
                 folder: FolderTarget::New {
+                    icon: FolderIcon::default(),
                     name: "Folder A".to_string(),
                 },
             },
@@ -6943,6 +7242,7 @@ title = "B"
                 prompt: Prompt::RenameFolder {
                     folder,
                     name: "Folder A".to_string(),
+                    icon: FolderIcon::Folder,
                 },
             }]
         );
@@ -7277,7 +7577,10 @@ title = "B"
         assert_eq!(
             dispatch(&mut b, &open),
             vec![
-                EngineAction::ShowLauncher { window },
+                EngineAction::ShowLauncher {
+                    window,
+                    folder: None,
+                },
                 EngineAction::FetchLocation { units: None }
             ]
         );
@@ -7291,7 +7594,10 @@ title = "B"
         assert_eq!(
             dispatch(&mut b, &open),
             vec![
-                EngineAction::ShowLauncher { window },
+                EngineAction::ShowLauncher {
+                    window,
+                    folder: None,
+                },
                 EngineAction::FetchWeather {
                     place: seattle(),
                     units: Units::Celsius
@@ -7303,7 +7609,10 @@ title = "B"
         // Loading: not asked again.
         assert_eq!(
             dispatch(&mut b, &open),
-            vec![EngineAction::ShowLauncher { window }]
+            vec![EngineAction::ShowLauncher {
+                window,
+                folder: None,
+            }]
         );
         // Fresh: not asked again; stale: asked.
         let now = unix_now();
@@ -7328,7 +7637,10 @@ title = "B"
         assert_eq!(
             dispatch(&mut b, &open),
             vec![
-                EngineAction::ShowLauncher { window },
+                EngineAction::ShowLauncher {
+                    window,
+                    folder: None,
+                },
                 EngineAction::FetchDriveRecent
             ]
         );
@@ -9298,6 +9610,7 @@ title = "B"
             &Command::MoveTabsToFolder {
                 tabs: vec![t[4]],
                 folder: FolderTarget::New {
+                    icon: FolderIcon::default(),
                     name: String::new(),
                 },
             },
@@ -9335,6 +9648,7 @@ title = "B"
             &Command::MoveTabsToFolder {
                 tabs: vec![t[1]],
                 folder: FolderTarget::New {
+                    icon: FolderIcon::default(),
                     name: "Work".to_string(),
                 },
             },

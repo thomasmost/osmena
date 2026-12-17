@@ -16,6 +16,7 @@
 
 use egui::emath::GuiRounding;
 use egui::{Color32, FontFamily, FontId, Painter, Pos2, Shape, Vec2};
+use osmena_core::FolderIcon;
 
 use crate::theme;
 
@@ -57,12 +58,36 @@ pub(crate) enum Icon {
     /// The find bar's "previous" and "next".
     ChevronUp,
     ChevronDown,
+    /// The pictures a folder's chip can carry (`folder_icon`), with
+    /// the star and the globe above.
+    Folder,
+    Home,
+    Briefcase,
+    Book,
+    Bookmark,
+    Heart,
+    Flag,
+    Code,
+    Terminal,
+    Lock,
+    Zap,
+    Mail,
+    Message,
+    Calendar,
+    Clock,
+    Music,
+    Film,
+    Image,
+    Cart,
+    Gift,
+    Coffee,
+    MapPin,
 }
 
 impl Icon {
     /// Every glyph, in the order of their code points.
     #[cfg(test)]
-    pub(crate) const ALL: [Icon; 17] = [
+    pub(crate) const ALL: [Icon; 39] = [
         Icon::Back,
         Icon::Forward,
         Icon::Reload,
@@ -80,6 +105,28 @@ impl Icon {
         Icon::Gear,
         Icon::ChevronUp,
         Icon::ChevronDown,
+        Icon::Folder,
+        Icon::Home,
+        Icon::Briefcase,
+        Icon::Book,
+        Icon::Bookmark,
+        Icon::Heart,
+        Icon::Flag,
+        Icon::Code,
+        Icon::Terminal,
+        Icon::Lock,
+        Icon::Zap,
+        Icon::Mail,
+        Icon::Message,
+        Icon::Calendar,
+        Icon::Clock,
+        Icon::Music,
+        Icon::Film,
+        Icon::Image,
+        Icon::Cart,
+        Icon::Gift,
+        Icon::Coffee,
+        Icon::MapPin,
     ];
 
     /// Where the glyph sits in the icon font: a code point of the
@@ -105,7 +152,59 @@ impl Icon {
             Icon::Gear => '\u{E00E}',
             Icon::ChevronUp => '\u{E00F}',
             Icon::ChevronDown => '\u{E010}',
+            Icon::Folder => '\u{E011}',
+            Icon::Home => '\u{E012}',
+            Icon::Briefcase => '\u{E013}',
+            Icon::Book => '\u{E014}',
+            Icon::Bookmark => '\u{E015}',
+            Icon::Heart => '\u{E016}',
+            Icon::Flag => '\u{E017}',
+            Icon::Code => '\u{E018}',
+            Icon::Terminal => '\u{E019}',
+            Icon::Lock => '\u{E01A}',
+            Icon::Zap => '\u{E01B}',
+            Icon::Mail => '\u{E01C}',
+            Icon::Message => '\u{E01D}',
+            Icon::Calendar => '\u{E01E}',
+            Icon::Clock => '\u{E01F}',
+            Icon::Music => '\u{E020}',
+            Icon::Film => '\u{E021}',
+            Icon::Image => '\u{E022}',
+            Icon::Cart => '\u{E023}',
+            Icon::Gift => '\u{E024}',
+            Icon::Coffee => '\u{E025}',
+            Icon::MapPin => '\u{E026}',
         }
+    }
+}
+
+/// The drawing for a folder's icon.
+pub(crate) fn folder_icon(icon: FolderIcon) -> Icon {
+    match icon {
+        FolderIcon::Folder => Icon::Folder,
+        FolderIcon::Home => Icon::Home,
+        FolderIcon::Briefcase => Icon::Briefcase,
+        FolderIcon::Book => Icon::Book,
+        FolderIcon::Bookmark => Icon::Bookmark,
+        FolderIcon::Star => Icon::Star,
+        FolderIcon::Heart => Icon::Heart,
+        FolderIcon::Flag => Icon::Flag,
+        FolderIcon::Code => Icon::Code,
+        FolderIcon::Terminal => Icon::Terminal,
+        FolderIcon::Lock => Icon::Lock,
+        FolderIcon::Zap => Icon::Zap,
+        FolderIcon::Mail => Icon::Mail,
+        FolderIcon::Message => Icon::Message,
+        FolderIcon::Calendar => Icon::Calendar,
+        FolderIcon::Clock => Icon::Clock,
+        FolderIcon::Music => Icon::Music,
+        FolderIcon::Film => Icon::Film,
+        FolderIcon::Image => Icon::Image,
+        FolderIcon::Cart => Icon::Cart,
+        FolderIcon::Gift => Icon::Gift,
+        FolderIcon::Coffee => Icon::Coffee,
+        FolderIcon::MapPin => Icon::MapPin,
+        FolderIcon::Globe => Icon::Globe,
     }
 }
 

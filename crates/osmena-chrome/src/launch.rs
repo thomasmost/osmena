@@ -18,8 +18,8 @@ use osmena_core::launch::{
     DriveKind, DriveState, Fetched, TOP_SITES, TopSite, Units, WeatherCode, WidgetKind, top_sites,
 };
 use osmena_core::{
-    Bookmarks, Command, Completion, LaunchSettings, Suggestion, SuggestionCache, UrlTemplate,
-    Window, WindowId, completion,
+    Bookmarks, Command, Completion, FolderId, LaunchSettings, Suggestion, SuggestionCache,
+    UrlTemplate, Window, WindowId, completion,
 };
 use url::Url;
 
@@ -252,15 +252,40 @@ pub(crate) struct Launcher {
     top: Option<Vec<TopSite>>,
     /// The matches for `typed`, kept between frames.
     matches: SuggestionCache,
+    /// The folder the new tab is for ("New tab in folder"), if any.
+    folder: Option<FolderId>,
 }
 
 impl Launcher {
-    pub(crate) fn new() -> Launcher {
+    pub(crate) fn new(folder: Option<FolderId>) -> Launcher {
         Launcher {
             focus: true,
+            folder,
             ..Launcher::default()
         }
     }
+}
+
+/// The panel's commands as they leave it: with a `folder` to open the
+/// tab in, each command that opens a tab goes inside
+/// `Command::NewTabInFolder`; the rest (the tiles' settings, a refresh)
+/// are as they were.
+fn for_folder(commands: Vec<Command>, folder: Option<FolderId>) -> Vec<Command> {
+    let Some(folder) = folder else {
+        return commands;
+    };
+    commands
+        .into_iter()
+        .map(|command| match command {
+            Command::NewTab { url: Some(_), .. }
+            | Command::SearchInNewTab { .. }
+            | Command::AskInNewTab { .. } => Command::NewTabInFolder {
+                folder,
+                open: Some(Box::new(command)),
+            },
+            other => other,
+        })
+        .collect()
 }
 
 /// Draw the panel over the window, when open, and return the commands
@@ -388,6 +413,7 @@ pub(crate) fn draw_launch_panel(
     if pressed_outside {
         close = true;
     }
+    let commands = for_folder(commands, launcher.folder);
     if !close {
         state.launcher = Some(launcher);
     }
@@ -2209,6 +2235,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_panel_opened_for_a_folder_sends_its_tabs_there_and_nothing_else() {
+        let window = osmena_core::WindowId(1);
+        let open = Command::NewTab {
+            window,
+            url: Some(Url::parse("https://a.example/").unwrap()),
+        };
+        let search = Command::SearchInNewTab {
+            window,
+            query: "tides".to_string(),
+        };
+        let commands = vec![open.clone(), search.clone(), Command::RefreshLaunch];
+        // No folder: as they were.
+        assert_eq!(for_folder(commands.clone(), None), commands);
+        let folder = FolderId(4);
+        assert_eq!(
+            for_folder(commands, Some(folder)),
+            vec![
+                Command::NewTabInFolder {
+                    folder,
+                    open: Some(Box::new(open)),
+                },
+                Command::NewTabInFolder {
+                    folder,
+                    open: Some(Box::new(search)),
+                },
+                Command::RefreshLaunch,
+            ]
+        );
+    }
+
+    #[test]
     fn shift_tapped_twice_is_heard_once_and_only_when_alone() {
         let mut shift = DoubleShift::default();
         // Down, up, down, up: the second release is the pair.
@@ -2258,7 +2315,7 @@ mod tests {
 
     #[test]
     fn an_asking_field_stands_for_a_question_whatever_it_reads() {
-        let mut launcher = Launcher::new();
+        let mut launcher = Launcher::new(None);
         launcher.asking = true;
         let ask = WidgetKind::AskChatGpt;
         // Empty: nothing to open.

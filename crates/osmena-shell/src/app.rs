@@ -1842,7 +1842,7 @@ impl<E: Engine> ProfileApp<E> {
                     w.open_prompt(prompt);
                 }
             }
-            EngineAction::ShowLauncher { window } => {
+            EngineAction::ShowLauncher { window, folder } => {
                 // The most visited sites' icons, read from disk the way
                 // the bookmarked sites' are.
                 let hosts: Vec<String> = osmena_core::launch::top_sites(
@@ -1855,7 +1855,7 @@ impl<E: Engine> ProfileApp<E> {
                 .collect();
                 self.favicons.preload(hosts.into_iter());
                 if let Some(w) = self.window_for_core_id(window) {
-                    w.open_launcher();
+                    w.open_launcher(folder);
                 }
             }
             EngineAction::LookUpPlace(query) => self.launch.look_up_place(query),

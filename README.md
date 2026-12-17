@@ -479,9 +479,14 @@ The engine contract, in `osmena-engine`:
   offers "Close all selected", "Move to folder…", and "Bookmark all
   selected…". A folder is named in a prompt ("Folder A", "Folder B", …
   by default, or an existing folder) and its tabs sit together in the
-  strip behind one chip: collapsed, the chip shows the name and count
+  strip behind one chip, which carries an icon picked from a palette
+  in that prompt (a folder by default): collapsed, the chip shows the name and count
   and a click lists the tabs; expanded (from its menu), its tabs follow
-  it. The chip's menu also renames, ungroups, or closes the folder.
+  it, standing on the folder's body, which reaches a pixel over and
+  past them. The chip's menu also opens a new tab in the folder (the Launch
+  Panel asks for its address, and the tab lands at the folder's end,
+  with the folder expanded), and renames it (with its icon), ungroups,
+  or closes the folder.
   Folders are not kept across launches.
 - **Session restore.** The windows and tabs are written to
   `session.toml` in the profile a moment after they change and at exit

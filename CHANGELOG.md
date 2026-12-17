@@ -6,6 +6,28 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Added
 
+- A folder has an icon, picked from a palette in the dialog that names
+  it. `Folder::icon` (`FolderIcon`, 24 of them, `FolderIcon::ALL` in
+  rows of `COLUMNS`, the default `Folder` first) is new, as are
+  `FolderTarget::New`'s `icon`, `Prompt::RenameFolder`'s `icon`,
+  `Command::SetFolderIcon { folder, icon }` and `SessionFolder::icon`
+  (a session file without one reads as the default). "Move to folder…"
+  and a folder's "Rename…" both show the palette; a folder moved to
+  another window keeps its icon. The drawings are 22 new glyphs of the
+  icon font, in outline, with the star and the globe. A browser that
+  builds a `Folder` or a `FolderTarget::New` itself needs the new field.
+
+- "New tab in folder", first in a folder's context menu
+  (`menus::folder_menu`). `Command::NewTabInFolder { folder, open }` with
+  no `open` asks the Launch Panel, as a new tab does, through
+  `EngineAction::ShowLauncher`, which gained `folder: Option<FolderId>`;
+  the panel opened for a folder (`ChromeState::open_launcher_for`) sends
+  what it opens (`NewTab` with a URL, `SearchInNewTab`, `AskInNewTab`)
+  inside the same command, and `dispatch` opens the tab as it would alone
+  and then puts it at the folder's end, with the folder expanded. A folder
+  that went while the panel was up leaves the tab loose, at the end.
+  `ChromeState::open_launcher` is unchanged; a browser that names
+  `ShowLauncher` itself needs the new field.
 - Links for another application (`zoommtg:`, `zoomus:`, `mailto:`,
   `msteams:`). An engine that refuses a navigation to a scheme no browser
   shows reports `EngineEvent::ExternalLinkRequested { tab, url }`; `apply`
@@ -98,6 +120,12 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Changed
 
+- A folder's chip leads with its icon where the disclosure triangle
+  was.
+- An expanded folder is one body in the strip: its chip's fill and
+  outline run on behind its tabs, a pixel over them and a pixel past
+  the last (`Hugs`, `hug_rect` in `chrome.rs`), also while the folder
+  is dragged by its chip.
 - For an engine without `pinch_zoom`, a pinch needs twice the travel for
   a zoom step (`PINCH_STEP` 0.30, from 0.15): the owner found it about
   twice too sensitive.

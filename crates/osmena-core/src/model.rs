@@ -43,6 +43,105 @@ pub struct Folder {
     pub id: FolderId,
     pub name: String,
     pub expanded: bool,
+    /// The picture on the folder's chip.
+    pub icon: FolderIcon,
+}
+
+/// The picture on a folder's chip, picked where the folder is named.
+/// Stored by its kebab-case name (`icon = "map-pin"`). The chrome has a
+/// drawing for each; [`FolderIcon::ALL`] is the palette it offers, in
+/// rows of [`FolderIcon::COLUMNS`], the default first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FolderIcon {
+    #[default]
+    Folder,
+    Home,
+    Briefcase,
+    Book,
+    Bookmark,
+    Star,
+    Heart,
+    Flag,
+    Code,
+    Terminal,
+    Lock,
+    Zap,
+    Mail,
+    Message,
+    Calendar,
+    Clock,
+    Music,
+    Film,
+    Image,
+    Cart,
+    Gift,
+    Coffee,
+    MapPin,
+    Globe,
+}
+
+impl FolderIcon {
+    /// How many icons the palette shows in a row.
+    pub const COLUMNS: usize = 8;
+
+    /// The palette, row by row; the default is its top left.
+    pub const ALL: [FolderIcon; 24] = [
+        FolderIcon::Folder,
+        FolderIcon::Home,
+        FolderIcon::Briefcase,
+        FolderIcon::Book,
+        FolderIcon::Bookmark,
+        FolderIcon::Star,
+        FolderIcon::Heart,
+        FolderIcon::Flag,
+        FolderIcon::Code,
+        FolderIcon::Terminal,
+        FolderIcon::Lock,
+        FolderIcon::Zap,
+        FolderIcon::Mail,
+        FolderIcon::Message,
+        FolderIcon::Calendar,
+        FolderIcon::Clock,
+        FolderIcon::Music,
+        FolderIcon::Film,
+        FolderIcon::Image,
+        FolderIcon::Cart,
+        FolderIcon::Gift,
+        FolderIcon::Coffee,
+        FolderIcon::MapPin,
+        FolderIcon::Globe,
+    ];
+
+    /// What the icon is called under the pointer.
+    pub fn label(self) -> &'static str {
+        match self {
+            FolderIcon::Folder => "Folder",
+            FolderIcon::Home => "Home",
+            FolderIcon::Briefcase => "Briefcase",
+            FolderIcon::Book => "Book",
+            FolderIcon::Bookmark => "Bookmark",
+            FolderIcon::Star => "Star",
+            FolderIcon::Heart => "Heart",
+            FolderIcon::Flag => "Flag",
+            FolderIcon::Code => "Code",
+            FolderIcon::Terminal => "Terminal",
+            FolderIcon::Lock => "Lock",
+            FolderIcon::Zap => "Lightning",
+            FolderIcon::Mail => "Mail",
+            FolderIcon::Message => "Message",
+            FolderIcon::Calendar => "Calendar",
+            FolderIcon::Clock => "Clock",
+            FolderIcon::Music => "Music",
+            FolderIcon::Film => "Film",
+            FolderIcon::Image => "Picture",
+            FolderIcon::Cart => "Shopping",
+            FolderIcon::Gift => "Gift",
+            FolderIcon::Coffee => "Coffee",
+            FolderIcon::MapPin => "Place",
+            FolderIcon::Globe => "Globe",
+        }
+    }
 }
 
 /// One thing in the strip, in order: a tab outside any folder, or a
@@ -789,11 +888,13 @@ mod tests {
             id: FolderId(1),
             name: "Folder A".to_string(),
             expanded: false,
+            icon: Default::default(),
         });
         w.folders.push(Folder {
             id: FolderId(2),
             name: "Folder C".to_string(),
             expanded: false,
+            icon: Default::default(),
         });
         assert_eq!(w.suggested_folder_name(), "Folder B");
     }
@@ -805,6 +906,7 @@ mod tests {
             id: FolderId(7),
             name: "F".to_string(),
             expanded: false,
+            icon: Default::default(),
         });
         w.tabs[1].folder = Some(FolderId(7));
         w.tabs[3].folder = Some(FolderId(7));

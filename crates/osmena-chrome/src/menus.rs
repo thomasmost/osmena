@@ -759,6 +759,12 @@ pub fn folder_menu(window: &Window, folder: FolderId) -> Vec<MenuEntry> {
     };
     let count = window.folder_tabs(folder).len();
     vec![
+        MenuEntry::item(
+            "New tab in folder",
+            true,
+            Command::NewTabInFolder { folder, open: None },
+        ),
+        MenuEntry::Separator,
         if f.expanded {
             MenuEntry::item(
                 "Collapse",
@@ -2068,16 +2074,35 @@ mod tests {
             id: FolderId(4),
             name: "F".to_string(),
             expanded: false,
+            icon: Default::default(),
         });
         w.tabs[0].folder = Some(FolderId(4));
         w.tabs[1].folder = Some(FolderId(4));
         let entries = folder_menu(&w, FolderId(4));
         assert_eq!(
             labels(&entries),
-            vec!["Expand", "Rename…", "-", "Ungroup", "Close folder (2 tabs)"]
+            vec![
+                "New tab in folder",
+                "-",
+                "Expand",
+                "Rename…",
+                "-",
+                "Ungroup",
+                "Close folder (2 tabs)"
+            ]
         );
         assert!(matches!(
             &entries[0],
+            MenuEntry::Item {
+                command: Command::NewTabInFolder {
+                    folder: FolderId(4),
+                    open: None
+                },
+                ..
+            }
+        ));
+        assert!(matches!(
+            &entries[2],
             MenuEntry::Item {
                 command: Command::SetFolderExpanded {
                     folder: FolderId(4),
@@ -2087,14 +2112,14 @@ mod tests {
             }
         ));
         assert!(matches!(
-            &entries[4],
+            &entries[6],
             MenuEntry::Item {
                 command: Command::CloseFolder(FolderId(4)),
                 ..
             }
         ));
         w.folders[0].expanded = true;
-        assert_eq!(labels(&folder_menu(&w, FolderId(4)))[0], "Collapse");
+        assert_eq!(labels(&folder_menu(&w, FolderId(4)))[2], "Collapse");
         assert!(folder_menu(&w, FolderId(9)).is_empty());
     }
 

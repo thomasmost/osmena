@@ -5,7 +5,7 @@ model, the egui chrome, and the winit application, generic over an engine
 trait. The browsers are separate repositories that depend on these crates by
 git revision. `README.md` has the crate table and the engine contract.
 
-_Last updated: 2026-12-15 (links for another application: `EngineEvent::ExternalLinkRequested`, `EngineAction::AskExternalLink` and `OpenExternal`, `Command::AnswerExternalLink`, `Tab::external`, `osmena_core::external`, the shell's `external_link.rs`; see the convention "A link for another application is the user's to open"; before that 2026-12-10, an engine's wake is served once a pass of the event loop: `pump_gate.rs`, `WinitWaker` keeps one wake queued; see the convention "An engine's wake is served once a pass" and the status section "the passkey dialog's freeze"; before that, the same day, a touchpad's pinch magnifies about the pointer where the engine can: `EngineInput::Pinch`, `EngineInfo::pinch_zoom`, `pinch::magnification`; see the status section "the pinch"; before that, the same day, a performance round on the branch
+_Last updated: 2026-12-17 ("New tab in folder" in a folder's menu, a folder's icon and palette, and an expanded folder's one body: `Command::NewTabInFolder`, `EngineAction::ShowLauncher`'s `folder`, `FolderIcon`, `Command::SetFolderIcon`, `Hugs`; see the convention "Folders are contiguous runs of tabs"; before that 2026-12-15, links for another application: `EngineEvent::ExternalLinkRequested`, `EngineAction::AskExternalLink` and `OpenExternal`, `Command::AnswerExternalLink`, `Tab::external`, `osmena_core::external`, the shell's `external_link.rs`; see the convention "A link for another application is the user's to open"; before that 2026-12-10, an engine's wake is served once a pass of the event loop: `pump_gate.rs`, `WinitWaker` keeps one wake queued; see the convention "An engine's wake is served once a pass" and the status section "the passkey dialog's freeze"; before that, the same day, a touchpad's pinch magnifies about the pointer where the engine can: `EngineInput::Pinch`, `EngineInfo::pinch_zoom`, `pinch::magnification`; see the status section "the pinch"; before that, the same day, a performance round on the branch
 `render-perf`: a pointer move over a page draws no frame, the swap no
 longer waits for the refresh and `repaint::FramePace` paces frames, the
 session and the history are written by `saver.rs`'s thread,
@@ -652,7 +652,27 @@ No engine is needed; the workspace builds in under a minute.
   folder; `Window::gather_folder` keeps a folder's tabs together where
   its first tab is, `prune_folders` drops a folder whose last tab went
   (every tab removal calls it), and `strip_items` is the strip as drawn.
-  New tabs go to the end, outside any folder.
+  New tabs go to the end, outside any folder, except the folder menu's
+  "New tab in folder": `Command::NewTabInFolder` asks the Launch Panel
+  with the folder named (`EngineAction::ShowLauncher`'s `folder`,
+  `ChromeState::open_launcher_for`), the panel wraps what it opens in
+  the same command (`launch::for_folder`), and `new_tab_in_folder`
+  opens the tab as usual, then puts it at the folder's end and expands
+  the folder; a folder gone by then leaves the tab loose.
+  A folder has an icon (`Folder::icon`, `FolderIcon` in core, kept in
+  the session): the dialog that names a folder (`Prompt::MoveToFolder`,
+  `Prompt::RenameFolder`) draws `FolderIcon::ALL` as a palette
+  (`folder_icon_palette`, a cell's id `folder_icon_id`), a new folder
+  gets the pick in `FolderTarget::New`, a renamed one through
+  `Command::SetFolderIcon`. A new icon is a `FolderIcon` variant with a
+  label, a place in `ALL`, an `Icon` with a drawing, and a line in
+  `icons::folder_icon`. The chip leads with it. An expanded folder is
+  one body: the chip draws none of its own, and `Hugs` gathers the
+  chip's rect with its tabs' as `strip_row` places them and paints one
+  tab-shaped body under them all (`hug_rect`: a pixel over the tabs and
+  a pixel past the last), for the folder riding in a drag too. Tests:
+  `chrome/folder_tests.rs`; pictures: `sheet_of_a_folder`,
+  `sheet_of_the_folder_dialog`.
 - **The page's context menu is the engine's report and the chrome's
   menu.** An engine never shows its own: it reports what is under the
   pointer as `EngineEvent::ContextMenuRequested` with a `PageContext`

@@ -12,7 +12,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::model::{Browser, WindowId};
+use crate::model::{Browser, FolderIcon, WindowId};
 use crate::settings::write_atomically;
 
 /// A window's place on screen, in physical pixels: the outer position
@@ -48,6 +48,9 @@ pub struct SessionFolder {
     pub name: String,
     #[serde(default)]
     pub expanded: bool,
+    /// A file from before folders had icons names none: the default.
+    #[serde(default)]
+    pub icon: FolderIcon,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +114,7 @@ impl Session {
                     .map(|f| SessionFolder {
                         name: f.name.clone(),
                         expanded: f.expanded,
+                        icon: f.icon,
                     })
                     .collect(),
                 tabs: w
@@ -186,6 +190,7 @@ mod tests {
                     folders: vec![SessionFolder {
                         name: "Reading".to_string(),
                         expanded: true,
+                        icon: Default::default(),
                     }],
                     tabs: vec![
                         SessionTab {

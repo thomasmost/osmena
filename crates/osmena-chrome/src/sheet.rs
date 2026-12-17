@@ -16,8 +16,9 @@ use std::path::PathBuf;
 use egui::{Color32, Pos2, Vec2};
 use osmena_core::diagnostics::{DiagnosticsView, Finding, Severity};
 use osmena_core::{
-    Avatar, Brand, Browser, ChromeColor, EngineInfo, ExtensionSupport, FindState, Keymap,
-    PageTools, Platform, Profile, ProfileForm, Prompt, Settings, Tab, TabId, Window, WindowId,
+    Avatar, Brand, Browser, ChromeColor, EngineInfo, ExtensionSupport, FindState, Folder,
+    FolderIcon, FolderId, Keymap, PageTools, Platform, Profile, ProfileForm, Prompt, Settings, Tab,
+    TabId, Window, WindowId,
 };
 use url::Url;
 
@@ -567,6 +568,68 @@ fn sheet_of_the_profile_dialog() {
         });
         save(&picture, &format!("profile-{tag}"), 1);
     }
+}
+
+/// A window whose second and third tabs are a folder with `icon`,
+/// expanded or not, the third tab its active one.
+fn browser_with_folder(expanded: bool, icon: FolderIcon) -> Browser {
+    let mut browser = browser(ChromeColor::Shell, Avatar::Whale);
+    let window = &mut browser.windows[0];
+    window.folders.push(Folder {
+        id: FolderId(1),
+        name: "Reading".to_string(),
+        expanded,
+        icon,
+    });
+    window.tabs[1].folder = Some(FolderId(1));
+    window.tabs[2].folder = Some(FolderId(1));
+    browser
+}
+
+#[test]
+#[ignore = "writes pictures of a folder in the strip to target/sheets"]
+fn sheet_of_a_folder() {
+    for (expanded, tag) in [(true, "expanded"), (false, "collapsed")] {
+        let mut browser = browser_with_folder(expanded, FolderIcon::Book);
+        for dark in [false, true] {
+            let theme = if dark { "dark" } else { "light" };
+            let picture = chrome_picture(&browser, Vec2::new(760.0, 120.0), 1.0, dark, |_| {});
+            save(&picture, &format!("folder-{tag}-{theme}"), 4);
+        }
+        let picture = chrome_picture(&browser, Vec2::new(760.0, 120.0), 2.0, false, |_| {});
+        save(&picture, &format!("folder-{tag}-light-2x"), 2);
+        // And with a tab outside the folder as the active one.
+        let first = browser.windows[0].tabs[0].id;
+        browser.windows[0].active = first;
+        browser.windows[0].selected = vec![first];
+        let picture = chrome_picture(&browser, Vec2::new(760.0, 120.0), 1.0, false, |_| {});
+        save(&picture, &format!("folder-{tag}-behind"), 4);
+    }
+}
+
+#[test]
+#[ignore = "writes pictures of the folder dialog to target/sheets"]
+fn sheet_of_the_folder_dialog() {
+    let browser = browser_with_folder(true, FolderIcon::Book);
+    for dark in [false, true] {
+        let theme = if dark { "dark" } else { "light" };
+        let picture = chrome_picture(&browser, Vec2::new(760.0, 420.0), 1.0, dark, |state| {
+            state.open_prompt(Prompt::MoveToFolder {
+                tabs: vec![TabId(1)],
+                suggested: "Folder A".to_string(),
+                folders: vec![(FolderId(1), "Reading".to_string())],
+            });
+        });
+        save(&picture, &format!("folder-dialog-new-{theme}"), 2);
+    }
+    let picture = chrome_picture(&browser, Vec2::new(760.0, 420.0), 1.0, false, |state| {
+        state.open_prompt(Prompt::RenameFolder {
+            folder: FolderId(1),
+            name: "Reading".to_string(),
+            icon: FolderIcon::Book,
+        });
+    });
+    save(&picture, "folder-dialog-rename", 2);
 }
 
 #[test]

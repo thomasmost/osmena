@@ -625,6 +625,7 @@ mod tests {
             id: FolderId(7),
             name: "Work".to_string(),
             expanded: true,
+            icon: Default::default(),
         });
         w.tabs[1].folder = Some(FolderId(7));
         // A folder id the window does not hold: the strip draws the tab
@@ -641,6 +642,7 @@ mod tests {
                 id: FolderId(7),
                 name: "Work".to_string(),
                 expanded: true,
+                icon: Default::default(),
             }]
         );
     }

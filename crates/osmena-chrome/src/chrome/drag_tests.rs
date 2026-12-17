@@ -176,6 +176,7 @@ impl Rig {
             id: FolderId(id),
             name: "Reading".to_string(),
             expanded,
+            icon: Default::default(),
         });
         for tab in &mut window.tabs {
             if tabs.contains(&tab.id.0) {
