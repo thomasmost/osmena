@@ -2935,7 +2935,7 @@ pub(crate) fn close_tab(browser: &mut Browser, tab: TabId) -> Vec<EngineAction> 
     actions
 }
 
-fn activate_tab(browser: &mut Browser, tab: TabId) -> Vec<EngineAction> {
+pub(crate) fn activate_tab(browser: &mut Browser, tab: TabId) -> Vec<EngineAction> {
     let Some(window_id) = browser.window_of_tab(tab) else {
         return Vec::new();
     };

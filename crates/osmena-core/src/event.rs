@@ -241,6 +241,14 @@ pub enum EngineEvent {
     ClipboardImage(RgbaImage),
     /// Page content closed the tab (`window.close()`).
     TabClosed(TabId),
+    /// `tab`, opened for a link or by a script of `opener`, never showed a
+    /// page: what it was opened for is a download. The model closes it and
+    /// goes back to `opener`; the download goes on without it
+    /// (`TabHost::close_tab`).
+    TabWasDownload {
+        tab: TabId,
+        opener: TabId,
+    },
     TabCrashed {
         tab: TabId,
         reason: String,
@@ -361,7 +369,7 @@ pub fn window_losing_panel(browser: &Browser, event: &EngineEvent) -> Option<Win
 }
 
 /// Fold an engine event into the model. Returns follow-up actions; only
-/// `NewTabRequested`, `NewWindowRequested`, `TabClosed`, and the events
+/// `NewTabRequested`, `NewWindowRequested`, `TabClosed`, `TabWasDownload`, and the events
 /// that change the history (a page finishing its load, a title) produce
 /// any.
 pub fn apply(browser: &mut Browser, event: &EngineEvent) -> Vec<EngineAction> {
@@ -573,6 +581,23 @@ pub fn apply(browser: &mut Browser, event: &EngineEvent) -> Vec<EngineAction> {
             Vec::new()
         }
         EngineEvent::TabClosed(tab) => close_tab(browser, *tab),
+        EngineEvent::TabWasDownload { tab, opener } => {
+            let Some(window) = browser.window_of_tab(*tab) else {
+                return Vec::new();
+            };
+            // The only tab left (its opener closed meanwhile) stays, blank:
+            // closing it would quit, which nobody asked for.
+            if browser.windows.len() == 1 && browser.windows[0].tabs.len() == 1 {
+                return Vec::new();
+            }
+            let shown = browser.window(window).is_some_and(|w| w.active == *tab);
+            let mut actions = Vec::new();
+            if shown && browser.window_of_tab(*opener) == Some(window) {
+                actions = crate::command::activate_tab(browser, *opener);
+            }
+            actions.extend(close_tab(browser, *tab));
+            actions
+        }
         // A warm that crashed is over; the tab loads afresh when shown.
         EngineEvent::TabCrashed { tab, .. } if crate::command::end_warm(browser, *tab) => {
             vec![EngineAction::CloseTab(*tab)]
@@ -1141,6 +1166,75 @@ mod tests {
             .is_empty()
         );
         assert_eq!(format!("{:?}", b.windows), before);
+    }
+
+    /// A window with `opener`, a tab `opener` opened for a download, and a
+    /// tab to its right.
+    fn a_download_opened_a_tab(background: bool) -> (Browser, WindowId, TabId, TabId) {
+        let (mut b, window, opener) = one_window();
+        dispatch(
+            &mut b,
+            &Command::NewTab {
+                window,
+                url: Some(url("https://right.example/")),
+            },
+        );
+        dispatch(&mut b, &Command::ActivateTab(opener));
+        apply(
+            &mut b,
+            &EngineEvent::NewTabRequested {
+                opener,
+                pending: PendingTab(7),
+                background,
+            },
+        );
+        let tab = b.window(window).unwrap().tabs[1].id;
+        (b, window, opener, tab)
+    }
+
+    #[test]
+    fn a_tab_that_was_a_download_closes_and_its_opener_is_shown_again() {
+        let (mut b, window, opener, tab) = a_download_opened_a_tab(false);
+        assert_eq!(b.window(window).unwrap().active, tab);
+        let actions = apply(&mut b, &EngineEvent::TabWasDownload { tab, opener });
+        let w = b.window(window).unwrap();
+        assert_eq!(w.active, opener, "the opener, not the tab to the right");
+        assert_eq!(w.tabs.len(), 2);
+        assert!(w.tab(tab).is_none());
+        assert_eq!(
+            actions,
+            vec![
+                EngineAction::Hide(tab),
+                EngineAction::Show(opener),
+                EngineAction::CloseTab(tab),
+            ]
+        );
+        assert!(
+            apply(&mut b, &EngineEvent::TabWasDownload { tab, opener }).is_empty(),
+            "a tab that is gone"
+        );
+    }
+
+    #[test]
+    fn a_background_tab_that_was_a_download_leaves_the_active_tab_alone() {
+        let (mut b, window, opener, tab) = a_download_opened_a_tab(true);
+        let right = b.window(window).unwrap().tabs[2].id;
+        dispatch(&mut b, &Command::ActivateTab(right));
+        let actions = apply(&mut b, &EngineEvent::TabWasDownload { tab, opener });
+        assert_eq!(b.window(window).unwrap().active, right);
+        assert_eq!(actions, vec![EngineAction::CloseTab(tab)]);
+    }
+
+    #[test]
+    fn the_only_tab_left_stays_though_it_was_a_download() {
+        // Its opener was closed meanwhile: closing this one would quit.
+        let (mut b, window, opener, tab) = a_download_opened_a_tab(false);
+        let right = b.window(window).unwrap().tabs[2].id;
+        dispatch(&mut b, &Command::CloseTab(opener));
+        dispatch(&mut b, &Command::CloseTab(right));
+        let actions = apply(&mut b, &EngineEvent::TabWasDownload { tab, opener });
+        assert!(actions.is_empty());
+        assert_eq!(b.window(window).unwrap().active, tab);
     }
 
     #[test]

@@ -290,6 +290,9 @@ pub trait TabHost {
     /// `EngineEvent::NewTabRequested`). Returns false if the engine no
     /// longer holds it.
     fn adopt_tab(&mut self, pending: PendingTab, tab: TabId) -> bool;
+    /// Close the tab. A download started from it goes on: an engine whose
+    /// downloads end with the page's browser keeps that browser, out of
+    /// sight, until they have ended.
     fn close_tab(&mut self, tab: TabId);
     fn has_tab(&self, tab: TabId) -> bool;
     fn navigate(&self, tab: TabId, url: Url);

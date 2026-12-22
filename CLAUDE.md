@@ -5,7 +5,7 @@ model, the egui chrome, and the winit application, generic over an engine
 trait. The browsers are separate repositories that depend on these crates by
 git revision. `README.md` has the crate table and the engine contract.
 
-_Last updated: 2026-12-17 (a completed site's icon is read on demand and the address bar leads with one: `chrome::site_icon`, `take_site_icon_misses`, `AddressLead`; before that, the same day, "New tab in folder" in a folder's menu, a folder's icon and palette, and an expanded folder's one body: `Command::NewTabInFolder`, `EngineAction::ShowLauncher`'s `folder`, `FolderIcon`, `Command::SetFolderIcon`, `Hugs`; see the convention "Folders are contiguous runs of tabs"; before that 2026-12-15, links for another application: `EngineEvent::ExternalLinkRequested`, `EngineAction::AskExternalLink` and `OpenExternal`, `Command::AnswerExternalLink`, `Tab::external`, `osmena_core::external`, the shell's `external_link.rs`; see the convention "A link for another application is the user's to open"; before that 2026-12-10, an engine's wake is served once a pass of the event loop: `pump_gate.rs`, `WinitWaker` keeps one wake queued; see the convention "An engine's wake is served once a pass" and the status section "the passkey dialog's freeze"; before that, the same day, a touchpad's pinch magnifies about the pointer where the engine can: `EngineInput::Pinch`, `EngineInfo::pinch_zoom`, `pinch::magnification`; see the status section "the pinch"; before that, the same day, a performance round on the branch
+_Last updated: 2026-12-22 (a tab opened for a download closes itself: `EngineEvent::TabWasDownload`, see the convention "Downloads are the engine's work"; before that, 2026-12-17, a completed site's icon is read on demand and the address bar leads with one: `chrome::site_icon`, `take_site_icon_misses`, `AddressLead`; before that, the same day, "New tab in folder" in a folder's menu, a folder's icon and palette, and an expanded folder's one body: `Command::NewTabInFolder`, `EngineAction::ShowLauncher`'s `folder`, `FolderIcon`, `Command::SetFolderIcon`, `Hugs`; see the convention "Folders are contiguous runs of tabs"; before that 2026-12-15, links for another application: `EngineEvent::ExternalLinkRequested`, `EngineAction::AskExternalLink` and `OpenExternal`, `Command::AnswerExternalLink`, `Tab::external`, `osmena_core::external`, the shell's `external_link.rs`; see the convention "A link for another application is the user's to open"; before that 2026-12-10, an engine's wake is served once a pass of the event loop: `pump_gate.rs`, `WinitWaker` keeps one wake queued; see the convention "An engine's wake is served once a pass" and the status section "the passkey dialog's freeze"; before that, the same day, a touchpad's pinch magnifies about the pointer where the engine can: `EngineInput::Pinch`, `EngineInfo::pinch_zoom`, `pinch::magnification`; see the status section "the pinch"; before that, the same day, a performance round on the branch
 `render-perf`: a pointer move over a page draws no frame, the swap no
 longer waits for the refresh and `repaint::FramePace` paces frames, the
 session and the history are written by `saver.rs`'s thread,
@@ -430,7 +430,11 @@ No engine is needed; the workspace builds in under a minute.
   the folder dialog. `quit_guard` in `dispatch` turns Quit, the last
   window's close and the last tab's close into `Prompt::QuitWithDownloads`
   while anything is going; `ForceQuit` is the answer. On exit the shell
-  marks what was going as interrupted and writes the list.
+  marks what was going as interrupted and writes the list. A download
+  belongs to no tab: closing the one it started from does not end it
+  (`TabHost::close_tab`), and a tab a page opened for what turned out to
+  be a download is closed by `EngineEvent::TabWasDownload`, which goes
+  back to its opener and leaves the only tab of the last window alone.
 - **Zoom is per site, kept by the model, applied by the engine.**
   `Tab::zoom` is the level; `set_zoom` in `command.rs` changes every
   tab on the host at once and records the site in `Browser::zoom`

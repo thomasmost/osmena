@@ -2380,6 +2380,7 @@ impl<E: Engine> ProfileApp<E> {
                 EngineEvent::UrlChanged { .. }
                     | EngineEvent::TitleChanged { .. }
                     | EngineEvent::TabClosed(_)
+                    | EngineEvent::TabWasDownload { .. }
                     | EngineEvent::NavigationBlocked { .. }
                     | EngineEvent::NewTabRequested { .. }
                     | EngineEvent::ExtensionRequest { .. }
@@ -2783,7 +2784,8 @@ fn tab_of(event: &EngineEvent) -> Option<TabId> {
         | EngineEvent::SleepAnswer { tab, .. }
         | EngineEvent::MediaCaptureChanged { tab, .. }
         | EngineEvent::FrameReady(tab)
-        | EngineEvent::TabClosed(tab) => Some(*tab),
+        | EngineEvent::TabClosed(tab)
+        | EngineEvent::TabWasDownload { tab, .. } => Some(*tab),
         EngineEvent::NewTabRequested { opener, .. }
         | EngineEvent::NewWindowRequested { opener, .. } => Some(*opener),
         EngineEvent::ContextMenuRequested { tab, .. } => Some(*tab),

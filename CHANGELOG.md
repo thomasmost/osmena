@@ -6,6 +6,11 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Added
 
+- `EngineEvent::TabWasDownload { tab, opener }`: a tab a page opened never
+  showed a page, because its address was a download. `apply` closes it and
+  shows its opener again (not the tab to its right); the only tab left
+  stays. `TabHost::close_tab` now says that a download started from the
+  tab goes on: an engine whose downloads end with the browser keeps it.
 - The address bar of an open tab leads with an icon: the page's own at
   rest; while typing, the icon of what Enter opens (the page the field
   completed to, a picked match, a typed address), a globe for a site
