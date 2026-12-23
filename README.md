@@ -434,7 +434,7 @@ The engine contract, in `osmena-engine`:
     is placed by its content corner), and the outer-corner placement on
     Windows and X11.
 - **Chromium's shortcuts**, with Cmd for Ctrl on macOS: tabs (`Ctrl+T`,
-  `Ctrl+W`/`Ctrl+F4`, `Ctrl+Shift+T` reopens the last closed, `Ctrl+Tab`
+  `Ctrl+W`/`Ctrl+F4`, `Ctrl+Shift+T` reopens the last closed where it was, `Ctrl+Tab`
   and `Ctrl+PgDn`/`Ctrl+PgUp` cycle, `Ctrl+1`–`Ctrl+8` and `Ctrl+9` jump),
   navigation (`Alt+Left`/`Alt+Right` or `Cmd+[`/`Cmd+]`, `Ctrl+R`/`F5`,
   `Ctrl+.` stops, `Alt+Home` or `Cmd+Shift+H` goes home), `Ctrl+L`/`Alt+D`

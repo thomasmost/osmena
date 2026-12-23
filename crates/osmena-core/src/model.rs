@@ -528,6 +528,73 @@ impl Window {
             }
         }
     }
+
+    /// Put `tab` right of the active tab, in its folder. A collapsed
+    /// folder shows as one chip, so there the tab goes after the whole
+    /// folder, outside it, where it can be seen.
+    pub(crate) fn insert_tab_after_active(&mut self, mut tab: Tab) {
+        let collapsed = self
+            .active_tab()
+            .folder
+            .filter(|id| self.folder(*id).is_some_and(|f| !f.expanded));
+        match collapsed.and_then(|id| self.tabs.iter().rposition(|t| t.folder == Some(id))) {
+            Some(last) => {
+                tab.folder = None;
+                self.tabs.insert(last + 1, tab);
+            }
+            None => self.insert_tab_after(self.active, tab),
+        }
+    }
+
+    /// Put `tab` back at `index`, or as near as the strip now allows: at
+    /// the end of a shorter strip, and at the nearer end of `folder` when
+    /// that is still here and `index` is no longer in it. With `folder`
+    /// gone (or `None`) the tab is loose, unless both its neighbours are
+    /// in one folder. A folder it lands in is expanded, to show it.
+    pub(crate) fn insert_tab_back(&mut self, index: usize, folder: Option<FolderId>, mut tab: Tab) {
+        let in_folder = |t: &Tab| folder.is_some() && t.folder == folder;
+        let run = self
+            .tabs
+            .iter()
+            .position(in_folder)
+            .zip(self.tabs.iter().rposition(in_folder));
+        let at = match run {
+            Some((first, last)) => {
+                tab.folder = folder;
+                index.clamp(first, last + 1)
+            }
+            None => {
+                let at = index.min(self.tabs.len());
+                tab.folder = folder_between(&self.tabs, at);
+                at
+            }
+        };
+        if let Some(f) = tab.folder.and_then(|id| self.folder_mut(id)) {
+            f.expanded = true;
+        }
+        self.tabs.insert(at, tab);
+    }
+}
+
+/// The folder a tab put at `index` of `tabs` lands in: the one both its
+/// neighbours share, if they do.
+pub(crate) fn folder_between(tabs: &[Tab], index: usize) -> Option<FolderId> {
+    let before = tabs.get(index.checked_sub(1)?)?.folder;
+    before.filter(|_| tabs.get(index).is_some_and(|after| after.folder == before))
+}
+
+/// A tab the user closed: its address, and where it was, for "Reopen
+/// closed tab" to put it back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClosedTab {
+    pub url: Url,
+    /// The window it was in; `None` when that is not known (a session
+    /// file that does not say).
+    pub window: Option<WindowId>,
+    /// Its place in that window's strip at the moment it closed.
+    pub index: usize,
+    /// The folder it was in.
+    pub folder: Option<FolderId>,
 }
 
 /// `1` → "A", `26` → "Z", `27` → "AA", like spreadsheet columns.
@@ -554,9 +621,9 @@ pub struct Browser {
     /// (a profile restarted after a fault): shown in the status area as
     /// written, until dismissed. Never saved.
     pub notice: Option<String>,
-    /// The URLs of tabs the user closed, oldest first, at most
+    /// The tabs the user closed, oldest first, at most
     /// [`Browser::MAX_CLOSED_TABS`]; "Reopen closed tab" pops the last.
-    pub closed_tabs: Vec<Url>,
+    pub closed_tabs: Vec<ClosedTab>,
     /// The installed extensions, as the engine last reported them. Empty
     /// for an engine without extensions.
     pub extensions: Vec<Extension>,
@@ -668,12 +735,12 @@ impl Browser {
             .map(|w| w.id)
     }
 
-    /// Remember `url` as the most recently closed tab.
-    pub(crate) fn remember_closed(&mut self, url: Url) {
+    /// Remember `tab` as the most recently closed one.
+    pub(crate) fn remember_closed(&mut self, tab: ClosedTab) {
         if self.closed_tabs.len() == Self::MAX_CLOSED_TABS {
             self.closed_tabs.remove(0);
         }
-        self.closed_tabs.push(url);
+        self.closed_tabs.push(tab);
     }
 
     pub fn window(&self, id: WindowId) -> Option<&Window> {
@@ -828,12 +895,17 @@ mod tests {
     fn closed_tabs_are_capped_dropping_the_oldest() {
         let mut b = browser();
         for i in 0..=Browser::MAX_CLOSED_TABS {
-            b.remember_closed(url(&format!("https://{i}.example/")));
+            b.remember_closed(ClosedTab {
+                url: url(&format!("https://{i}.example/")),
+                window: None,
+                index: 0,
+                folder: None,
+            });
         }
         assert_eq!(b.closed_tabs.len(), Browser::MAX_CLOSED_TABS);
-        assert_eq!(b.closed_tabs[0].as_str(), "https://1.example/");
+        assert_eq!(b.closed_tabs[0].url.as_str(), "https://1.example/");
         assert_eq!(
-            b.closed_tabs.last().unwrap().as_str(),
+            b.closed_tabs.last().unwrap().url.as_str(),
             format!("https://{}.example/", Browser::MAX_CLOSED_TABS)
         );
     }

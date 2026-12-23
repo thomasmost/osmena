@@ -35,7 +35,7 @@ All notable changes to the osmena crates. The crates version together.
   what it opens (`NewTab` with a URL, `SearchInNewTab`, `AskInNewTab`)
   inside the same command, and `dispatch` opens the tab as it would alone
   and then puts it at the folder's end, with the folder expanded. A folder
-  that went while the panel was up leaves the tab loose, at the end.
+  that went while the panel was up leaves it any new tab.
   `ChromeState::open_launcher` is unchanged; a browser that names
   `ShowLauncher` itself needs the new field.
 - Links for another application (`zoommtg:`, `zoomus:`, `mailto:`,
@@ -137,6 +137,20 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Changed
 
+- A new tab opens right of the active tab, not at the end of the strip,
+  and joins its folder; when that folder is collapsed the tab goes after
+  it, outside. This covers every `Command::NewTab` with a URL,
+  `SearchInNewTab`, `AskInNewTab` and `OpenBookmarkGroup`. A tab an
+  extension opens still goes to the end, and "New tab in folder" to the
+  folder's end.
+- "Reopen closed tab" puts the tab back where it was in the strip, and in
+  its folder (expanding it), as near as the strip now allows; tabs closed
+  together each go back to their own place. A tab closed in another window
+  opens right of the active one. It holds across a restart that brings the
+  windows back. `Browser::closed_tabs` is now a list of `ClosedTab { url,
+  window, index, folder }`, and `Session::closed_places`
+  (`SessionClosedPlace`) is new; a session file without it still loads,
+  and older builds still read `closed_tabs`.
 - A folder's chip leads with its icon where the disclosure triangle
   was.
 - An expanded folder is one body in the strip: its chip's fill and

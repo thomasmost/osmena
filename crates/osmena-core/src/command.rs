@@ -18,8 +18,8 @@ use crate::launch::{
 };
 use crate::media::MediaRequest;
 use crate::model::{
-    Browser, FindState, Folder, FolderIcon, FolderId, LoadState, Tab, TabId, Window, WindowId,
-    about_blank, site_key,
+    Browser, ClosedTab, FindState, Folder, FolderIcon, FolderId, LoadState, Tab, TabId, Window,
+    WindowId, about_blank, folder_between, site_key,
 };
 use crate::profile::{Avatar, DEFAULT_PROFILE_NAME, ProfileEntry};
 use crate::session::{Session, WindowGeometry};
@@ -32,6 +32,9 @@ use crate::zoom::{ZOOM_MAX, ZOOM_MIN, next_step};
 /// mutates the model from the UI side.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
+    /// A new tab at `url`, right of the window's active tab and in its
+    /// folder (after the folder, outside it, when that is collapsed);
+    /// with no `url` the Launch Panel is asked first.
     NewTab {
         window: WindowId,
         url: Option<Url>,
@@ -43,8 +46,8 @@ pub enum Command {
     /// `SearchInNewTab` or an `AskInNewTab`, which opens as it would
     /// alone and then joins the folder. Any other command in `open` does
     /// nothing. A folder that is gone by the time of the answer (its
-    /// last tab closed under the panel) leaves the tab loose, at the
-    /// end.
+    /// last tab closed under the panel) leaves it any new tab, right of
+    /// the active one.
     NewTabInFolder {
         folder: FolderId,
         open: Option<Box<Command>>,
@@ -320,7 +323,9 @@ pub enum Command {
     },
     ActivateLastTab(WindowId),
     /// Open the most recently closed tab (its URL) as a new tab of
-    /// `window`; nothing if no tab was closed.
+    /// `window`; nothing if no tab was closed. It goes back where it was
+    /// in the strip, and in its folder, as near as the strip now allows;
+    /// one closed in another window opens right of the active tab.
     ReopenClosedTab(WindowId),
     Navigate {
         tab: TabId,
@@ -1016,7 +1021,7 @@ pub enum EngineAction {
 pub fn dispatch(browser: &mut Browser, cmd: &Command) -> Vec<EngineAction> {
     match cmd {
         Command::NewTab { window, url } => match url {
-            Some(url) => new_tab(browser, *window, url.clone()),
+            Some(url) => new_tab(browser, *window, url.clone(), TabPlace::AfterActive),
             None => show_launcher(browser, *window, None),
         },
         Command::NewTabInFolder { folder, open } => {
@@ -1224,7 +1229,7 @@ pub fn dispatch(browser: &mut Browser, cmd: &Command) -> Vec<EngineAction> {
                 .unwrap_or_default();
             let mut actions = Vec::new();
             for url in urls {
-                actions.extend(new_tab(browser, *window, url));
+                actions.extend(new_tab(browser, *window, url, TabPlace::AfterActive));
             }
             actions
         }
@@ -1568,7 +1573,17 @@ pub fn dispatch(browser: &mut Browser, cmd: &Command) -> Vec<EngineAction> {
                 return Vec::new();
             }
             match browser.closed_tabs.pop() {
-                Some(url) => new_tab(browser, *window, url),
+                Some(closed) => {
+                    let place = if closed.window == Some(*window) {
+                        TabPlace::Back {
+                            index: closed.index,
+                            folder: closed.folder,
+                        }
+                    } else {
+                        TabPlace::AfterActive
+                    };
+                    new_tab(browser, *window, closed.url, place)
+                }
                 None => Vec::new(),
             }
         }
@@ -1783,7 +1798,7 @@ pub fn dispatch(browser: &mut Browser, cmd: &Command) -> Vec<EngineAction> {
             None => Vec::new(),
         },
         Command::SearchInNewTab { window, query } => match browser.settings.search.url_for(query) {
-            Some(url) => new_tab(browser, *window, url),
+            Some(url) => new_tab(browser, *window, url, TabPlace::AfterActive),
             None => Vec::new(),
         },
         Command::AskInNewTab {
@@ -1796,7 +1811,7 @@ pub fn dispatch(browser: &mut Browser, cmd: &Command) -> Vec<EngineAction> {
             .ask_template(*kind)
             .and_then(|t| t.url_for(query))
         {
-            Some(url) => new_tab(browser, *window, url),
+            Some(url) => new_tab(browser, *window, url, TabPlace::AfterActive),
             None => Vec::new(),
         },
         Command::MoveWidget { kind, index } => {
@@ -2013,8 +2028,11 @@ pub fn dispatch(browser: &mut Browser, cmd: &Command) -> Vec<EngineAction> {
 pub fn restore_session(browser: &mut Browser, session: &Session) -> Vec<EngineAction> {
     let mut actions = Vec::new();
     let mut warm = Vec::new();
+    // The window and the folders each of the session's windows became.
+    let mut restored: Vec<Option<(WindowId, Vec<FolderId>)>> = Vec::new();
     for sw in &session.windows {
         if sw.tabs.is_empty() {
+            restored.push(None);
             continue;
         }
         let active = sw.active.min(sw.tabs.len() - 1);
@@ -2095,9 +2113,22 @@ pub fn restore_session(browser: &mut Browser, session: &Session) -> Vec<EngineAc
                 .filter(|t| t.deferred && t.blocked.is_none())
                 .map(|t| t.id),
         );
+        restored.push(Some((
+            window,
+            folder_ids.into_iter().map(|(_, id)| id).collect(),
+        )));
     }
-    for url in &session.closed_tabs {
-        browser.remember_closed(url.clone());
+    for (i, url) in session.closed_tabs.iter().enumerate() {
+        let place = session.closed_places.get(i);
+        let window = place
+            .and_then(|p| restored.get(p.window?))
+            .and_then(Option::as_ref);
+        browser.remember_closed(ClosedTab {
+            url: url.clone(),
+            window: window.map(|(id, _)| *id),
+            index: place.map_or(0, |p| p.index),
+            folder: window.and_then(|(_, folders)| folders.get(place?.folder_index?).copied()),
+        });
     }
     if !warm.is_empty() {
         actions.push(EngineAction::WarmTabs(warm));
@@ -2537,16 +2568,32 @@ pub fn open_window(browser: &mut Browser, url: Url) -> Vec<EngineAction> {
     }]
 }
 
-/// Remember the URLs of `tabs` (those that exist, in the given order) for
-/// "Reopen closed tab". Only tabs the user closes are remembered: a tab
+/// Remember `tabs` (those that exist, in the given order), about to be
+/// closed, for "Reopen closed tab". Each one's place is the one it has
+/// once those before it are gone, so reopening them, last first, puts
+/// every one back where it was. Only tabs the user closes are remembered: a tab
 /// moved to another window or profile is closed here too, but not lost.
 fn remember_closed(browser: &mut Browser, tabs: &[TabId]) {
-    let urls: Vec<Url> = tabs
-        .iter()
-        .filter_map(|tab| browser.tab(*tab).map(|t| t.url.clone()))
-        .collect();
-    for url in urls {
-        browser.remember_closed(url);
+    let mut gone: Vec<TabId> = Vec::new();
+    for tab in tabs {
+        let Some(w) = browser.windows.iter().find(|w| w.tab(*tab).is_some()) else {
+            continue;
+        };
+        let index = w
+            .tabs
+            .iter()
+            .take_while(|t| t.id != *tab)
+            .filter(|t| !gone.contains(&t.id))
+            .count();
+        let t = w.tab(*tab).expect("found by this tab");
+        let closed = ClosedTab {
+            url: t.url.clone(),
+            window: Some(w.id),
+            index,
+            folder: t.folder,
+        };
+        browser.remember_closed(closed);
+        gone.push(*tab);
     }
 }
 
@@ -2801,10 +2848,11 @@ fn new_tab_in_folder(
     if let Some(w) = window.and_then(|window| browser.window_mut(window))
         && !before.contains(&w.active)
     {
-        let new = w.active;
-        if let Some(t) = w.tabs.iter_mut().find(|t| t.id == new) {
-            t.folder = Some(folder);
-        }
+        // To the strip's end first, so that gathering, which keeps the
+        // strip's order, makes it the folder's last.
+        let mut t = w.tabs.remove(w.active_index());
+        t.folder = Some(folder);
+        w.tabs.push(t);
         if let Some(f) = w.folder_mut(folder) {
             f.expanded = true;
         }
@@ -2813,8 +2861,26 @@ fn new_tab_in_folder(
     actions
 }
 
+/// Where in the strip a new tab goes.
+enum TabPlace {
+    /// Right of the active tab ([`Window::insert_tab_after_active`]).
+    AfterActive,
+    /// Last, outside any folder.
+    End,
+    /// Where a closed tab was ([`Window::insert_tab_back`]).
+    Back {
+        index: usize,
+        folder: Option<FolderId>,
+    },
+}
+
 /// A new tab at `url`, active, with the focus left on its page.
-fn new_tab(browser: &mut Browser, window: WindowId, url: Url) -> Vec<EngineAction> {
+fn new_tab(
+    browser: &mut Browser,
+    window: WindowId,
+    url: Url,
+    place: TabPlace,
+) -> Vec<EngineAction> {
     if browser.window(window).is_none() {
         return Vec::new();
     }
@@ -2825,7 +2891,11 @@ fn new_tab(browser: &mut Browser, window: WindowId, url: Url) -> Vec<EngineActio
         .expect("window existence checked above");
     let previous = w.active;
     put_behind(w, previous);
-    w.tabs.push(t);
+    match place {
+        TabPlace::AfterActive => w.insert_tab_after_active(t),
+        TabPlace::End => w.tabs.push(t),
+        TabPlace::Back { index, folder } => w.insert_tab_back(index, folder, t),
+    }
     w.active = tab;
     w.select_only(tab);
     let mut actions = vec![
@@ -3145,12 +3215,7 @@ fn move_tabs(browser: &mut Browser, tabs: &[TabId], index: usize) {
     }
     let at = index.min(rest.len());
     // The folder of the landing place: the one both neighbours share.
-    let folder = match (at.checked_sub(1).and_then(|i| rest.get(i)), rest.get(at)) {
-        (Some(before), Some(after)) if before.folder.is_some() && before.folder == after.folder => {
-            before.folder
-        }
-        _ => None,
-    };
+    let folder = folder_between(&rest, at);
     for tab in &mut moving {
         tab.folder = folder;
     }
@@ -3215,7 +3280,7 @@ fn place_moved_tabs(
         .map(|w| w.tabs.len() - already)
         .unwrap_or(0);
     for (_, url, _) in &moving[already..] {
-        actions.extend(new_tab(browser, window, url.clone()));
+        actions.extend(new_tab(browser, window, url.clone(), TabPlace::End));
     }
     let to_activate = {
         let w = browser.window(window).expect("window existence checked");
@@ -3473,7 +3538,7 @@ fn answer_request(
                     .ok_or_else(|| "No current window".to_string())?,
             };
             if *active {
-                let actions = new_tab(browser, window, url.clone());
+                let actions = new_tab(browser, window, url.clone(), TabPlace::End);
                 let tab = browser.window(window).expect("checked above").active;
                 Ok((actions, ExtensionReply::Tab(tab)))
             } else {
@@ -5299,14 +5364,14 @@ mod tests {
         dispatch(&mut b, &Command::CloseTab(a));
         dispatch(&mut b, &Command::CloseTabs(vec![bb]));
         assert_eq!(
-            b.closed_tabs,
+            closed_urls(&b),
             vec![url("https://a.example/"), url("https://b.example/")]
         );
         let actions = dispatch(&mut b, &Command::ReopenClosedTab(window));
         let w = b.window(window).unwrap();
-        let reopened = w.tabs[1].id;
+        let reopened = w.tabs[0].id;
         assert_eq!(w.active, reopened);
-        assert_eq!(w.tabs[1].url.as_str(), "https://b.example/");
+        assert_eq!(w.tabs[0].url.as_str(), "https://b.example/");
         assert_eq!(
             actions,
             vec![
@@ -5319,9 +5384,239 @@ mod tests {
             ],
             "a reopened tab keeps the focus on the page"
         );
-        assert_eq!(b.closed_tabs, vec![url("https://a.example/")]);
+        assert_eq!(closed_urls(&b), vec![url("https://a.example/")]);
         assert!(dispatch(&mut b, &Command::ReopenClosedTab(WindowId(99))).is_empty());
         assert_eq!(b.closed_tabs.len(), 1, "an unknown window pops nothing");
+    }
+
+    fn open_tab(b: &mut Browser, window: WindowId, address: &str) -> TabId {
+        dispatch(
+            b,
+            &Command::NewTab {
+                window,
+                url: Some(url(address)),
+            },
+        );
+        b.window(window).unwrap().active
+    }
+
+    #[test]
+    fn a_new_tab_opens_right_of_the_active_one() {
+        let (mut b, window, t) = window_with_tabs(3);
+        dispatch(&mut b, &Command::ActivateTab(t[0]));
+        let new = open_tab(&mut b, window, "https://new.example/");
+        assert_eq!(order(&b, window), vec![t[0], new, t[1], t[2]]);
+        dispatch(&mut b, &Command::ActivateTab(t[1]));
+        dispatch(
+            &mut b,
+            &Command::SearchInNewTab {
+                window,
+                query: "tides".to_string(),
+            },
+        );
+        let searched = b.window(window).unwrap().active;
+        assert_eq!(order(&b, window), vec![t[0], new, t[1], searched, t[2]]);
+    }
+
+    #[test]
+    fn a_new_tab_joins_an_expanded_folder_and_stands_after_a_collapsed_one() {
+        let (mut b, window, t, first, _) = two_folders();
+        dispatch(
+            &mut b,
+            &Command::SetFolderExpanded {
+                folder: first,
+                expanded: true,
+            },
+        );
+        dispatch(&mut b, &Command::ActivateTab(t[1]));
+        let joined = open_tab(&mut b, window, "https://new.example/");
+        assert_eq!(
+            b.window(window).unwrap().folder_tabs(first),
+            vec![t[1], joined, t[2]]
+        );
+        dispatch(&mut b, &Command::ActivateTab(t[1]));
+        dispatch(
+            &mut b,
+            &Command::SetFolderExpanded {
+                folder: first,
+                expanded: false,
+            },
+        );
+        let loose = open_tab(&mut b, window, "https://loose.example/");
+        assert_eq!(b.tab(loose).unwrap().folder, None);
+        assert_eq!(
+            order(&b, window),
+            vec![t[0], t[1], joined, t[2], loose, t[3], t[4], t[5]]
+        );
+    }
+
+    #[test]
+    fn a_new_tab_in_a_folder_is_its_last_wherever_the_active_tab_is() {
+        for at in 0..6 {
+            let (mut b, window, t, first, _) = two_folders();
+            dispatch(&mut b, &Command::ActivateTab(t[at]));
+            dispatch(
+                &mut b,
+                &Command::NewTabInFolder {
+                    folder: first,
+                    open: Some(Box::new(Command::NewTab {
+                        window,
+                        url: Some(url("https://new.example/")),
+                    })),
+                },
+            );
+            let new = b.window(window).unwrap().active;
+            assert_eq!(
+                order(&b, window),
+                vec![t[0], t[1], t[2], new, t[3], t[4], t[5]],
+                "with tab {at} active"
+            );
+            assert_eq!(b.tab(new).unwrap().folder, Some(first));
+        }
+    }
+
+    fn closed_urls(b: &Browser) -> Vec<Url> {
+        b.closed_tabs.iter().map(|c| c.url.clone()).collect()
+    }
+
+    fn reopen(b: &mut Browser, window: WindowId) -> TabId {
+        dispatch(b, &Command::ReopenClosedTab(window));
+        b.window(window).unwrap().active
+    }
+
+    #[test]
+    fn a_reopened_tab_comes_back_where_it_was() {
+        let (mut b, window, t) = window_with_tabs(4);
+        dispatch(&mut b, &Command::CloseTab(t[1]));
+        dispatch(&mut b, &Command::ActivateTab(t[3]));
+        let back = reopen(&mut b, window);
+        assert_eq!(order(&b, window), vec![t[0], back, t[2], t[3]]);
+    }
+
+    #[test]
+    fn tabs_closed_together_each_come_back_where_they_were() {
+        let (mut b, window, t) = window_with_tabs(5);
+        // In no particular order, as a selection may be.
+        dispatch(&mut b, &Command::CloseTabs(vec![t[3], t[1], t[2]]));
+        let third = reopen(&mut b, window);
+        let second = reopen(&mut b, window);
+        let fourth = reopen(&mut b, window);
+        assert_eq!(order(&b, window), vec![t[0], second, third, fourth, t[4]]);
+    }
+
+    #[test]
+    fn a_tab_reopened_in_a_shorter_strip_goes_to_the_end() {
+        let (mut b, window, t) = window_with_tabs(4);
+        dispatch(&mut b, &Command::CloseTab(t[3]));
+        dispatch(
+            &mut b,
+            &Command::MoveTabsToNewWindow {
+                tabs: vec![t[1], t[2]],
+                place: None,
+                folder: None,
+            },
+        );
+        let back = reopen(&mut b, window);
+        assert_eq!(order(&b, window), vec![t[0], back]);
+    }
+
+    #[test]
+    fn a_tab_of_another_window_reopens_right_of_the_active_one() {
+        let (mut b, window, t) = window_with_tabs(3);
+        dispatch(&mut b, &Command::NewWindow);
+        let other = b.windows[1].id;
+        dispatch(&mut b, &Command::CloseWindow(other));
+        dispatch(&mut b, &Command::ActivateTab(t[1]));
+        let back = reopen(&mut b, window);
+        assert_eq!(order(&b, window), vec![t[0], t[1], back, t[2]]);
+    }
+
+    #[test]
+    fn a_tab_closed_in_a_folder_reopens_in_it_and_shows() {
+        let (mut b, window, t, first, _) = two_folders();
+        dispatch(&mut b, &Command::CloseTab(t[2]));
+        // The folder moves to the front and is collapsed meanwhile.
+        dispatch(
+            &mut b,
+            &Command::MoveFolder {
+                folder: first,
+                index: 0,
+            },
+        );
+        dispatch(
+            &mut b,
+            &Command::SetFolderExpanded {
+                folder: first,
+                expanded: false,
+            },
+        );
+        let back = reopen(&mut b, window);
+        let w = b.window(window).unwrap();
+        assert_eq!(w.folder_tabs(first), vec![t[1], back]);
+        assert!(w.folder(first).unwrap().expanded);
+        assert_eq!(order(&b, window), vec![t[1], back, t[0], t[3], t[4], t[5]]);
+    }
+
+    #[test]
+    fn a_tab_whose_folder_went_reopens_loose_where_it_was() {
+        let (mut b, window, t, first, _) = two_folders();
+        dispatch(&mut b, &Command::CloseFolder(first));
+        let second = reopen(&mut b, window);
+        let earlier = reopen(&mut b, window);
+        assert_eq!(
+            order(&b, window),
+            vec![t[0], earlier, second, t[3], t[4], t[5]]
+        );
+        assert_eq!(b.tab(second).unwrap().folder, None);
+    }
+
+    #[test]
+    fn a_closed_tabs_place_survives_a_restart() {
+        let (mut b, _, t) = window_with_tabs(4);
+        dispatch(&mut b, &Command::CloseTab(t[1]));
+        let text = Session::capture(&b, &|_| None).to_toml().unwrap();
+        let mut b = browser();
+        restore_session(&mut b, &Session::parse(&text).unwrap());
+        let window = b.windows[0].id;
+        let last = *order(&b, window).last().unwrap();
+        dispatch(&mut b, &Command::ActivateTab(last));
+        let before = order(&b, window);
+        let back = reopen(&mut b, window);
+        assert_eq!(
+            order(&b, window),
+            vec![before[0], back, before[1], before[2]]
+        );
+    }
+
+    #[test]
+    fn a_closed_tabs_folder_survives_a_restart() {
+        let (mut b, _, t, _, _) = two_folders();
+        // The last of the first folder: its place alone would leave it
+        // loose, beside the folder.
+        dispatch(&mut b, &Command::CloseTab(t[2]));
+        let text = Session::capture(&b, &|_| None).to_toml().unwrap();
+        let mut b = browser();
+        restore_session(&mut b, &Session::parse(&text).unwrap());
+        let window = b.windows[0].id;
+        let first = b.windows[0].folders[0].id;
+        let back = reopen(&mut b, window);
+        assert_eq!(b.tab(back).unwrap().folder, Some(first));
+        assert_eq!(order(&b, window)[2], back);
+    }
+
+    #[test]
+    fn a_session_file_without_places_reopens_right_of_the_active_tab() {
+        let (mut b, _, t) = window_with_tabs(4);
+        dispatch(&mut b, &Command::CloseTab(t[3]));
+        dispatch(&mut b, &Command::ActivateTab(t[0]));
+        let mut session = Session::capture(&b, &|_| None);
+        session.closed_places.clear();
+        let text = session.to_toml().unwrap();
+        let mut b = browser();
+        restore_session(&mut b, &Session::parse(&text).unwrap());
+        let window = b.windows[0].id;
+        let back = reopen(&mut b, window);
+        assert_eq!(order(&b, window)[1], back);
     }
 
     #[test]
@@ -5339,7 +5634,7 @@ mod tests {
         let new_window = b.windows[1].id;
         dispatch(&mut b, &Command::CloseWindow(window));
         assert_eq!(
-            b.closed_tabs,
+            closed_urls(&b),
             vec![url("https://b.example/"), url("https://c.example/")]
         );
         let _ = (bb, c);
@@ -5888,6 +6183,7 @@ mod tests {
         use crate::session::{SessionFolder, SessionTab, SessionWindow};
         Session {
             closed_tabs: vec![url("https://gone.example/")],
+            closed_places: Vec::new(),
             windows: vec![SessionWindow {
                 active: 1,
                 geometry: Some(WindowGeometry {
@@ -5968,6 +6264,7 @@ mod tests {
         let window = two_folders_named_alike();
         let saved = Session {
             closed_tabs: Vec::new(),
+            closed_places: Vec::new(),
             windows: vec![window.clone()],
         };
         let back = Session::parse(&saved.to_toml().unwrap()).unwrap();
@@ -6060,6 +6357,7 @@ title = "B"
             &mut b,
             &Session {
                 closed_tabs: Vec::new(),
+                closed_places: Vec::new(),
                 windows: vec![window],
             },
         );
@@ -6101,6 +6399,7 @@ title = "B"
             &mut b,
             &Session {
                 closed_tabs: Vec::new(),
+                closed_places: Vec::new(),
                 windows: vec![
                     window(vec![
                         tab("https://a.example/", "A"),
@@ -6282,7 +6581,7 @@ title = "B"
         // The deferred tabs, in strip order, for the shell to warm.
         assert_eq!(actions[2], EngineAction::WarmTabs(vec![a, c]));
         assert_eq!(actions.len(), 3);
-        assert_eq!(b.closed_tabs, vec![url("https://gone.example/")]);
+        assert_eq!(closed_urls(&b), vec![url("https://gone.example/")]);
         // Showing a deferred tab creates it; closing one asks nothing
         // of the engine.
         let actions = dispatch(&mut b, &Command::ActivateTab(a));
@@ -7117,7 +7416,7 @@ title = "B"
             .is_empty()
         );
         // The folder went while the panel was up: the tab still opens,
-        // at the end and in no folder.
+        // right of the active tab (here the last) and in no folder.
         dispatch(&mut b, &Command::Ungroup(first));
         dispatch(
             &mut b,

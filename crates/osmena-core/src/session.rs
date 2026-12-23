@@ -65,12 +65,32 @@ pub struct SessionWindow {
     pub tabs: Vec<SessionTab>,
 }
 
+/// Where a closed tab was.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionClosedPlace {
+    /// Its window's position in the session's `window` list; none when
+    /// that window is closed too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<usize>,
+    /// Its place in the window's strip.
+    #[serde(default)]
+    pub index: usize,
+    /// Its folder's position in the window's `folder` list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_index: Option<usize>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
     /// The URLs of tabs closed during the run, oldest first, so "Reopen
     /// closed tab" works across a restart.
     pub closed_tabs: Vec<Url>,
+    /// Where each of `closed_tabs` was, in the same order. A list of its
+    /// own, so that older builds still read the URLs; a file from one has
+    /// none.
+    #[serde(rename = "closed_place")]
+    pub closed_places: Vec<SessionClosedPlace>,
     #[serde(rename = "window")]
     pub windows: Vec<SessionWindow>,
 }
@@ -132,7 +152,22 @@ impl Session {
             })
             .collect();
         Session {
-            closed_tabs: browser.closed_tabs.clone(),
+            closed_tabs: browser.closed_tabs.iter().map(|c| c.url.clone()).collect(),
+            closed_places: browser
+                .closed_tabs
+                .iter()
+                .map(|c| {
+                    let window = browser.windows.iter().position(|w| Some(w.id) == c.window);
+                    SessionClosedPlace {
+                        window,
+                        index: c.index,
+                        folder_index: window.and_then(|at| {
+                            let folders = &browser.windows[at].folders;
+                            folders.iter().position(|f| Some(f.id) == c.folder)
+                        }),
+                    }
+                })
+                .collect(),
             windows,
         }
     }
@@ -177,6 +212,11 @@ mod tests {
     fn session() -> Session {
         Session {
             closed_tabs: vec![Url::parse("https://gone.example/").unwrap()],
+            closed_places: vec![SessionClosedPlace {
+                window: Some(1),
+                index: 3,
+                folder_index: None,
+            }],
             windows: vec![
                 SessionWindow {
                     active: 1,

@@ -5,7 +5,10 @@ model, the egui chrome, and the winit application, generic over an engine
 trait. The browsers are separate repositories that depend on these crates by
 git revision. `README.md` has the crate table and the engine contract.
 
-_Last updated: 2026-12-22 (a tab opened for a download closes itself: `EngineEvent::TabWasDownload`, see the convention "Downloads are the engine's work"; before that, 2026-12-17, a completed site's icon is read on demand and the address bar leads with one: `chrome::site_icon`, `take_site_icon_misses`, `AddressLead`; before that, the same day, "New tab in folder" in a folder's menu, a folder's icon and palette, and an expanded folder's one body: `Command::NewTabInFolder`, `EngineAction::ShowLauncher`'s `folder`, `FolderIcon`, `Command::SetFolderIcon`, `Hugs`; see the convention "Folders are contiguous runs of tabs"; before that 2026-12-15, links for another application: `EngineEvent::ExternalLinkRequested`, `EngineAction::AskExternalLink` and `OpenExternal`, `Command::AnswerExternalLink`, `Tab::external`, `osmena_core::external`, the shell's `external_link.rs`; see the convention "A link for another application is the user's to open"; before that 2026-12-10, an engine's wake is served once a pass of the event loop: `pump_gate.rs`, `WinitWaker` keeps one wake queued; see the convention "An engine's wake is served once a pass" and the status section "the passkey dialog's freeze"; before that, the same day, a touchpad's pinch magnifies about the pointer where the engine can: `EngineInput::Pinch`, `EngineInfo::pinch_zoom`, `pinch::magnification`; see the status section "the pinch"; before that, the same day, a performance round on the branch
+_Last updated: 2026-12-22 (a new tab opens right of the active one and a
+reopened tab goes back to its place: `TabPlace`, `ClosedTab`; see the
+convention "Folders are contiguous runs of tabs"; before that, the same
+day, a tab opened for a download closes itself: `EngineEvent::TabWasDownload`, see the convention "Downloads are the engine's work"; before that, 2026-12-17, a completed site's icon is read on demand and the address bar leads with one: `chrome::site_icon`, `take_site_icon_misses`, `AddressLead`; before that, the same day, "New tab in folder" in a folder's menu, a folder's icon and palette, and an expanded folder's one body: `Command::NewTabInFolder`, `EngineAction::ShowLauncher`'s `folder`, `FolderIcon`, `Command::SetFolderIcon`, `Hugs`; see the convention "Folders are contiguous runs of tabs"; before that 2026-12-15, links for another application: `EngineEvent::ExternalLinkRequested`, `EngineAction::AskExternalLink` and `OpenExternal`, `Command::AnswerExternalLink`, `Tab::external`, `osmena_core::external`, the shell's `external_link.rs`; see the convention "A link for another application is the user's to open"; before that 2026-12-10, an engine's wake is served once a pass of the event loop: `pump_gate.rs`, `WinitWaker` keeps one wake queued; see the convention "An engine's wake is served once a pass" and the status section "the passkey dialog's freeze"; before that, the same day, a touchpad's pinch magnifies about the pointer where the engine can: `EngineInput::Pinch`, `EngineInfo::pinch_zoom`, `pinch::magnification`; see the status section "the pinch"; before that, the same day, a performance round on the branch
 `render-perf`: a pointer move over a page draws no frame, the swap no
 longer waits for the refresh and `repaint::FramePace` paces frames, the
 session and the history are written by `saver.rs`'s thread,
@@ -656,13 +659,21 @@ No engine is needed; the workspace builds in under a minute.
   folder; `Window::gather_folder` keeps a folder's tabs together where
   its first tab is, `prune_folders` drops a folder whose last tab went
   (every tab removal calls it), and `strip_items` is the strip as drawn.
-  New tabs go to the end, outside any folder, except the folder menu's
-  "New tab in folder": `Command::NewTabInFolder` asks the Launch Panel
+  A new tab's place is `new_tab`'s `TabPlace`: right of the active tab
+  and in its folder (`Window::insert_tab_after_active`; after a
+  collapsed folder, outside it, where the tab can be seen), at the end
+  for an extension's tab and for tabs moved between windows, and for a
+  reopened tab where it was (`Window::insert_tab_back`). A closed tab's
+  place (`ClosedTab`) is counted as if the tabs closed with it before it
+  had gone already, so reopening, last first, undoes the closing; the
+  session keeps the places beside the URLs (`Session::closed_places`),
+  since older builds read `closed_tabs` as URLs only. The folder menu's
+  "New tab in folder" is apart: `Command::NewTabInFolder` asks the Launch Panel
   with the folder named (`EngineAction::ShowLauncher`'s `folder`,
   `ChromeState::open_launcher_for`), the panel wraps what it opens in
   the same command (`launch::for_folder`), and `new_tab_in_folder`
   opens the tab as usual, then puts it at the folder's end and expands
-  the folder; a folder gone by then leaves the tab loose.
+  the folder; with the folder gone by then it is any new tab.
   A folder has an icon (`Folder::icon`, `FolderIcon` in core, kept in
   the session): the dialog that names a folder (`Prompt::MoveToFolder`,
   `Prompt::RenameFolder`) draws `FolderIcon::ALL` as a palette
