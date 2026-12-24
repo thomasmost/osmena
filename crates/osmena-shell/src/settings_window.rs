@@ -195,7 +195,8 @@ impl<S: Surface> SettingsWindow<S> {
     /// `blocked` is the profile's blocked sites, read-only; the section's
     /// changes are commands. `update` and `can_update` feed the Updates
     /// section: where the browser is with updates, and whether this build
-    /// can update itself at all. `default_browser` feeds the Default browser
+    /// can update itself at all. `update_channel` is the channel the browser
+    /// follows, for the Channel row. `default_browser` feeds the Default browser
     /// section, shown only where the system has one to choose.
     #[allow(clippy::too_many_arguments)]
     pub fn handle_event(
@@ -207,6 +208,7 @@ impl<S: Surface> SettingsWindow<S> {
         support: Option<&ExtensionSupport>,
         blocked: &BlockedSites,
         update: &UpdateStatus,
+        update_channel: Channel,
         can_update: bool,
         can_download: bool,
         default_browser: DefaultBrowser,
@@ -231,6 +233,7 @@ impl<S: Surface> SettingsWindow<S> {
                 let updates = UpdatesSection {
                     brand: self.brand,
                     status: update,
+                    channel: update_channel,
                     can_update,
                 };
                 let activity = self.frame(
@@ -534,18 +537,19 @@ struct BlockedSection<'a> {
     notice: &'a mut Option<String>,
 }
 
-/// What the updates section draws from: the build, the status, and
-/// whether this build can update itself at all.
+/// What the updates section draws from: the build, the status, the
+/// channel the browser follows, and whether this build can update itself
+/// at all.
 #[derive(Clone, Copy)]
 struct UpdatesSection<'a> {
     brand: &'a Brand,
     status: &'a UpdateStatus,
+    channel: Channel,
     can_update: bool,
 }
 
 /// Whether the Updates section offers a channel: only a brand that
 /// announces builds on two has one to choose.
-#[cfg_attr(not(test), allow(dead_code))]
 fn offers_channels(source: Option<&UpdateSource>) -> bool {
     source.is_some_and(UpdateSource::has_channels)
 }
@@ -555,7 +559,6 @@ fn offers_channels(source: Option<&UpdateSource>) -> bool {
 /// follow Stable stays as it is until a stable build is newer. Build
 /// numbers are one sequence for both channels, so such a build that a
 /// check found up to date is newer than what the stable channel offers.
-#[cfg_attr(not(test), allow(dead_code))]
 fn channel_note(
     running: Option<Channel>,
     followed: Channel,
@@ -990,6 +993,7 @@ fn draw_updates(
     let UpdatesSection {
         brand,
         status,
+        channel,
         can_update,
     } = section;
     egui::Grid::new("updates-grid")
@@ -1025,6 +1029,37 @@ fn draw_updates(
                 activity.committed = true;
             }
             ui.end_row();
+
+            if offers_channels(brand.updates.as_ref()) {
+                ui.label("Channel");
+                ui.vertical(|ui| {
+                    let mut chosen = channel;
+                    ui.add_enabled_ui(can_update, |ui| {
+                        egui::ComboBox::from_id_salt("update-channel")
+                            .selected_text(chosen.label())
+                            .show_ui(ui, |ui| {
+                                for option in Channel::ALL {
+                                    ui.selectable_value(&mut chosen, option, option.label());
+                                }
+                            });
+                    });
+                    if chosen != channel {
+                        commands.push(Command::SetUpdateChannel(chosen));
+                    }
+                    ui.label(
+                        egui::RichText::new(match chosen {
+                            Channel::Stable => "A tested build, about once a week.",
+                            Channel::Developer => "Every change as it is made.",
+                        })
+                        .small()
+                        .weak(),
+                    );
+                    if let Some(note) = channel_note(brand.channel, channel, status) {
+                        ui.label(egui::RichText::new(note).small().weak());
+                    }
+                });
+                ui.end_row();
+            }
 
             ui.label("Status");
             ui.vertical(|ui| {

@@ -2849,6 +2849,7 @@ impl<E: Engine> ProfileApp<E> {
                 self.engine_info.extensions.as_ref(),
                 &self.browser.blocked,
                 &self.browser.update,
+                self.browser.update_channel,
                 self.brand.can_update(),
                 self.engine_info.downloads,
                 self.browser.default_browser,
