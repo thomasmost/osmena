@@ -2146,6 +2146,108 @@ mod tests {
         }
     }
 
+    /// The test brand of this module's sheets: the shell's test brand
+    /// (`profiles.rs`), with a build and an update source set per case.
+    static SHEET_BRAND: Brand = Brand {
+        name: "Test",
+        binary: "test",
+        data_dir: "Test",
+        homepage: "https://home.example/",
+        chrome_color: osmena_core::ChromeColor::Slate,
+        icon_png: &[],
+        version: "0.1.0",
+        build: None,
+        channel: None,
+        updates: None,
+        google_client_id: None,
+    };
+
+    #[test]
+    #[ignore = "writes pictures of the settings window's Updates section to target/sheets"]
+    fn sheet_of_the_updates_section() {
+        let dir = match std::env::var_os("OSMENA_SHEET_DIR") {
+            Some(dir) => std::path::PathBuf::from(dir),
+            None => {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/sheets")
+            }
+        };
+        let two = UpdateSource {
+            manifest_url: "https://updates.example/latest.toml",
+            developer_manifest_url: Some("https://updates.example/developer/latest.toml"),
+        };
+        let one = UpdateSource {
+            developer_manifest_url: None,
+            ..two
+        };
+        let cases = [
+            (
+                "stable",
+                two,
+                Some(Channel::Stable),
+                131,
+                Channel::Stable,
+                UpdateStatus::UpToDate,
+            ),
+            (
+                "developer",
+                two,
+                Some(Channel::Developer),
+                140,
+                Channel::Developer,
+                UpdateStatus::Idle,
+            ),
+            (
+                "waiting",
+                two,
+                Some(Channel::Developer),
+                140,
+                Channel::Stable,
+                UpdateStatus::UpToDate,
+            ),
+            (
+                "one-channel",
+                one,
+                None,
+                131,
+                Channel::Stable,
+                UpdateStatus::UpToDate,
+            ),
+        ];
+        for (name, source, stamp, build, followed, status) in cases {
+            let brand = Brand {
+                build: Some(build),
+                channel: stamp,
+                updates: Some(source),
+                ..SHEET_BRAND
+            };
+            for dark in [false, true] {
+                let mut settings = Settings {
+                    chrome_color: osmena_core::ChromeColor::Shell,
+                    ..Settings::default()
+                };
+                let size = egui::Vec2::new(720.0, 260.0);
+                let picture = crate::raster::render(2.0, size, dark, egui::Color32::WHITE, |ui| {
+                    theme::tint(ui.ctx(), settings.chrome_color);
+                    egui::CentralPanel::default().show_inside(ui, |ui| {
+                        ui.heading("Updates");
+                        ui.add_space(8.0);
+                        let mut activity = FormActivity::default();
+                        let mut commands = Vec::new();
+                        let section = UpdatesSection {
+                            brand: &brand,
+                            status: &status,
+                            channel: followed,
+                            can_update: true,
+                        };
+                        draw_updates(ui, &mut settings, section, &mut activity, &mut commands);
+                    });
+                });
+                let theme = if dark { "dark" } else { "light" };
+                picture.save_png(&dir.join(format!("settings-updates-{name}-{theme}.png")));
+            }
+        }
+    }
+
     /// The row is cut at the column's width, from its end: the keys
     /// stand first, so no description is long enough to hide them.
     #[test]
