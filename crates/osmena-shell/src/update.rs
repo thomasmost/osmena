@@ -26,7 +26,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use osmena_core::Brand;
-use osmena_core::update::{AvailableUpdate, BuildId, Manifest, UpdateStatus, platform_key};
+use osmena_core::update::{
+    AvailableUpdate, BuildId, Channel, Manifest, UpdateStatus, platform_key,
+};
 use sha2::{Digest, Sha256};
 use winit::event_loop::EventLoopProxy;
 
@@ -43,6 +45,49 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 /// A download that makes no progress for this long is given up.
 const BODY_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// The file, in the brand's data directory, that keeps what the user
+/// chose about updates for the whole browser.
+pub(crate) const CHOICE_NAME: &str = "update.toml";
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Choice {
+    #[serde(default)]
+    channel: Channel,
+}
+
+/// The update channel chosen for the browser whose data directory is
+/// `brand_dir`: stable when nothing was chosen or the file cannot be
+/// read as a choice.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn read_channel(brand_dir: &Path) -> Channel {
+    let path = brand_dir.join(CHOICE_NAME);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Channel::Stable,
+        Err(e) => {
+            log::warn!(
+                "cannot read {}: {e}; following the stable channel",
+                path.display()
+            );
+            return Channel::Stable;
+        }
+    };
+    match toml::from_str::<Choice>(&text) {
+        Ok(choice) => choice.channel,
+        Err(e) => {
+            log::warn!("{e} (in {}); following the stable channel", path.display());
+            Channel::Stable
+        }
+    }
+}
+
+/// Keep `channel` as the browser's choice.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn write_channel(brand_dir: &Path, channel: Channel) -> std::io::Result<()> {
+    let text = toml::to_string(&Choice { channel }).map_err(std::io::Error::other)?;
+    osmena_core::write_atomically(&brand_dir.join(CHOICE_NAME), &text)
+}
 
 /// Everything a check needs, cloned into its thread.
 #[derive(Clone)]
@@ -515,6 +560,27 @@ mod tests {
         assert_eq!(stale_build("previous-x.app"), None);
         assert_eq!(stale_build("notes.txt"), None);
         assert_eq!(stale_build(".DS_Store"), None);
+    }
+
+    #[test]
+    fn the_chosen_channel_is_read_back_and_anything_else_is_stable() {
+        let dir = tempfile::tempdir().unwrap();
+        // No file yet: stable.
+        assert_eq!(read_channel(dir.path()), Channel::Stable);
+        write_channel(dir.path(), Channel::Developer).unwrap();
+        assert_eq!(read_channel(dir.path()), Channel::Developer);
+        let text = std::fs::read_to_string(dir.path().join(CHOICE_NAME)).unwrap();
+        assert!(text.contains("channel = \"developer\""), "{text}");
+        write_channel(dir.path(), Channel::Stable).unwrap();
+        assert_eq!(read_channel(dir.path()), Channel::Stable);
+        // A file nobody can read as a choice: stable, and the file is left.
+        std::fs::write(dir.path().join(CHOICE_NAME), "channel = 3").unwrap();
+        assert_eq!(read_channel(dir.path()), Channel::Stable);
+        std::fs::write(dir.path().join(CHOICE_NAME), "channel = \"beta\"").unwrap();
+        assert_eq!(read_channel(dir.path()), Channel::Stable);
+        // A file with no choice in it (a later build may keep more there).
+        std::fs::write(dir.path().join(CHOICE_NAME), "").unwrap();
+        assert_eq!(read_channel(dir.path()), Channel::Stable);
     }
 
     #[test]
