@@ -36,6 +36,7 @@ static BRAND: Brand = Brand {
     icon_png: &[],
     version: "0.1.0",
     build: None,
+    channel: None,
     updates: None,
     google_client_id: None,
 };

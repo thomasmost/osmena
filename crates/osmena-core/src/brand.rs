@@ -33,6 +33,12 @@ pub struct Brand {
     /// time (`crate::update::build_number(option_env!(..))`). `None` for
     /// a build made outside CI, which never updates itself.
     pub build: Option<u64>,
+    /// The channel this build was made for, stamped at compile time
+    /// (`crate::update::build_channel(option_env!("OSMENA_BUILD_CHANNEL"))`).
+    /// For the build's description and the log only: nothing decides by
+    /// it. `None` for a build made outside the release pipeline and for a
+    /// brand with one channel.
+    pub channel: Option<Channel>,
     /// Where this brand's builds are announced, so the browser can check
     /// for a newer one; `None` for a browser that never checks.
     pub updates: Option<UpdateSource>,
@@ -58,10 +64,18 @@ impl Brand {
     }
 
     /// "Paladin 0.1.0 (build 150)", or "Paladin 0.1.0 (local build)".
+    /// A build stamped with its channel names it after the number:
+    /// "(build 150, stable)".
     pub fn describe_build(&self) -> String {
-        match self.build {
-            Some(build) => format!("{} {} (build {build})", self.name, self.version),
-            None => format!("{} {} (local build)", self.name, self.version),
+        match (self.build, self.channel) {
+            (Some(build), Some(channel)) => format!(
+                "{} {} (build {build}, {})",
+                self.name,
+                self.version,
+                channel.name()
+            ),
+            (Some(build), None) => format!("{} {} (build {build})", self.name, self.version),
+            (None, _) => format!("{} {} (local build)", self.name, self.version),
         }
     }
 }
@@ -69,7 +83,7 @@ impl Brand {
 use url::Url;
 
 use crate::settings::ChromeColor;
-use crate::update::{BuildId, UpdateSource};
+use crate::update::{BuildId, Channel, UpdateSource};
 
 /// What an engine offers for browser extensions. `None` in
 /// [`EngineInfo::extensions`] means the engine runs none, and the chrome
@@ -212,6 +226,7 @@ pub(crate) mod test_support {
         icon_png: &[],
         version: "0.1.0",
         build: Some(7),
+        channel: None,
         updates: Some(UpdateSource {
             manifest_url: "https://updates.example/latest.toml",
             developer_manifest_url: Some("https://updates.example/developer/latest.toml"),
@@ -246,6 +261,41 @@ mod tests {
 
     fn some_item(_: &Url) -> Option<String> {
         Some("x".to_string())
+    }
+
+    #[test]
+    fn a_build_describes_itself_with_its_number_and_its_channel() {
+        let brand = super::test_support::BRAND;
+        let (name, version) = (brand.name, brand.version);
+        let stamped = Brand {
+            build: Some(131),
+            channel: Some(Channel::Stable),
+            ..brand
+        };
+        assert_eq!(
+            stamped.describe_build(),
+            format!("{name} {version} (build 131, stable)")
+        );
+        // A numbered build with no channel stamp reads as it always did.
+        let numbered = Brand {
+            build: Some(131),
+            channel: None,
+            ..brand
+        };
+        assert_eq!(
+            numbered.describe_build(),
+            format!("{name} {version} (build 131)")
+        );
+        // A local build has neither, whatever it was stamped with.
+        let local = Brand {
+            build: None,
+            channel: Some(Channel::Developer),
+            ..brand
+        };
+        assert_eq!(
+            local.describe_build(),
+            format!("{name} {version} (local build)")
+        );
     }
 
     #[test]
