@@ -573,16 +573,24 @@ impl<E: Engine> Shell<E> {
                         app.run_commands(vec![Command::CheckForUpdates], event_loop)
                     });
                 } else {
-                    // One channel: nothing is written and nothing changes, but
-                    // the asking profile's model moved on the request, so every
-                    // profile is told the channel the browser really follows.
+                    // One channel: nothing is written and the channel stays. The
+                    // asking profile's model let go of its status on the request
+                    // (`follow_channel` sets Idle), so it is given the browser's
+                    // status back here, before `after_turn`'s sync: that sync then
+                    // finds every profile equal to `self.update` and pushes nothing.
                     log::debug!(
                         "this build has one update channel; the {} channel request is set aside, following the {} channel",
                         requested.name(),
                         channel.name()
                     );
-                    for app in self.profiles.iter_mut() {
-                        app.turn(&mut self.faults, now, |app| app.follow_channel(channel));
+                    let status = self.update.clone();
+                    for (index, app) in self.profiles.iter_mut().enumerate() {
+                        app.turn(&mut self.faults, now, |app| {
+                            app.follow_channel(channel);
+                            if index == from {
+                                app.set_update_status(status.clone());
+                            }
+                        });
                     }
                 }
             }
