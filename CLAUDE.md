@@ -5,7 +5,7 @@ model, the egui chrome, and the winit application, generic over an engine
 trait. The browsers are separate repositories that depend on these crates by
 git revision. `README.md` has the crate table and the engine contract.
 
-_Last updated: 2026-12-22 (a new tab opens right of the active one and a
+_Last updated: 2026-12-24 (update channels: `Channel`, `UpdateSource::developer_manifest_url`, `Brand::channel`, `Browser::update_channel`, `Command::SetUpdateChannel`, `Request::UpdateChannel`, `update.toml`; see the convention "Updates are the shell's; the model carries the status"; before that, 2026-12-22, a new tab opens right of the active one and a
 reopened tab goes back to its place: `TabPlace`, `ClosedTab`; see the
 convention "Folders are contiguous runs of tabs"; before that, the same
 day, a tab opened for a download closes itself: `EngineEvent::TabWasDownload`, see the convention "Downloads are the engine's work"; before that, 2026-12-17, a completed site's icon is read on demand and the address bar leads with one: `chrome::site_icon`, `take_site_icon_misses`, `AddressLead`; before that, the same day, "New tab in folder" in a folder's menu, a folder's icon and palette, and an expanded folder's one body: `Command::NewTabInFolder`, `EngineAction::ShowLauncher`'s `folder`, `FolderIcon`, `Command::SetFolderIcon`, `Hugs`; see the convention "Folders are contiguous runs of tabs"; before that 2026-12-15, links for another application: `EngineEvent::ExternalLinkRequested`, `EngineAction::AskExternalLink` and `OpenExternal`, `Command::AnswerExternalLink`, `Tab::external`, `osmena_core::external`, the shell's `external_link.rs`; see the convention "A link for another application is the user's to open"; before that 2026-12-10, an engine's wake is served once a pass of the event loop: `pump_gate.rs`, `WinitWaker` keeps one wake queued; see the convention "An engine's wake is served once a pass" and the status section "the passkey dialog's freeze"; before that, the same day, a touchpad's pinch magnifies about the pointer where the engine can: `EngineInput::Pinch`, `EngineInfo::pinch_zoom`, `pinch::magnification`; see the status section "the pinch"; before that, the same day, a performance round on the branch
@@ -163,7 +163,8 @@ installing its logger. The README's "How a browser uses it" has the code.
   chip, `sheet_of_the_memory_chip`);
   `cargo test -p osmena-shell sheet -- --ignored` for the settings
   window's Extensions section and its General section,
-  `sheet_of_the_general_section`.
+  `sheet_of_the_general_section`, and its Updates section,
+  `sheet_of_the_updates_section`.
 
 No engine is needed; the workspace builds in under a minute.
 
@@ -862,7 +863,7 @@ No engine is needed; the workspace builds in under a minute.
   and "another profile" is `process::open_in_profile`. Either way a
   `ProfileApp` knows only its own model, windows and engine. What it
   needs of the process it asks for with a `Request` (`OpenProfile`,
-  `HandOver`, `QuitAll`, `ProfilesChanged`), which `Shell::after_turn`
+  `HandOver`, `QuitAll`, `ProfilesChanged`, `UpdateChannel`), which `Shell::after_turn`
   carries out once the profile's turn is over; that is also where the
   update status is kept the same in every profile (whichever moved it
   wins) and where a profile whose windows are gone is taken away
@@ -931,9 +932,10 @@ No engine is needed; the workspace builds in under a minute.
   `osmena_shell::update` fetches `latest.toml`
   (`osmena_core::update::Manifest`), compares `BuildId`s, downloads
   into `Profile::updates_dir` and verifies the hash on a thread that
-  reports `AppEvent::Update(UpdateStatus)`; the app writes the status to
-  `Browser::update` the way it writes `profiles`, and the chrome, the
-  menus (`menus::UpdateMenu`) and the settings window draw from it.
+  reports `AppEvent::Update { channel, check, status }`; the app writes
+  the status to `Browser::update` the way it writes `profiles`, and the
+  chrome, the menus (`menus::UpdateMenu`) and the settings window draw
+  from it.
   The user's actions are commands (`CheckForUpdates`, `InstallUpdate`,
   `DismissUpdateFailure`); `dispatch` moves the status (Checking,
   Installing) and emits `EngineAction::{CheckForUpdates, InstallUpdate}`.
@@ -941,6 +943,40 @@ No engine is needed; the workspace builds in under a minute.
   behind a PowerShell that waits for the exit on Windows; a bundle swap
   and `open` on macOS) and ends in `Quit`. Nothing in osmena names a
   repository: the URL comes from the brand.
+  The update channel is the browser's, kept in `update.toml` in the
+  brand's data directory (`update::read_channel` at start,
+  `write_channel`), and `Browser::update_channel` carries it into each
+  model. `Command::SetUpdateChannel` goes through `dispatch` to
+  `command::follow_channel`, which puts the status back to Idle (it
+  described the other channel), or refuses the change while an update
+  is installing; then `EngineAction::SetUpdateChannel` becomes
+  `Request::UpdateChannel`, and `Shell::carry_out` writes the file,
+  copies the choice into every other profile and runs `CheckForUpdates`
+  in the profile that asked. `Updater::check` takes the channel. Each
+  check takes a serial from `Checks`, and every report carries it:
+  a change of channel retires the newest serial (`Updater::retire_checks`),
+  and `update::current_report` keeps a report only when it is for the
+  channel followed and from the newest check. A superseded check stops:
+  `download_to`'s read loop and `run_check`, before its download begins,
+  give up, and the part file is removed. Each check downloads to its own
+  file, `part_name`, and `place_download` moves the verified part into
+  place. A brand with one channel (no updater, or no developer manifest)
+  writes nothing for `SetUpdateChannel`: it stays on Stable and gives the
+  asking profile the browser's status again. `Brand::channel` is display
+  only: the "update available" line names the manifest's channel, and no
+  decision reads it. A brand's two channels must number their builds from
+  one sequence. Tests: `update.rs` in core
+  (`a_manifest_may_name_its_channel_and_an_older_one_names_none` and the
+  three beside it), `command.rs`
+  (`a_change_of_channel_frees_the_status_and_asks_the_process`), the
+  shell's `update.rs` (`a_report_for_a_channel_no_longer_followed_is_dropped`,
+  `the_chosen_channel_is_read_back_and_anything_else_is_stable`,
+  `an_older_check_of_the_followed_channel_is_dropped_and_the_newest_is_kept`,
+  `a_check_begun_before_the_channel_changed_and_back_is_never_current_again`,
+  `two_checks_name_their_download_files_apart_and_one_check_names_its_file_the_same`,
+  `a_brand_with_one_channel_follows_stable_whatever_the_file_says`), and
+  `settings_window.rs`
+  (`a_developer_build_following_stable_says_when_it_will_move`).
 - **The native window is asked, never driven, by the chrome.** The strip
   records a `WindowRequest` (drag, minimize, maximize, system menu) the
   way it records a `MenuRequest`; `BrowserWindow` acts on it after the
@@ -1261,6 +1297,48 @@ No engine is needed; the workspace builds in under a minute.
 - Commit to `main` unless asked for a branch. Conventional Commits.
 - The browsers' own docs (`README.md`, `CLAUDE.md`) describe what each one
   adds; the shared behaviour is documented here only.
+
+## Status and handoff (2026-12-24, update channels)
+
+The owner's decision of 2026-12-23: Nautilus gets a stable channel (a CEF
+built with H.264 and AAC, released weekly) beside the build of every push,
+and osmena learns that a brand may have two channels. The design is in
+Nautilus's repository, `docs/design-plans/2026-12-23-stable-channel.md`.
+The convention "Updates are the shell's; the model carries the status" says
+how it hangs together; the CHANGELOG has the entries.
+
+**Verified**: on the final tree, `cargo fmt --all --check` clean;
+`cargo clippy --workspace --all-targets --features osmena-engine/glutin -- -D warnings`
+and the same with `osmena-shell/test-hooks`, each exit 0;
+`cargo test --workspace --features osmena-engine/glutin`: osmena-core 448
+passed; osmena-chrome 362 passed, 10 ignored; osmena-shell 412 passed, 5
+ignored; osmena-engine 10 passed; osmena-xtask 6 passed. With
+`osmena-shell/test-hooks`, osmena-shell 427 passed, 5 ignored, the other
+crates as above. `cargo test -p osmena-shell --features osmena-engine/glutin sheet -- --ignored`:
+3 passed. Of the eight pictures `target/sheets/settings-updates-*.png`, the
+four light ones and the dark `waiting` were opened and read by the
+implementor of the sheet, and the light `waiting` again by the session's
+main agent. Seen: the Version rows read "Test 0.1.0 (build 131, stable)",
+"(build 140, developer)" and "(build 131)"; the Channel row is present in
+the first three and absent in `one-channel`; the selected text is the
+followed channel; the note is under the row in `waiting` only; nothing is
+clipped at 720 points. The other three dark pictures were not opened.
+
+**Not verified**: the row clicked in a real window (nobody has seen it in
+one); `Shell::carry_out`'s arm for `Request::UpdateChannel`, which has no
+unit test (no `Request` has one) and is first run in Nautilus's bundle; two
+profiles open showing the same choice; Windows, which CI checks only;
+Paladin, which needs `developer_manifest_url: None` and `channel: None` when
+its pin moves and was not built.
+
+**Known and left**: a check whose channel was left behind gives up at its
+next chunk read, so a connection that sends nothing holds it until the body
+timeout (10 minutes); a check superseded after its last read still places
+its verified file in `updates/`, which is harmless (a later check keeps an
+intact file, or replaces it). `install` does not hash the file again before
+running it: it runs on the main thread at quit, and the check that placed the
+file verified it. A manifest whose `channel` names a channel this build does
+not know is refused whole.
 
 ## Status and handoff (2026-12-15, links for another application)
 

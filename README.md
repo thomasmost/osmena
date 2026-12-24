@@ -40,7 +40,7 @@ engine crate.
 ## How a browser uses it
 
 ```rust
-use osmena_core::update::{UpdateSource, build_number};
+use osmena_core::update::{UpdateSource, build_channel, build_number};
 use osmena_core::{Brand, ChromeColor, EngineInfo, ExtensionSupport};
 
 static BRAND: Brand = Brand {
@@ -54,10 +54,14 @@ static BRAND: Brand = Brand {
     // CI sets OSMENA_BUILD_NUMBER when it packages a build; a local
     // build has none and never updates itself.
     build: build_number(option_env!("OSMENA_BUILD_NUMBER")),
+    // The channel the build was made for (OSMENA_BUILD_CHANNEL), or None.
+    channel: build_channel(option_env!("OSMENA_BUILD_CHANNEL")),
     // Where newer builds are announced (see "Updates" below), or None.
     updates: Some(UpdateSource {
         manifest_url: "https://github.com/thomasmost/nautilus/releases/latest/download/latest.toml",
+        developer_manifest_url: Some("https://github.com/thomasmost/nautilus/releases/download/channel-developer/latest.toml"),
     }),
+    google_client_id: None,
 };
 
 // In the engine crate:
@@ -608,8 +612,10 @@ The engine contract, in `osmena-engine`:
   has a number. The browser checks shortly after it starts and every
   six hours, downloads a newer build in the background, and offers
   "Restart to update" in the toolbar, the window menu, and the settings
-  window; the restart installs it and reopens the same profile. See
-  "Updates" below for what a browser's CI publishes.
+  window; the restart installs it and reopens the same profile. A brand
+  with a developer channel lets the user choose between Stable and
+  Developer in Settings. See "Updates" below for what a browser's CI
+  publishes.
 - **Extensions**, when the engine runs them (`EngineInfo::extensions`).
   The toolbar ends in a puzzle-piece button: its menu lists the installed
   extensions (click one to run its action: its popup under the button, or
@@ -900,6 +906,7 @@ itself), and the manifest's URL. The manifest is a TOML document,
 ```toml
 version = "0.1.0"
 build = 150
+channel = "stable"
 commit = "0123abcd"
 published = "2026-10-29T12:00:00Z"
 notes_url = "https://github.com/owner/repo/releases/tag/build-150"
@@ -944,6 +951,35 @@ browser up to date removes what the updates directory holds for builds
 up to the running one. To try the flow against a local server, build
 with `OSMENA_BUILD_NUMBER=1` and start the browser with the hidden
 `--update-manifest http://127.0.0.1:8000/latest.toml`.
+
+### Channels
+
+A brand may announce builds on two channels. `UpdateSource::manifest_url`
+is the stable channel's manifest and `developer_manifest_url` the developer
+channel's; with `None` there is one channel and nothing below is shown.
+
+The choice is the browser's, not a profile's: `update.toml` in the brand's
+data directory (`channel = "developer"`) is read at start, and `Stable` is
+used when it is absent or unreadable. The settings window's Updates section
+has the Channel row; `Command::SetUpdateChannel` changes it in every open
+profile and starts a check.
+
+The rule that installs only a newer build is the only rule, on either
+channel. It is safe across channels when the brand numbers both from one
+sequence (one CI workflow's run number); a brand must do so. A developer
+build told to follow Stable stays until a stable build is newer, and the
+section says so.
+
+A manifest may carry `channel = "stable"` or `channel = "developer"`, as the
+sample above shows; it is logged, and a manifest without it parses as
+before.
+
+`OSMENA_BUILD_CHANNEL` stamps `Brand::channel`, read with `option_env!`
+through `osmena_core::update::build_channel`. It is shown in the build's
+description ("… (build 131, stable)") and decides nothing.
+
+`--update-manifest` with a URL replaces the manifest of whichever channel
+is followed.
 
 ## The Launch Panel's Google client
 

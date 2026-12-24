@@ -6,6 +6,17 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Added
 
+- Update channels. `osmena_core::update::Channel` (`Stable`, `Developer`),
+  `UpdateSource::developer_manifest_url`, an optional `channel` in a
+  manifest and in `AvailableUpdate`, `Brand::channel` stamped from
+  `OSMENA_BUILD_CHANNEL` through `update::build_channel`,
+  `Browser::update_channel`, `Command::SetUpdateChannel`,
+  `EngineAction::SetUpdateChannel` and `osmena_core::follow_channel`. The
+  browser keeps one choice for every profile in `update.toml` in the
+  brand's data directory, Stable by default, and the settings window's
+  Updates section has a Channel row for a brand that names a developer
+  manifest. A browser that has one channel sets
+  `developer_manifest_url: None` and `channel: None` and shows nothing new.
 - `EngineEvent::TabWasDownload { tab, opener }`: a tab a page opened never
   showed a page, because its address was a download. `apply` closes it and
   shows its opener again (not the tab to its right); the only tab left
@@ -137,6 +148,10 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Changed
 
+- `Brand` and `UpdateSource` each have a new field (`channel`,
+  `developer_manifest_url`), so every literal of either names it.
+  `Brand::describe_build` adds the channel of a stamped build:
+  "… (build 131, stable)".
 - A new tab opens right of the active tab, not at the end of the strip,
   and joins its folder; when that folder is collapsed the tab goes after
   it, outside. This covers every `Command::NewTab` with a URL,
