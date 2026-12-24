@@ -133,7 +133,18 @@ impl Checks {
     pub(crate) fn newest(&self) -> u64 {
         self.0.load(Ordering::SeqCst)
     }
+
+    /// Whether `check` is still the newest: no check started after it, and
+    /// no change of channel retired the serial since. A check that is not
+    /// current has nothing to report that the browser is waiting for.
+    pub(crate) fn is_current(&self, check: u64) -> bool {
+        self.newest() == check
+    }
 }
+
+/// The error a check gives up with once a newer check or a change of
+/// channel supersedes it. The shell drops its report, so no `Failed` shows.
+const SUPERSEDED: &str = "the check was superseded by a newer one";
 
 /// Everything a check needs, cloned into its thread. The clones share
 /// one set of serials.
@@ -201,8 +212,14 @@ impl Updater {
             .spawn(move || {
                 let status = match updater.run_check(channel, check) {
                     Ok(status) => status,
-                    Err(e) => {
+                    Err(e) if updater.checks.is_current(check) => {
                         log::warn!("update check failed: {e}");
+                        UpdateStatus::Failed(e)
+                    }
+                    // A superseded check's failure, its give-up included, is
+                    // of no interest to the user: its report is dropped.
+                    Err(e) => {
+                        log::debug!("update check {check} stopped: {e}");
                         UpdateStatus::Failed(e)
                     }
                 };
@@ -296,6 +313,10 @@ impl Updater {
             return Ok(UpdateStatus::UpToDate);
         };
         log::info!("{}", available_line(&update));
+        // Superseded while the manifest was fetched: the download is not begun.
+        if !self.checks.is_current(check) {
+            return Err(SUPERSEDED.to_string());
+        }
         let file = self.download(channel, check, &agent, &update)?;
         Ok(UpdateStatus::Ready { update, file })
     }
@@ -364,6 +385,10 @@ impl Updater {
         let mut last_report = Instant::now();
         let mut buffer = vec![0u8; 64 * 1024];
         loop {
+            // Given up here, through `download`'s error path, which removes the part file.
+            if !self.checks.is_current(check) {
+                return Err(SUPERSEDED.to_string());
+            }
             let n = reader
                 .read(&mut buffer)
                 .map_err(|e| format!("the download was interrupted: {e}"))?;
@@ -897,6 +922,24 @@ mod tests {
             ),
             Some(UpdateStatus::UpToDate)
         );
+    }
+
+    #[test]
+    fn a_check_is_current_until_another_starts_or_the_channel_retires_it() {
+        let checks = Checks::default();
+        let first = checks.start();
+        assert!(checks.is_current(first));
+        // Another check starts: the first is superseded.
+        let second = checks.start();
+        assert!(!checks.is_current(first));
+        assert!(checks.is_current(second));
+        // A change of channel retires the newest: nothing started before it is current.
+        checks.retire();
+        assert!(!checks.is_current(second));
+        // The next check is the current one.
+        let third = checks.start();
+        assert!(checks.is_current(third));
+        assert!(!checks.is_current(second));
     }
 
     #[test]
