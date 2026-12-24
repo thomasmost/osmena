@@ -2122,6 +2122,10 @@ impl<E: Engine> ProfileApp<E> {
                 });
                 self.redraw_all();
             }
+            EngineAction::SetUpdateChannel(_) => {
+                // Carried to the process in the next change.
+                self.redraw_all();
+            }
             EngineAction::CheckForUpdates => match self.shared.updater.as_ref() {
                 Some(updater) => {
                     updater.check();

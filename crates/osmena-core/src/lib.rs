@@ -38,6 +38,7 @@ pub use bookmarks::{Bookmark, BookmarkGroup, Bookmarks, BookmarksError};
 pub use brand::{Brand, EngineInfo, ExtensionSupport, PageTools};
 pub use command::{
     BookmarksFile, Command, EngineAction, FolderTarget, PageCommand, ProfileForm, Prompt, dispatch,
+    follow_channel,
 };
 pub use default_browser::DefaultBrowser;
 pub use diagnostics::{

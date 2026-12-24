@@ -24,7 +24,7 @@ use crate::model::{
 use crate::profile::{Avatar, DEFAULT_PROFILE_NAME, ProfileEntry};
 use crate::session::{Session, WindowGeometry};
 use crate::settings::{ChromeColor, TabSleep, UrlTemplate};
-use crate::update::{AvailableUpdate, UpdateStatus};
+use crate::update::{AvailableUpdate, Channel, UpdateStatus};
 use crate::zoom::{ZOOM_MAX, ZOOM_MIN, next_step};
 
 /// Every user action in the browser is one of these. The chrome, the keymap,
@@ -362,6 +362,9 @@ pub enum Command {
     InstallUpdate,
     /// Clear the update failure shown in the status area.
     DismissUpdateFailure,
+    /// Follow another update channel. Nothing while an update is being
+    /// installed, or when it is the channel followed already.
+    SetUpdateChannel(Channel),
     /// Ask the system to make this browser the default for web links
     /// (the offer bar's and the settings window's button). The system
     /// asks the user to confirm; the shell reports the outcome through
@@ -777,6 +780,9 @@ pub enum EngineAction {
         update: AvailableUpdate,
         file: std::path::PathBuf,
     },
+    /// The user chose this update channel: the process keeps it, tells
+    /// every open profile, and looks for a build on it.
+    SetUpdateChannel(Channel),
     /// Ask the system to make this browser the default for web links;
     /// the shell reports the answer as `Browser::default_browser`.
     MakeDefaultBrowser,
@@ -1015,6 +1021,20 @@ pub enum EngineAction {
         view: TabId,
     },
     Quit,
+}
+
+/// Make `browser` follow `channel`, letting go of whatever the status
+/// held for the channel before (a check, a download, a ready build, a
+/// failure): it described the other channel, and a check must be able
+/// to start. `false`, with nothing changed, when it is the channel
+/// already or an update is being installed.
+pub fn follow_channel(browser: &mut Browser, channel: Channel) -> bool {
+    if browser.update_channel == channel || matches!(browser.update, UpdateStatus::Installing(_)) {
+        return false;
+    }
+    browser.update_channel = channel;
+    browser.update = UpdateStatus::Idle;
+    true
 }
 
 /// Apply a command to the model and return what the app must do next.
@@ -1718,6 +1738,13 @@ pub fn dispatch(browser: &mut Browser, cmd: &Command) -> Vec<EngineAction> {
                 browser.update = UpdateStatus::Idle;
             }
             Vec::new()
+        }
+        Command::SetUpdateChannel(channel) => {
+            if follow_channel(browser, *channel) {
+                vec![EngineAction::SetUpdateChannel(*channel)]
+            } else {
+                Vec::new()
+            }
         }
         Command::MakeDefaultBrowser => {
             if browser.default_browser != DefaultBrowser::No {
@@ -4441,6 +4468,66 @@ mod tests {
         assert!(dispatch(&mut b, &Command::CheckForUpdates).is_empty());
         assert!(dispatch(&mut b, &Command::DismissUpdateFailure).is_empty());
         assert!(matches!(b.update, UpdateStatus::Downloading { .. }));
+    }
+
+    #[test]
+    fn a_change_of_channel_frees_the_status_and_asks_the_process() {
+        let (mut b, _, _) = one_window();
+        assert_eq!(
+            b.update_channel,
+            Channel::Stable,
+            "stable until told otherwise"
+        );
+        // The same channel again: nothing.
+        assert!(dispatch(&mut b, &Command::SetUpdateChannel(Channel::Stable)).is_empty());
+
+        // A download of the old channel's build is let go of.
+        b.update = UpdateStatus::Ready {
+            update: an_update(),
+            file: "x".into(),
+        };
+        assert_eq!(
+            dispatch(&mut b, &Command::SetUpdateChannel(Channel::Developer)),
+            vec![EngineAction::SetUpdateChannel(Channel::Developer)]
+        );
+        assert_eq!(b.update_channel, Channel::Developer);
+        assert_eq!(b.update, UpdateStatus::Idle);
+        // So a check can start at once.
+        assert_eq!(
+            dispatch(&mut b, &Command::CheckForUpdates),
+            vec![EngineAction::CheckForUpdates]
+        );
+
+        // A check under way was for the other channel: let go of too.
+        assert_eq!(
+            dispatch(&mut b, &Command::SetUpdateChannel(Channel::Stable)),
+            vec![EngineAction::SetUpdateChannel(Channel::Stable)]
+        );
+        assert_eq!(b.update, UpdateStatus::Idle);
+    }
+
+    #[test]
+    fn the_channel_stays_while_an_update_is_being_installed() {
+        let (mut b, _, _) = one_window();
+        b.update = UpdateStatus::Installing(an_update());
+        assert!(dispatch(&mut b, &Command::SetUpdateChannel(Channel::Developer)).is_empty());
+        assert_eq!(b.update_channel, Channel::Stable);
+        assert!(matches!(b.update, UpdateStatus::Installing(_)));
+    }
+
+    #[test]
+    fn the_process_can_tell_a_model_the_channel_without_a_command() {
+        let (mut b, _, _) = one_window();
+        b.update = UpdateStatus::UpToDate;
+        assert!(follow_channel(&mut b, Channel::Developer));
+        assert_eq!(
+            (b.update_channel, &b.update),
+            (Channel::Developer, &UpdateStatus::Idle)
+        );
+        // Told what it already follows: nothing moves, the status stays.
+        b.update = UpdateStatus::UpToDate;
+        assert!(!follow_channel(&mut b, Channel::Developer));
+        assert_eq!(b.update, UpdateStatus::UpToDate);
     }
 
     #[test]

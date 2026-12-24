@@ -17,7 +17,7 @@ use crate::media::MediaGrants;
 use crate::profile::{DEFAULT_PROFILE_NAME, Profile, ProfileEntry};
 use crate::session::Session;
 use crate::settings::Settings;
-use crate::update::UpdateStatus;
+use crate::update::{Channel, UpdateStatus};
 use crate::zoom::SiteZoom;
 
 /// Identifies a browser window. Allocated by [`Browser`]; engine ids never
@@ -637,6 +637,10 @@ pub struct Browser {
     /// Where the browser is with updates, as the shell last reported it
     /// (checking, downloading, ready to restart, failed).
     pub update: UpdateStatus,
+    /// The channel the browser follows for updates, as the shell last
+    /// said it (`update.toml` in the brand's data directory). The
+    /// browser's, not this profile's: every open profile shows the same.
+    pub update_channel: Channel,
     /// The zoom levels of sites that differ from the default.
     pub zoom: SiteZoom,
     /// The sites this profile refuses to show (`blocked.toml`).
@@ -685,6 +689,7 @@ impl Browser {
             history: History::default(),
             profiles: Vec::new(),
             update: UpdateStatus::Idle,
+            update_channel: Channel::Stable,
             zoom: SiteZoom::default(),
             blocked: BlockedSites::default(),
             media_grants: MediaGrants::default(),
