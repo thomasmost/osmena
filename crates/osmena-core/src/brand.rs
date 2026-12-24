@@ -35,9 +35,10 @@ pub struct Brand {
     pub build: Option<u64>,
     /// The channel this build was made for, stamped at compile time
     /// (`crate::update::build_channel(option_env!("OSMENA_BUILD_CHANNEL"))`).
-    /// For the build's description and the log only: nothing decides by
-    /// it. `None` for a build made outside the release pipeline and for a
-    /// brand with one channel.
+    /// For display only (the build's description, the log, the settings
+    /// window's channel note): no update decision reads it. `None` for a
+    /// build made outside the release pipeline and for a brand with one
+    /// channel.
     pub channel: Option<Channel>,
     /// Where this brand's builds are announced, so the browser can check
     /// for a newer one; `None` for a browser that never checks.
