@@ -580,8 +580,9 @@ impl<E: Engine> ProfileApp<E> {
         self.relayed_quit = false;
     }
 
-    /// Show `status` as where the browser is with updates: another
-    /// profile moved it.
+    /// Show `status` as where the browser is with updates, as the
+    /// process says: another profile moved it, or this profile let go
+    /// of it for a change of channel the browser did not follow.
     pub(crate) fn set_update_status(&mut self, status: UpdateStatus) {
         // The update entry of the menu bar is built from this status, so a
         // change moves the menu; the same status again does not.
