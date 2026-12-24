@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use osmena_core::Brand;
 use osmena_core::update::{
-    AvailableUpdate, BuildId, Channel, Manifest, UpdateStatus, platform_key,
+    AvailableUpdate, BuildId, Channel, Manifest, UpdateSource, UpdateStatus, platform_key,
 };
 use sha2::{Digest, Sha256};
 use winit::event_loop::EventLoopProxy;
@@ -92,7 +92,9 @@ pub(crate) fn write_channel(brand_dir: &Path, channel: Channel) -> std::io::Resu
 /// Everything a check needs, cloned into its thread.
 #[derive(Clone)]
 pub struct Updater {
-    manifest_url: String,
+    source: UpdateSource,
+    /// `--update-manifest`: read in place of the source's, for any channel.
+    manifest_given: Option<String>,
     current: BuildId,
     /// `<brand data dir>/updates`: downloads, unpacked bundles, the
     /// bundle an update replaced.
@@ -113,9 +115,9 @@ impl Updater {
     ) -> Option<Updater> {
         let current = brand.build_id()?;
         let source = brand.updates?;
-        let manifest_url = manifest_override.unwrap_or(source.manifest_url).to_string();
         Some(Updater {
-            manifest_url,
+            source,
+            manifest_given: manifest_override.map(str::to_string),
             user_agent: format!(
                 "{}/{} (build {}; {})",
                 brand.binary,
@@ -133,31 +135,41 @@ impl Updater {
         &self.current
     }
 
-    /// Start a check on its own thread. It reports through the event
-    /// loop as it goes: `Downloading` with the progress, then `Ready`,
-    /// `UpToDate`, or `Failed`.
-    pub fn check(&self) {
+    /// Whether the brand announces builds on more than one channel.
+    #[allow(dead_code)]
+    pub fn has_channels(&self) -> bool {
+        self.source.has_channels()
+    }
+
+    /// Start a check of `channel` on its own thread. It reports through
+    /// the event loop as it goes, every report tagged with the channel:
+    /// `Downloading` with the progress, then `Ready`, `UpToDate`, or
+    /// `Failed`.
+    pub fn check(&self, channel: Channel) {
         let updater = self.clone();
         let spawned = std::thread::Builder::new()
             .name("UpdateCheck".to_string())
             .spawn(move || {
-                let status = match updater.run_check() {
+                let status = match updater.run_check(channel) {
                     Ok(status) => status,
                     Err(e) => {
                         log::warn!("update check failed: {e}");
                         UpdateStatus::Failed(e)
                     }
                 };
-                updater.report(status);
+                updater.report(channel, status);
             });
         if let Err(e) = spawned {
             log::warn!("cannot start the update check: {e}");
-            self.report(UpdateStatus::Failed(format!("cannot start the check: {e}")));
+            self.report(
+                channel,
+                UpdateStatus::Failed(format!("cannot start the check: {e}")),
+            );
         }
     }
 
-    fn report(&self, status: UpdateStatus) {
-        if let Err(e) = self.proxy.send_event(AppEvent::Update(status)) {
+    fn report(&self, channel: Channel, status: UpdateStatus) {
+        if let Err(e) = self.proxy.send_event(AppEvent::Update { channel, status }) {
             log::warn!("cannot report the update status to the event loop: {e}");
         }
     }
@@ -179,21 +191,31 @@ impl Updater {
     /// Fetch the manifest, compare, download: the whole check, on the
     /// check's thread. Progress goes out as it happens; the final status
     /// is returned.
-    fn run_check(&self) -> Result<UpdateStatus, String> {
+    fn run_check(&self, channel: Channel) -> Result<UpdateStatus, String> {
+        let url = manifest_url(&self.source, self.manifest_given.as_deref(), channel);
         log::info!(
-            "checking for updates at {} (running {})",
-            self.manifest_url,
-            self.current
+            "checking for updates at {url} (running {}, the {} channel)",
+            self.current,
+            channel.name()
         );
         let agent = self.agent();
         let text = agent
-            .get(&self.manifest_url)
+            .get(&url)
             .call()
             .map_err(|e| format!("cannot fetch the update manifest: {}", describe(&e)))?
             .body_mut()
             .read_to_string()
             .map_err(|e| format!("cannot read the update manifest: {}", describe(&e)))?;
         let manifest = Manifest::parse(&text).map_err(|e| e.to_string())?;
+        // Informational only: until a brand's first stable release exists
+        // its stable address serves a developer build's manifest, by design.
+        if let Some(named) = manifest.channel.filter(|named| *named != channel) {
+            log::info!(
+                "the {} channel's manifest names the {} channel",
+                channel.name(),
+                named.name()
+            );
+        }
         let platform = platform_key();
         let Some(update) = manifest.update_for(&self.current, &platform) else {
             if manifest.build_id().is_newer_than(&self.current) {
@@ -208,13 +230,18 @@ impl Updater {
             return Ok(UpdateStatus::UpToDate);
         };
         log::info!("update available: {} ({})", update.id, update.asset.url);
-        let file = self.download(&agent, &update)?;
+        let file = self.download(channel, &agent, &update)?;
         Ok(UpdateStatus::Ready { update, file })
     }
 
     /// The asset of `update` on disk, verified: the file kept from an
     /// earlier check when it is there and intact, else downloaded now.
-    fn download(&self, agent: &ureq::Agent, update: &AvailableUpdate) -> Result<PathBuf, String> {
+    fn download(
+        &self,
+        channel: Channel,
+        agent: &ureq::Agent,
+        update: &AvailableUpdate,
+    ) -> Result<PathBuf, String> {
         let dir = self.dir.join(update.id.build.to_string());
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -230,14 +257,17 @@ impl Updater {
                 }
             }
         }
-        self.report(UpdateStatus::Downloading {
-            update: update.clone(),
-            received: 0,
-        });
+        self.report(
+            channel,
+            UpdateStatus::Downloading {
+                update: update.clone(),
+                received: 0,
+            },
+        );
         // A sibling of the final name, unique to this process: two
         // browsers (two profiles) may download the same build at once.
         let part = dir.join(format!("{}.part-{}", update.asset.name, std::process::id()));
-        let result = self.download_to(agent, update, &part);
+        let result = self.download_to(channel, agent, update, &part);
         if result.is_err() {
             let _ = std::fs::remove_file(&part);
         }
@@ -252,6 +282,7 @@ impl Updater {
 
     fn download_to(
         &self,
+        channel: Channel,
         agent: &ureq::Agent,
         update: &AvailableUpdate,
         part: &Path,
@@ -280,10 +311,13 @@ impl Updater {
             received += n as u64;
             if last_report.elapsed() >= PROGRESS_EVERY {
                 last_report = Instant::now();
-                self.report(UpdateStatus::Downloading {
-                    update: update.clone(),
-                    received,
-                });
+                self.report(
+                    channel,
+                    UpdateStatus::Downloading {
+                        update: update.clone(),
+                        received,
+                    },
+                );
             }
         }
         out.sync_all()
@@ -343,6 +377,24 @@ impl Updater {
         log::info!("installing {} from {}", update.id, file.display());
         install_platform(self, update, file, relaunch)
     }
+}
+
+/// The manifest a check of `channel` reads: the one given by hand
+/// (`--update-manifest`) if any, else the source's for that channel.
+fn manifest_url(source: &UpdateSource, given: Option<&str>, channel: Channel) -> String {
+    given.unwrap_or(source.manifest_for(channel)).to_string()
+}
+
+/// `status`, if it is news of the channel the browser follows now. A
+/// check goes on after the user changed channel, and what it finds
+/// then is not where the browser is with updates.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn current_report(
+    followed: Channel,
+    reported: Channel,
+    status: UpdateStatus,
+) -> Option<UpdateStatus> {
+    (followed == reported).then_some(status)
 }
 
 /// The build number a stale entry of the `updates/` directory names:
@@ -581,6 +633,55 @@ mod tests {
         // A file with no choice in it (a later build may keep more there).
         std::fs::write(dir.path().join(CHOICE_NAME), "").unwrap();
         assert_eq!(read_channel(dir.path()), Channel::Stable);
+    }
+
+    #[test]
+    fn a_check_reads_the_chosen_channels_manifest_unless_one_was_given_by_hand() {
+        let source = UpdateSource {
+            manifest_url: "https://updates.example/latest.toml",
+            developer_manifest_url: Some("https://updates.example/developer/latest.toml"),
+        };
+        assert_eq!(
+            manifest_url(&source, None, Channel::Stable),
+            "https://updates.example/latest.toml"
+        );
+        assert_eq!(
+            manifest_url(&source, None, Channel::Developer),
+            "https://updates.example/developer/latest.toml"
+        );
+        // The hidden command-line override is for whichever channel is checked.
+        for channel in Channel::ALL {
+            assert_eq!(
+                manifest_url(&source, Some("http://127.0.0.1:1/m.toml"), channel),
+                "http://127.0.0.1:1/m.toml"
+            );
+        }
+    }
+
+    #[test]
+    fn a_report_for_a_channel_no_longer_followed_is_dropped() {
+        // The check was started on Developer; the user is back on Stable.
+        assert_eq!(
+            current_report(Channel::Stable, Channel::Developer, UpdateStatus::UpToDate),
+            None
+        );
+        assert_eq!(
+            current_report(
+                Channel::Stable,
+                Channel::Developer,
+                UpdateStatus::Failed("x".into())
+            ),
+            None
+        );
+        // A report for the channel followed is the browser's status.
+        assert_eq!(
+            current_report(
+                Channel::Developer,
+                Channel::Developer,
+                UpdateStatus::UpToDate
+            ),
+            Some(UpdateStatus::UpToDate)
+        );
     }
 
     #[test]

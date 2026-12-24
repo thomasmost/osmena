@@ -16,10 +16,10 @@ use osmena_chrome::routing::{EditTarget, panel_shown};
 use osmena_core::diagnostics::{IncidentKind, Snapshot, variant_name};
 use osmena_core::profile::DEFAULT_PROFILE_NAME;
 use osmena_core::{
-    Bookmarks, BookmarksFile, Brand, Browser, Command, CommandKind, DownloadPolicy, EngineAction,
-    EngineEvent, EngineInfo, ExtensionSource, InstalledExtensions, Keymap, LoadState, PageCommand,
-    Profile, Session, TabId, UpdateStatus, WindowGeometry, WindowId, apply, bookmarks_html,
-    dispatch, window_losing_panel,
+    Bookmarks, BookmarksFile, Brand, Browser, Channel, Command, CommandKind, DownloadPolicy,
+    EngineAction, EngineEvent, EngineInfo, ExtensionSource, InstalledExtensions, Keymap, LoadState,
+    PageCommand, Profile, Session, TabId, UpdateStatus, WindowGeometry, WindowId, apply,
+    bookmarks_html, dispatch, window_losing_panel,
 };
 use osmena_engine::{Engine, StripSnapshot, TabHost, Waker};
 use url::Url;
@@ -84,7 +84,12 @@ pub enum AppEvent {
     /// says the main thread is taking turns.
     Beat(u64),
     Menu,
-    Update(UpdateStatus),
+    /// The updater's thread reports where a check of `channel` is.
+    Update {
+        #[allow(dead_code)]
+        channel: Channel,
+        status: UpdateStatus,
+    },
     /// A Launch Panel fetcher's answer (`crate::launch`), for the
     /// profile of this directory name.
     Launch(String, osmena_core::launch::LaunchUpdate),
@@ -2128,7 +2133,7 @@ impl<E: Engine> ProfileApp<E> {
             }
             EngineAction::CheckForUpdates => match self.shared.updater.as_ref() {
                 Some(updater) => {
-                    updater.check();
+                    updater.check(self.browser.update_channel);
                     self.redraw_all();
                 }
                 None => {

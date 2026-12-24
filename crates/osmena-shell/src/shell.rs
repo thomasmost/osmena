@@ -839,7 +839,7 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
                 self.menu_picks(event_loop);
                 self.pump(event_loop);
             }
-            AppEvent::Update(status) => {
+            AppEvent::Update { channel: _, status } => {
                 let now = Instant::now();
                 for app in &mut self.profiles {
                     app.turn(&mut self.faults, now, |app| {
