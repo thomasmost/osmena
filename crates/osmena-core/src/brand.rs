@@ -214,6 +214,7 @@ pub(crate) mod test_support {
         build: Some(7),
         updates: Some(UpdateSource {
             manifest_url: "https://updates.example/latest.toml",
+            developer_manifest_url: Some("https://updates.example/developer/latest.toml"),
         }),
         google_client_id: Some("test-client.apps.googleusercontent.com"),
     };

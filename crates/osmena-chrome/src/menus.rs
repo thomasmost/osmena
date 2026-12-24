@@ -1925,6 +1925,7 @@ mod tests {
     fn sample_update() -> osmena_core::AvailableUpdate {
         osmena_core::AvailableUpdate {
             id: osmena_core::BuildId::new("0.1.0", 150),
+            channel: None,
             notes_url: None,
             asset: osmena_core::Asset {
                 name: "setup.exe".to_string(),

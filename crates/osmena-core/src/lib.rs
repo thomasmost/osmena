@@ -84,5 +84,5 @@ pub use settings::{
 pub use suggest::{
     Completion, Suggestion, SuggestionCache, SuggestionSource, completion, suggestions,
 };
-pub use update::{Asset, AvailableUpdate, BuildId, Manifest, UpdateSource, UpdateStatus};
+pub use update::{Asset, AvailableUpdate, BuildId, Channel, Manifest, UpdateSource, UpdateStatus};
 pub use zoom::{SiteZoom, ZOOM_MAX, ZOOM_MIN, ZOOM_STEPS, ZoomError, next_step};

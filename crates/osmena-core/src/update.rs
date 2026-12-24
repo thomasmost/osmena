@@ -15,15 +15,107 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+/// A stream of builds a browser can follow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Channel {
+    /// Released on a schedule; what a browser follows unless told otherwise.
+    #[default]
+    Stable,
+    /// Every build of the main branch.
+    Developer,
+}
+
+impl Channel {
+    /// Every channel, in the order a chooser lists them.
+    pub const ALL: [Channel; 2] = [Channel::Stable, Channel::Developer];
+
+    /// The name in files and build stamps. Stable: it is written to
+    /// `update.toml` and into manifests.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Channel::Stable => "stable",
+            Channel::Developer => "developer",
+        }
+    }
+
+    /// The name a person reads.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Channel::Stable => "Stable",
+            Channel::Developer => "Developer",
+        }
+    }
+
+    /// The channel `name` names, exactly as [`Channel::name`] writes it.
+    pub const fn from_name(name: &str) -> Option<Channel> {
+        if const_str_eq(name, "stable") {
+            Some(Channel::Stable)
+        } else if const_str_eq(name, "developer") {
+            Some(Channel::Developer)
+        } else {
+            None
+        }
+    }
+}
+
+const fn const_str_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The environment variable a release pipeline sets, at compile time, to
+/// the channel a build is made for.
+pub const BUILD_CHANNEL_ENV: &str = "OSMENA_BUILD_CHANNEL";
+
+/// The channel a build was stamped with, for a brand's `channel`:
+/// `build_channel(option_env!("OSMENA_BUILD_CHANNEL"))`. `None` for no
+/// stamp or one that names no channel.
+pub const fn build_channel(text: Option<&str>) -> Option<Channel> {
+    match text {
+        Some(text) => Channel::from_name(text),
+        None => None,
+    }
+}
+
 /// Where a browser's builds are announced. One `static` per brand, in
 /// [`crate::Brand::updates`]; `None` there means the browser never
 /// checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UpdateSource {
-    /// The manifest of the newest build, a TOML document in the shape of
-    /// [`Manifest`]. For GitHub Releases that is
+    /// The manifest of the newest build on the stable channel, a TOML
+    /// document in the shape of [`Manifest`]. For GitHub Releases that is
     /// `https://github.com/<owner>/<repo>/releases/latest/download/latest.toml`.
     pub manifest_url: &'static str,
+    /// The manifest of the newest developer build, for a brand that
+    /// announces builds on two channels. `None`: one channel.
+    pub developer_manifest_url: Option<&'static str>,
+}
+
+impl UpdateSource {
+    /// The manifest to read for `channel`. A source with one channel
+    /// answers with it for every channel.
+    pub const fn manifest_for(&self, channel: Channel) -> &'static str {
+        match (channel, self.developer_manifest_url) {
+            (Channel::Developer, Some(url)) => url,
+            _ => self.manifest_url,
+        }
+    }
+
+    /// Whether there is a channel to choose.
+    pub const fn has_channels(&self) -> bool {
+        self.developer_manifest_url.is_some()
+    }
 }
 
 /// The environment variable a browser's CI sets at build time, which the
@@ -137,6 +229,10 @@ pub fn platform_key() -> String {
 pub struct Manifest {
     pub version: String,
     pub build: u64,
+    /// The channel this build was released on. Absent in manifests
+    /// written before channels existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<Channel>,
     #[serde(default)]
     pub commit: String,
     #[serde(default)]
@@ -197,6 +293,7 @@ impl Manifest {
         let asset = self.assets.get(platform)?.clone();
         Some(AvailableUpdate {
             id,
+            channel: self.channel,
             notes_url: self.notes_url.clone().filter(|url| !url.is_empty()),
             asset,
         })
@@ -224,6 +321,8 @@ impl std::error::Error for ManifestError {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AvailableUpdate {
     pub id: BuildId,
+    /// The channel the manifest named, for the log.
+    pub channel: Option<Channel>,
     /// The release notes, if the manifest names a page.
     pub notes_url: Option<String>,
     pub asset: Asset,
@@ -328,6 +427,79 @@ url = "https://github.com/owner/repo/releases/download/build-150/Nautilus-macos-
 sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 size = 456
 "#;
+
+    #[test]
+    fn a_channel_has_a_file_name_and_a_label_and_reads_its_name_back() {
+        for channel in Channel::ALL {
+            assert_eq!(Channel::from_name(channel.name()), Some(channel));
+        }
+        assert_eq!(Channel::Stable.name(), "stable");
+        assert_eq!(Channel::Developer.name(), "developer");
+        assert_eq!(Channel::Stable.label(), "Stable");
+        assert_eq!(Channel::Developer.label(), "Developer");
+        assert_eq!(Channel::default(), Channel::Stable);
+        // Exact names only: a build stamp is written by a script.
+        assert_eq!(Channel::from_name("Stable"), None);
+        assert_eq!(Channel::from_name(""), None);
+    }
+
+    #[test]
+    fn build_channels_parse_at_compile_time() {
+        const STABLE: Option<Channel> = build_channel(Some("stable"));
+        const DEVELOPER: Option<Channel> = build_channel(Some("developer"));
+        const NONE: Option<Channel> = build_channel(None);
+        const OTHER: Option<Channel> = build_channel(Some("beta"));
+        assert_eq!(STABLE, Some(Channel::Stable));
+        assert_eq!(DEVELOPER, Some(Channel::Developer));
+        assert_eq!(NONE, None);
+        assert_eq!(OTHER, None);
+    }
+
+    #[test]
+    fn a_source_names_a_manifest_for_each_channel() {
+        let both = UpdateSource {
+            manifest_url: "https://updates.example/latest.toml",
+            developer_manifest_url: Some("https://updates.example/developer/latest.toml"),
+        };
+        assert_eq!(
+            both.manifest_for(Channel::Stable),
+            "https://updates.example/latest.toml"
+        );
+        assert_eq!(
+            both.manifest_for(Channel::Developer),
+            "https://updates.example/developer/latest.toml"
+        );
+        assert!(both.has_channels());
+        // A brand with one channel: every channel is that one.
+        let one = UpdateSource {
+            developer_manifest_url: None,
+            ..both
+        };
+        assert_eq!(
+            one.manifest_for(Channel::Developer),
+            "https://updates.example/latest.toml"
+        );
+        assert!(!one.has_channels());
+    }
+
+    #[test]
+    fn a_manifest_may_name_its_channel_and_an_older_one_names_none() {
+        // Manifests written before channels existed still parse.
+        let old = Manifest::parse(SAMPLE).unwrap();
+        assert_eq!(old.channel, None);
+        let named = Manifest::parse(&format!("channel = \"developer\"\n{SAMPLE}")).unwrap();
+        assert_eq!(named.channel, Some(Channel::Developer));
+        // The channel is carried into what is offered.
+        let current = BuildId::new("0.0.1", 1);
+        let platform = named.assets.keys().next().unwrap().clone();
+        let offered = named.update_for(&current, &platform).unwrap();
+        assert_eq!(offered.channel, Some(Channel::Developer));
+        // A channel this build does not know is a bad manifest.
+        assert!(matches!(
+            Manifest::parse(&format!("channel = \"beta\"\n{SAMPLE}")),
+            Err(ManifestError::Parse(_))
+        ));
+    }
 
     #[test]
     fn build_numbers_parse_at_compile_time() {

@@ -4359,6 +4359,7 @@ mod tests {
     fn an_update() -> AvailableUpdate {
         AvailableUpdate {
             id: crate::update::BuildId::new("0.1.0", 9),
+            channel: None,
             notes_url: None,
             asset: crate::update::Asset {
                 name: "setup.exe".to_string(),
