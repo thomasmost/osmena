@@ -13,9 +13,9 @@ use osmena_chrome::keyboard_types::{Code, Modifiers};
 use osmena_chrome::{icon, keyutils, theme};
 use osmena_core::extension::{ExtensionCommand, ShortcutVerdict, shortcut_verdict};
 use osmena_core::{
-    BlockedSites, BookmarksFile, Brand, Command, CommandKind, DefaultBrowser, Extension,
+    BlockedSites, BookmarksFile, Brand, Channel, Command, CommandKind, DefaultBrowser, Extension,
     ExtensionSource, ExtensionSupport, KeyChord, Keymap, Platform, Settings, ShortcutsOff,
-    UpdateStatus,
+    UpdateSource, UpdateStatus,
 };
 use osmena_engine::{Engine, EngineError, PhysicalSize, Surface};
 use winit::dpi::LogicalSize;
@@ -541,6 +541,33 @@ struct UpdatesSection<'a> {
     brand: &'a Brand,
     status: &'a UpdateStatus,
     can_update: bool,
+}
+
+/// Whether the Updates section offers a channel: only a brand that
+/// announces builds on two has one to choose.
+#[cfg_attr(not(test), allow(dead_code))]
+fn offers_channels(source: Option<&UpdateSource>) -> bool {
+    source.is_some_and(UpdateSource::has_channels)
+}
+
+/// The line under the channel row, for the one case that would
+/// otherwise look like nothing happened: a developer build told to
+/// follow Stable stays as it is until a stable build is newer. Build
+/// numbers are one sequence for both channels, so such a build that a
+/// check found up to date is newer than what the stable channel offers.
+#[cfg_attr(not(test), allow(dead_code))]
+fn channel_note(
+    running: Option<Channel>,
+    followed: Channel,
+    status: &UpdateStatus,
+) -> Option<&'static str> {
+    let waiting = running == Some(Channel::Developer)
+        && followed == Channel::Stable
+        && matches!(status, UpdateStatus::UpToDate);
+    waiting.then_some(
+        "This developer build is newer than what the stable channel offers. \
+         It moves to stable at the next stable release.",
+    )
 }
 
 /// The settings form, on the panel fill so the window background is never
@@ -1534,6 +1561,85 @@ fn slot_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_channel_row_is_for_a_brand_with_two_channels() {
+        let two = UpdateSource {
+            manifest_url: "https://updates.example/latest.toml",
+            developer_manifest_url: Some("https://updates.example/developer/latest.toml"),
+        };
+        let one = UpdateSource {
+            developer_manifest_url: None,
+            ..two
+        };
+        assert!(offers_channels(Some(&two)));
+        assert!(!offers_channels(Some(&one)));
+        // A brand that never updates has nothing to choose.
+        assert!(!offers_channels(None));
+    }
+
+    #[test]
+    fn a_developer_build_following_stable_says_when_it_will_move() {
+        let note = channel_note(
+            Some(Channel::Developer),
+            Channel::Stable,
+            &UpdateStatus::UpToDate,
+        );
+        assert_eq!(
+            note,
+            Some(
+                "This developer build is newer than what the stable channel offers. \
+                 It moves to stable at the next stable release."
+            )
+        );
+        // Not before a check has said so: the build may be older than stable.
+        assert_eq!(
+            channel_note(
+                Some(Channel::Developer),
+                Channel::Stable,
+                &UpdateStatus::Idle
+            ),
+            None
+        );
+        assert_eq!(
+            channel_note(
+                Some(Channel::Developer),
+                Channel::Stable,
+                &UpdateStatus::Checking
+            ),
+            None
+        );
+        // Not for a build already on the channel it follows, or one with no stamp.
+        assert_eq!(
+            channel_note(
+                Some(Channel::Stable),
+                Channel::Stable,
+                &UpdateStatus::UpToDate
+            ),
+            None
+        );
+        assert_eq!(
+            channel_note(
+                Some(Channel::Developer),
+                Channel::Developer,
+                &UpdateStatus::UpToDate
+            ),
+            None
+        );
+        assert_eq!(
+            channel_note(None, Channel::Stable, &UpdateStatus::UpToDate),
+            None
+        );
+        // A stable build following Developer just updates: nothing to explain.
+        assert_eq!(
+            channel_note(
+                Some(Channel::Stable),
+                Channel::Developer,
+                &UpdateStatus::UpToDate
+            ),
+            None
+        );
+    }
 
     fn edited() -> FormActivity {
         FormActivity {
