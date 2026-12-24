@@ -542,27 +542,49 @@ impl<E: Engine> Shell<E> {
                     }
                 }
             }
-            Request::UpdateChannel(channel) => {
-                self.channel = channel;
-                self.update = UpdateStatus::Idle;
-                // Nothing is current until the check below starts (`Checks::retire`).
-                if let Some(updater) = self.shared.updater.as_ref() {
-                    updater.retire_checks();
-                }
-                if let Err(e) = update::write_channel(&profiles::brand_dir(&self.home), channel) {
-                    log::warn!("cannot keep the update channel: {e}");
-                }
-                log::info!("following the {} channel", channel.name());
+            Request::UpdateChannel(requested) => {
+                let has_channels = self
+                    .shared
+                    .updater
+                    .as_ref()
+                    .as_ref()
+                    .is_some_and(Updater::has_channels);
+                let channel = update::followed_channel(requested, has_channels);
                 let now = Instant::now();
-                for (index, app) in self.profiles.iter_mut().enumerate() {
-                    if index != from {
+                if has_channels {
+                    self.channel = channel;
+                    self.update = UpdateStatus::Idle;
+                    // Nothing is current until the check below starts (`Checks::retire`).
+                    if let Some(updater) = self.shared.updater.as_ref() {
+                        updater.retire_checks();
+                    }
+                    if let Err(e) = update::write_channel(&profiles::brand_dir(&self.home), channel)
+                    {
+                        log::warn!("cannot keep the update channel: {e}");
+                    }
+                    log::info!("following the {} channel", channel.name());
+                    for (index, app) in self.profiles.iter_mut().enumerate() {
+                        if index != from {
+                            app.turn(&mut self.faults, now, |app| app.follow_channel(channel));
+                        }
+                    }
+                    // Look for a build on it now, in the profile that asked.
+                    self.turn(from, |app| {
+                        app.run_commands(vec![Command::CheckForUpdates], event_loop)
+                    });
+                } else {
+                    // One channel: nothing is written and nothing changes, but
+                    // the asking profile's model moved on the request, so every
+                    // profile is told the channel the browser really follows.
+                    log::debug!(
+                        "this build has one update channel; the {} channel request is set aside, following the {} channel",
+                        requested.name(),
+                        channel.name()
+                    );
+                    for app in self.profiles.iter_mut() {
                         app.turn(&mut self.faults, now, |app| app.follow_channel(channel));
                     }
                 }
-                // Look for a build on it now, in the profile that asked.
-                self.turn(from, |app| {
-                    app.run_commands(vec![Command::CheckForUpdates], event_loop)
-                });
             }
         }
     }

@@ -89,6 +89,17 @@ pub(crate) fn write_channel(brand_dir: &Path, channel: Channel) -> std::io::Resu
     osmena_core::write_atomically(&brand_dir.join(CHOICE_NAME), &text)
 }
 
+/// The channel a request for `requested` leads to: the one asked for where
+/// the brand has channels to choose from, stable where it has none (a brand
+/// with one channel follows stable whatever it is asked).
+pub(crate) fn followed_channel(requested: Channel, has_channels: bool) -> Channel {
+    if has_channels {
+        requested
+    } else {
+        Channel::Stable
+    }
+}
+
 /// The channel the browser follows as it starts: the one kept in
 /// `brand_dir`, for a brand that has channels to choose from.
 pub(crate) fn channel_at_start(brand_dir: &Path, has_channels: bool) -> Channel {
@@ -895,6 +906,21 @@ mod tests {
         write_channel(dir.path(), Channel::Developer).unwrap();
         assert_eq!(channel_at_start(dir.path(), true), Channel::Developer);
         assert_eq!(channel_at_start(dir.path(), false), Channel::Stable);
+    }
+
+    #[test]
+    fn a_request_on_a_brand_with_no_channels_follows_stable() {
+        assert_eq!(followed_channel(Channel::Developer, false), Channel::Stable);
+        assert_eq!(followed_channel(Channel::Stable, false), Channel::Stable);
+    }
+
+    #[test]
+    fn a_request_on_a_brand_with_channels_is_followed() {
+        assert_eq!(
+            followed_channel(Channel::Developer, true),
+            Channel::Developer
+        );
+        assert_eq!(followed_channel(Channel::Stable, true), Channel::Stable);
     }
 
     #[test]
