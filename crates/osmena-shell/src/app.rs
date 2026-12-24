@@ -84,9 +84,11 @@ pub enum AppEvent {
     /// says the main thread is taking turns.
     Beat(u64),
     Menu,
-    /// The updater's thread reports where a check of `channel` is.
+    /// The updater's thread reports where a check of `channel`, the
+    /// `check`th one started, is.
     Update {
         channel: Channel,
+        check: u64,
         status: UpdateStatus,
     },
     /// A Launch Panel fetcher's answer (`crate::launch`), for the

@@ -23,6 +23,8 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use osmena_core::Brand;
@@ -97,7 +99,33 @@ pub(crate) fn channel_at_start(brand_dir: &Path, has_channels: bool) -> Channel 
     }
 }
 
-/// Everything a check needs, cloned into its thread.
+/// The serials of the checks: each check takes the next, and the newest
+/// one is the only check whose reports are current (`current_report`).
+/// A change of channel retires a serial, so a check begun before it is
+/// never current again, even when the channel comes back.
+#[derive(Default)]
+pub(crate) struct Checks(AtomicU64);
+
+impl Checks {
+    /// The serial of a check starting now.
+    pub(crate) fn start(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Retire the newest serial: no check holds it, so nothing is current
+    /// until the next check starts.
+    pub(crate) fn retire(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The newest serial handed out or retired.
+    pub(crate) fn newest(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// Everything a check needs, cloned into its thread. The clones share
+/// one set of serials.
 #[derive(Clone)]
 pub struct Updater {
     source: UpdateSource,
@@ -109,6 +137,7 @@ pub struct Updater {
     dir: PathBuf,
     user_agent: String,
     proxy: EventLoopProxy<AppEvent>,
+    checks: Arc<Checks>,
 }
 
 impl Updater {
@@ -136,6 +165,7 @@ impl Updater {
             current,
             dir: updates_dir,
             proxy,
+            checks: Arc::new(Checks::default()),
         })
     }
 
@@ -148,35 +178,53 @@ impl Updater {
         self.source.has_channels()
     }
 
-    /// Start a check of `channel` on its own thread. It reports through
-    /// the event loop as it goes, every report tagged with the channel:
-    /// `Downloading` with the progress, then `Ready`, `UpToDate`, or
-    /// `Failed`.
+    /// Start a check of `channel` on its own thread, with the next serial.
+    /// It reports through the event loop as it goes, every report tagged
+    /// with the channel and the serial: `Downloading` with the progress,
+    /// then `Ready`, `UpToDate`, or `Failed`.
     pub fn check(&self, channel: Channel) {
+        let check = self.checks.start();
         let updater = self.clone();
         let spawned = std::thread::Builder::new()
             .name("UpdateCheck".to_string())
             .spawn(move || {
-                let status = match updater.run_check(channel) {
+                let status = match updater.run_check(channel, check) {
                     Ok(status) => status,
                     Err(e) => {
                         log::warn!("update check failed: {e}");
                         UpdateStatus::Failed(e)
                     }
                 };
-                updater.report(channel, status);
+                updater.report(channel, check, status);
             });
         if let Err(e) = spawned {
             log::warn!("cannot start the update check: {e}");
             self.report(
                 channel,
+                check,
                 UpdateStatus::Failed(format!("cannot start the check: {e}")),
             );
         }
     }
 
-    fn report(&self, channel: Channel, status: UpdateStatus) {
-        if let Err(e) = self.proxy.send_event(AppEvent::Update { channel, status }) {
+    /// The newest check's serial, or the serial a change of channel
+    /// retired: a report is current only with this serial.
+    pub fn newest_check(&self) -> u64 {
+        self.checks.newest()
+    }
+
+    /// The browser's channel changed: no report of a check begun before
+    /// is current until the next check starts.
+    pub fn retire_checks(&self) {
+        self.checks.retire();
+    }
+
+    fn report(&self, channel: Channel, check: u64, status: UpdateStatus) {
+        if let Err(e) = self.proxy.send_event(AppEvent::Update {
+            channel,
+            check,
+            status,
+        }) {
             log::warn!("cannot report the update status to the event loop: {e}");
         }
     }
@@ -198,7 +246,7 @@ impl Updater {
     /// Fetch the manifest, compare, download: the whole check, on the
     /// check's thread. Progress goes out as it happens; the final status
     /// is returned.
-    fn run_check(&self, channel: Channel) -> Result<UpdateStatus, String> {
+    fn run_check(&self, channel: Channel, check: u64) -> Result<UpdateStatus, String> {
         let url = manifest_url(&self.source, self.manifest_given.as_deref(), channel);
         log::info!(
             "checking for updates at {url} (running {}, the {} channel)",
@@ -237,7 +285,7 @@ impl Updater {
             return Ok(UpdateStatus::UpToDate);
         };
         log::info!("update available: {} ({})", update.id, update.asset.url);
-        let file = self.download(channel, &agent, &update)?;
+        let file = self.download(channel, check, &agent, &update)?;
         Ok(UpdateStatus::Ready { update, file })
     }
 
@@ -246,6 +294,7 @@ impl Updater {
     fn download(
         &self,
         channel: Channel,
+        check: u64,
         agent: &ureq::Agent,
         update: &AvailableUpdate,
     ) -> Result<PathBuf, String> {
@@ -266,23 +315,20 @@ impl Updater {
         }
         self.report(
             channel,
+            check,
             UpdateStatus::Downloading {
                 update: update.clone(),
                 received: 0,
             },
         );
-        // A sibling of the final name, unique to this process: two
-        // browsers (two profiles) may download the same build at once.
-        let part = dir.join(format!("{}.part-{}", update.asset.name, std::process::id()));
-        let result = self.download_to(channel, agent, update, &part);
-        if result.is_err() {
+        // A sibling of the final name, unique to this process and this
+        // check: a superseded check's download never touches this one's.
+        let part = dir.join(part_name(&update.asset.name, std::process::id(), check));
+        if let Err(e) = self.download_to(channel, check, agent, update, &part) {
             let _ = std::fs::remove_file(&part);
+            return Err(e);
         }
-        result?;
-        std::fs::rename(&part, &file).map_err(|e| {
-            let _ = std::fs::remove_file(&part);
-            format!("cannot move the download into place: {e}")
-        })?;
+        place_download(&part, &file, &update.asset.sha256)?;
         log::info!("downloaded and verified {}", file.display());
         Ok(file)
     }
@@ -290,6 +336,7 @@ impl Updater {
     fn download_to(
         &self,
         channel: Channel,
+        check: u64,
         agent: &ureq::Agent,
         update: &AvailableUpdate,
         part: &Path,
@@ -320,6 +367,7 @@ impl Updater {
                 last_report = Instant::now();
                 self.report(
                     channel,
+                    check,
                     UpdateStatus::Downloading {
                         update: update.clone(),
                         received,
@@ -392,15 +440,47 @@ fn manifest_url(source: &UpdateSource, given: Option<&str>, channel: Channel) ->
     given.unwrap_or(source.manifest_for(channel)).to_string()
 }
 
-/// `status`, if it is news of the channel the browser follows now. A
-/// check goes on after the user changed channel, and what it finds
-/// then is not where the browser is with updates.
+/// `status`, if it is news of the check the browser's status is waiting
+/// for: a check of the channel followed now, and the newest check. A check
+/// goes on after the user changed channel, and a check superseded by a
+/// newer one on the same channel is not where the browser is with updates.
 pub(crate) fn current_report(
     followed: Channel,
+    newest: u64,
     reported: Channel,
+    check: u64,
     status: UpdateStatus,
 ) -> Option<UpdateStatus> {
-    (followed == reported).then_some(status)
+    (followed == reported && newest == check).then_some(status)
+}
+
+/// The temporary name a check downloads under: unique to the process and
+/// to the check, so a check superseded by a later one writes, truncates and
+/// moves only its own file.
+pub(crate) fn part_name(asset: &str, pid: u32, check: u64) -> String {
+    format!("{asset}.part-{pid}-{check}")
+}
+
+/// Move a verified download to its final name. A move that fails while a
+/// complete, verified copy of the same asset already stands there (a check
+/// of the same build finished first) is no failure: that copy is as good.
+/// `part` is gone afterwards in every case.
+fn place_download(part: &Path, file: &Path, sha256: &str) -> Result<(), String> {
+    let error = match std::fs::rename(part, file) {
+        Ok(()) => return Ok(()),
+        Err(e) => e,
+    };
+    let standing_copy_is_complete =
+        file.is_file() && sha256_of(file).is_ok_and(|hash| hash == sha256);
+    let _ = std::fs::remove_file(part);
+    if standing_copy_is_complete {
+        log::info!(
+            "{} was already downloaded by another check; keeping it",
+            file.display()
+        );
+        return Ok(());
+    }
+    Err(format!("cannot move the download into place: {error}"))
 }
 
 /// The build number a stale entry of the `updates/` directory names:
@@ -611,6 +691,8 @@ fn install_platform(
 mod tests {
     use super::*;
 
+    const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
     #[test]
     fn stale_entries_name_their_build() {
         assert_eq!(stale_build("150"), Some(150));
@@ -666,28 +748,145 @@ mod tests {
 
     #[test]
     fn a_report_for_a_channel_no_longer_followed_is_dropped() {
-        // The check was started on Developer; the user is back on Stable.
+        // The check was started on Developer (serial 1); the user is back on Stable.
         assert_eq!(
-            current_report(Channel::Stable, Channel::Developer, UpdateStatus::UpToDate),
+            current_report(
+                Channel::Stable,
+                1,
+                Channel::Developer,
+                1,
+                UpdateStatus::UpToDate
+            ),
             None
         );
         assert_eq!(
             current_report(
                 Channel::Stable,
+                1,
                 Channel::Developer,
+                1,
                 UpdateStatus::Failed("x".into())
             ),
             None
         );
-        // A report for the channel followed is the browser's status.
+        // A report for the channel followed, from the newest check, is the browser's status.
         assert_eq!(
             current_report(
                 Channel::Developer,
+                1,
                 Channel::Developer,
+                1,
                 UpdateStatus::UpToDate
             ),
             Some(UpdateStatus::UpToDate)
         );
+    }
+
+    #[test]
+    fn an_older_check_of_the_followed_channel_is_dropped_and_the_newest_is_kept() {
+        // Check 1 is still downloading when check 2 starts on the same channel.
+        let downloading = UpdateStatus::Checking;
+        assert_eq!(
+            current_report(Channel::Developer, 2, Channel::Developer, 1, downloading),
+            None
+        );
+        assert_eq!(
+            current_report(
+                Channel::Developer,
+                2,
+                Channel::Developer,
+                2,
+                UpdateStatus::UpToDate
+            ),
+            Some(UpdateStatus::UpToDate)
+        );
+    }
+
+    #[test]
+    fn each_check_takes_the_next_serial_and_a_change_of_channel_retires_one() {
+        let checks = Checks::default();
+        assert_eq!(checks.newest(), 0);
+        let first = checks.start();
+        assert_eq!((first, checks.newest()), (1, 1));
+        // A change of channel: the newest serial belongs to no check, so nothing is current.
+        checks.retire();
+        assert_eq!(checks.newest(), 2);
+        let second = checks.start();
+        assert_eq!((second, checks.newest()), (3, 3));
+    }
+
+    #[test]
+    fn a_check_begun_before_the_channel_changed_and_back_is_never_current_again() {
+        // Check 1 on Stable; Developer and back to Stable before a new check starts.
+        let checks = Checks::default();
+        let first = checks.start();
+        checks.retire();
+        checks.retire();
+        assert_eq!(
+            current_report(
+                Channel::Stable,
+                checks.newest(),
+                Channel::Stable,
+                first,
+                UpdateStatus::UpToDate
+            ),
+            None
+        );
+        // The next check is the current one.
+        let next = checks.start();
+        assert_eq!(
+            current_report(
+                Channel::Stable,
+                checks.newest(),
+                Channel::Stable,
+                next,
+                UpdateStatus::UpToDate
+            ),
+            Some(UpdateStatus::UpToDate)
+        );
+    }
+
+    #[test]
+    fn two_checks_name_their_download_files_apart_and_one_check_names_its_file_the_same() {
+        let first = part_name("osmena.zip", 42, 1);
+        assert_eq!(first, part_name("osmena.zip", 42, 1));
+        assert_ne!(first, part_name("osmena.zip", 42, 2));
+        assert_ne!(first, part_name("osmena.zip", 43, 1));
+        assert_ne!(first, "osmena.zip");
+    }
+
+    #[test]
+    fn a_download_moves_into_place_when_nothing_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("asset.part-1-1");
+        let file = dir.path().join("asset");
+        std::fs::write(&part, b"abc").unwrap();
+        place_download(&part, &file, ABC_SHA256).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"abc");
+        assert!(!part.exists());
+    }
+
+    #[test]
+    fn a_failed_move_is_forgiven_when_a_complete_copy_of_the_asset_stands() {
+        // The part is gone (as a move that loses its source would have it), and
+        // another check finished its own copy first.
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("asset.part-1-1");
+        let file = dir.path().join("asset");
+        std::fs::write(&file, b"abc").unwrap();
+        place_download(&part, &file, ABC_SHA256).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn a_failed_move_is_a_failure_when_no_complete_copy_stands() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("asset.part-1-1");
+        let file = dir.path().join("asset");
+        std::fs::write(&file, b"abc truncated").unwrap();
+        assert!(place_download(&part, &file, ABC_SHA256).is_err());
+        // What stands is left alone.
+        assert_eq!(std::fs::read(&file).unwrap(), b"abc truncated");
     }
 
     #[test]

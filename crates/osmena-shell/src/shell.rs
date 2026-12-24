@@ -545,6 +545,10 @@ impl<E: Engine> Shell<E> {
             Request::UpdateChannel(channel) => {
                 self.channel = channel;
                 self.update = UpdateStatus::Idle;
+                // Nothing is current until the check below starts (`Checks::retire`).
+                if let Some(updater) = self.shared.updater.as_ref() {
+                    updater.retire_checks();
+                }
                 if let Err(e) = update::write_channel(&profiles::brand_dir(&self.home), channel) {
                     log::warn!("cannot keep the update channel: {e}");
                 }
@@ -871,10 +875,22 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
                 self.menu_picks(event_loop);
                 self.pump(event_loop);
             }
-            AppEvent::Update { channel, status } => {
-                let Some(status) = update::current_report(self.channel, channel, status) else {
+            AppEvent::Update {
+                channel,
+                check,
+                status,
+            } => {
+                let newest = self
+                    .shared
+                    .updater
+                    .as_ref()
+                    .as_ref()
+                    .map_or(0, Updater::newest_check);
+                let Some(status) =
+                    update::current_report(self.channel, newest, channel, check, status)
+                else {
                     log::debug!(
-                        "a report of the {} channel came late and is dropped",
+                        "a report of the {} channel's check {check} came late and is dropped",
                         channel.name()
                     );
                     return;
