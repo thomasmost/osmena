@@ -295,7 +295,7 @@ impl Updater {
             self.remove_stale();
             return Ok(UpdateStatus::UpToDate);
         };
-        log::info!("update available: {} ({})", update.id, update.asset.url);
+        log::info!("{}", available_line(&update));
         let file = self.download(channel, check, &agent, &update)?;
         Ok(UpdateStatus::Ready { update, file })
     }
@@ -442,6 +442,20 @@ impl Updater {
     ) -> Result<(), String> {
         log::info!("installing {} from {}", update.id, file.display());
         install_platform(self, update, file, relaunch)
+    }
+}
+
+/// The log line for an update found: its build, the channel its manifest
+/// named when it names one, and the asset's address.
+fn available_line(update: &AvailableUpdate) -> String {
+    match update.channel {
+        Some(channel) => format!(
+            "update available: {} on the {} channel ({})",
+            update.id,
+            channel.name(),
+            update.asset.url
+        ),
+        None => format!("update available: {} ({})", update.id, update.asset.url),
     }
 }
 
@@ -703,6 +717,34 @@ mod tests {
     use super::*;
 
     const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    fn sample_update() -> AvailableUpdate {
+        AvailableUpdate {
+            id: BuildId::new("0.2.0", 9),
+            channel: None,
+            notes_url: None,
+            asset: osmena_core::update::Asset {
+                name: "asset.zip".to_string(),
+                url: "https://updates.example/asset.zip".to_string(),
+                sha256: ABC_SHA256.to_string(),
+                size: 3,
+            },
+        }
+    }
+
+    #[test]
+    fn the_update_line_names_the_channel_its_manifest_named() {
+        let mut update = sample_update();
+        assert_eq!(
+            available_line(&update),
+            "update available: 0.2.0 (build 9) (https://updates.example/asset.zip)"
+        );
+        update.channel = Some(Channel::Developer);
+        assert_eq!(
+            available_line(&update),
+            "update available: 0.2.0 (build 9) on the developer channel (https://updates.example/asset.zip)"
+        );
+    }
 
     #[test]
     fn stale_entries_name_their_build() {
