@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use osmena_chrome::fatal::report_fatal;
 use osmena_chrome::{icon, native_menu};
 use osmena_core::profile::DEFAULT_PROFILE_NAME;
-use osmena_core::{Brand, Command, EngineInfo, Profile, UpdateStatus};
+use osmena_core::{Brand, Channel, Command, EngineInfo, Profile, UpdateStatus};
 use osmena_engine::{Engine, Waker};
 use url::Url;
 use winit::application::ApplicationHandler;
@@ -36,7 +36,7 @@ use crate::load::{self, Opened};
 use crate::profiles;
 use crate::pump_gate::PumpGate;
 use crate::repaint;
-use crate::update::Updater;
+use crate::update::{self, Updater};
 
 /// How many rounds of the open profiles' requests one turn carries out:
 /// a request may raise another (a profile opened for a deleted one), but
@@ -94,6 +94,9 @@ pub(crate) struct Shell<E: Engine> {
     /// Where the browser is with updates: every open profile shows the
     /// same.
     update: UpdateStatus,
+    /// The update channel the browser follows (`update.toml`): every
+    /// open profile is told the same.
+    channel: Channel,
     /// URLs the system handed over before a profile was there to open
     /// them; opened once one is.
     pending_urls: Vec<Url>,
@@ -152,7 +155,16 @@ impl<E: Engine> Shell<E> {
             home.updates_dir(),
             event_loop.create_proxy(),
         );
+        let channel = update::channel_at_start(
+            &profiles::brand_dir(&home),
+            updater.as_ref().is_some_and(Updater::has_channels),
+        );
         match &updater {
+            Some(updater) if updater.has_channels() => log::info!(
+                "running {}; following the {} channel",
+                brand.describe_build(),
+                channel.name()
+            ),
             Some(updater) => log::info!("running {}", updater.current()),
             None => log::info!(
                 "{}: no build number or no update source; updates are off",
@@ -178,6 +190,7 @@ impl<E: Engine> Shell<E> {
             menu_watch: Default::default(),
             active: None,
             update: UpdateStatus::Idle,
+            channel,
             pending_urls: Vec::new(),
             home,
             quit_listed: false,
@@ -286,8 +299,9 @@ impl<E: Engine> Shell<E> {
         self.profiles.push(Guarded::new(app));
         self.active = Some(name.clone());
         let index = self.profiles.len() - 1;
-        let update = self.update.clone();
+        let (update, channel) = (self.update.clone(), self.channel);
         let started = self.turn(index, |app| {
+            app.follow_channel(channel);
             app.update_reported(update);
             app.start(event_loop);
         });
@@ -527,6 +541,24 @@ impl<E: Engine> Shell<E> {
                         app.turn(&mut self.faults, now, |app| app.refresh_profiles());
                     }
                 }
+            }
+            Request::UpdateChannel(channel) => {
+                self.channel = channel;
+                self.update = UpdateStatus::Idle;
+                if let Err(e) = update::write_channel(&profiles::brand_dir(&self.home), channel) {
+                    log::warn!("cannot keep the update channel: {e}");
+                }
+                log::info!("following the {} channel", channel.name());
+                let now = Instant::now();
+                for (index, app) in self.profiles.iter_mut().enumerate() {
+                    if index != from {
+                        app.turn(&mut self.faults, now, |app| app.follow_channel(channel));
+                    }
+                }
+                // Look for a build on it now, in the profile that asked.
+                self.turn(from, |app| {
+                    app.run_commands(vec![Command::CheckForUpdates], event_loop)
+                });
             }
         }
     }
@@ -839,7 +871,14 @@ impl<E: Engine> ApplicationHandler<AppEvent> for Shell<E> {
                 self.menu_picks(event_loop);
                 self.pump(event_loop);
             }
-            AppEvent::Update { channel: _, status } => {
+            AppEvent::Update { channel, status } => {
+                let Some(status) = update::current_report(self.channel, channel, status) else {
+                    log::debug!(
+                        "a report of the {} channel came late and is dropped",
+                        channel.name()
+                    );
+                    return;
+                };
                 let now = Instant::now();
                 for app in &mut self.profiles {
                     app.turn(&mut self.faults, now, |app| {

@@ -86,7 +86,6 @@ pub enum AppEvent {
     Menu,
     /// The updater's thread reports where a check of `channel` is.
     Update {
-        #[allow(dead_code)]
         channel: Channel,
         status: UpdateStatus,
     },
@@ -163,6 +162,9 @@ pub(crate) enum Request {
     QuitAll { force: bool },
     /// A profile was made or deleted: every profile lists them again.
     ProfilesChanged,
+    /// The user chose this update channel in this profile: keep it for
+    /// the browser, tell the other profiles, look for a build.
+    UpdateChannel(Channel),
 }
 
 /// What every open profile shares with the process.
@@ -583,6 +585,15 @@ impl<E: Engine> ProfileApp<E> {
         // change moves the menu; the same status again does not.
         if self.browser.update != status {
             self.browser.update = status;
+            self.menu_moved();
+        }
+        self.redraw_all();
+    }
+
+    /// Follow `channel`, as the process says: at this profile's start,
+    /// or because another profile chose it.
+    pub(crate) fn follow_channel(&mut self, channel: Channel) {
+        if osmena_core::follow_channel(&mut self.browser, channel) {
             self.menu_moved();
         }
         self.redraw_all();
@@ -2127,8 +2138,8 @@ impl<E: Engine> ProfileApp<E> {
                 });
                 self.redraw_all();
             }
-            EngineAction::SetUpdateChannel(_) => {
-                // Carried to the process in the next change.
+            EngineAction::SetUpdateChannel(channel) => {
+                self.requests.push(Request::UpdateChannel(channel));
                 self.redraw_all();
             }
             EngineAction::CheckForUpdates => match self.shared.updater.as_ref() {

@@ -59,7 +59,6 @@ struct Choice {
 /// The update channel chosen for the browser whose data directory is
 /// `brand_dir`: stable when nothing was chosen or the file cannot be
 /// read as a choice.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn read_channel(brand_dir: &Path) -> Channel {
     let path = brand_dir.join(CHOICE_NAME);
     let text = match std::fs::read_to_string(&path) {
@@ -83,10 +82,19 @@ pub(crate) fn read_channel(brand_dir: &Path) -> Channel {
 }
 
 /// Keep `channel` as the browser's choice.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn write_channel(brand_dir: &Path, channel: Channel) -> std::io::Result<()> {
     let text = toml::to_string(&Choice { channel }).map_err(std::io::Error::other)?;
     osmena_core::write_atomically(&brand_dir.join(CHOICE_NAME), &text)
+}
+
+/// The channel the browser follows as it starts: the one kept in
+/// `brand_dir`, for a brand that has channels to choose from.
+pub(crate) fn channel_at_start(brand_dir: &Path, has_channels: bool) -> Channel {
+    if has_channels {
+        read_channel(brand_dir)
+    } else {
+        Channel::Stable
+    }
 }
 
 /// Everything a check needs, cloned into its thread.
@@ -136,7 +144,6 @@ impl Updater {
     }
 
     /// Whether the brand announces builds on more than one channel.
-    #[allow(dead_code)]
     pub fn has_channels(&self) -> bool {
         self.source.has_channels()
     }
@@ -388,7 +395,6 @@ fn manifest_url(source: &UpdateSource, given: Option<&str>, channel: Channel) ->
 /// `status`, if it is news of the channel the browser follows now. A
 /// check goes on after the user changed channel, and what it finds
 /// then is not where the browser is with updates.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn current_report(
     followed: Channel,
     reported: Channel,
@@ -682,6 +688,14 @@ mod tests {
             ),
             Some(UpdateStatus::UpToDate)
         );
+    }
+
+    #[test]
+    fn a_brand_with_one_channel_follows_stable_whatever_the_file_says() {
+        let dir = tempfile::tempdir().unwrap();
+        write_channel(dir.path(), Channel::Developer).unwrap();
+        assert_eq!(channel_at_start(dir.path(), true), Channel::Developer);
+        assert_eq!(channel_at_start(dir.path(), false), Channel::Stable);
     }
 
     #[test]
