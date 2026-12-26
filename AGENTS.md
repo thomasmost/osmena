@@ -5,7 +5,7 @@ model, the egui chrome, and the winit application, generic over an engine
 trait. The browsers are separate repositories that depend on these crates by
 git revision. `README.md` has the crate table and the engine contract.
 
-_Last updated: 2026-12-24 (update channels: `Channel`, `UpdateSource::developer_manifest_url`, `Brand::channel`, `Browser::update_channel`, `Command::SetUpdateChannel`, `Request::UpdateChannel`, `update.toml`; see the convention "Updates are the shell's; the model carries the status"; before that, 2026-12-22, a new tab opens right of the active one and a
+_Last updated: 2026-12-25 (the error page: `EngineEvent::LoadFailed`, `Tab::failed`, `osmena_core::load_failure`, `chrome::draw_load_failure`; see the convention "A failed load is the chrome's page"; before that, 2026-12-24, update channels: `Channel`, `UpdateSource::developer_manifest_url`, `Brand::channel`, `Browser::update_channel`, `Command::SetUpdateChannel`, `Request::UpdateChannel`, `update.toml`; see the convention "Updates are the shell's; the model carries the status"; before that, 2026-12-22, a new tab opens right of the active one and a
 reopened tab goes back to its place: `TabPlace`, `ClosedTab`; see the
 convention "Folders are contiguous runs of tabs"; before that, the same
 day, a tab opened for a download closes itself: `EngineEvent::TabWasDownload`, see the convention "Downloads are the engine's work"; before that, 2026-12-17, a completed site's icon is read on demand and the address bar leads with one: `chrome::site_icon`, `take_site_icon_misses`, `AddressLead`; before that, the same day, "New tab in folder" in a folder's menu, a folder's icon and palette, and an expanded folder's one body: `Command::NewTabInFolder`, `EngineAction::ShowLauncher`'s `folder`, `FolderIcon`, `Command::SetFolderIcon`, `Hugs`; see the convention "Folders are contiguous runs of tabs"; before that 2026-12-15, links for another application: `EngineEvent::ExternalLinkRequested`, `EngineAction::AskExternalLink` and `OpenExternal`, `Command::AnswerExternalLink`, `Tab::external`, `osmena_core::external`, the shell's `external_link.rs`; see the convention "A link for another application is the user's to open"; before that 2026-12-10, an engine's wake is served once a pass of the event loop: `pump_gate.rs`, `WinitWaker` keeps one wake queued; see the convention "An engine's wake is served once a pass" and the status section "the passkey dialog's freeze"; before that, the same day, a touchpad's pinch magnifies about the pointer where the engine can: `EngineInput::Pinch`, `EngineInfo::pinch_zoom`, `pinch::magnification`; see the status section "the pinch"; before that, the same day, a performance round on the branch
@@ -496,6 +496,22 @@ No engine is needed; the workspace builds in under a minute.
   defaulted. The line is picked
   by `pick_line` from `line_seed()`, never in the chrome, so it holds
   between frames; `Reload` re-rolls it.
+- **A failed load is the chrome's page.** An engine never navigates to an
+  error page of its own (its address would stand in the address bar and
+  the session); it reports `EngineEvent::LoadFailed` with a `LoadFailure`
+  (`load_failure.rs`: the address, a `LoadFailureKind`, the engine's name
+  for the error, and the words for them). `Tab::fail` keeps the address,
+  names the tab after the host, and sets `Tab::failed`, which
+  `BrowserWindow::frame` paints with `chrome::draw_load_failure`, under a
+  crash panel or a block page and with `content_is_egui`. Only a page that
+  arrives ends it (`UrlChanged`, which the engine must send also for the
+  same address), or the engine's tab going (a sleep, the end of a warm):
+  never clear it on `Loading`, `Reload` or `Navigate`, since an engine may
+  retry by itself and report nothing but its loading. While it is set,
+  titles and favicons are ignored and `Complete` is no visit. A search is
+  offered for `NameNotFound` only and sent only on the click. Tests:
+  `load_failure.rs`, `event.rs` (`an_error_page_lasts_until_a_page_arrives`
+  and beside it), `chrome.rs`; pictures: `sheet_of_the_error_page`.
 - **The find bar is the window's state; the engine does the finding.**
   `Window::find` (`FindState`) is open or not; the chrome draws the bar
   from it and edits a copy of the text, sending `Command::FindText` as
@@ -1299,6 +1315,18 @@ No engine is needed; the workspace builds in under a minute.
 - Commit to `main` unless asked for a branch. Conventional Commits.
 - The browsers' own docs (`README.md`, `CLAUDE.md`) describe what each one
   adds; the shared behaviour is documented here only.
+
+## Status and handoff (2026-12-25, the error page)
+
+The owner's report: an address that goes nowhere put Nautilus's `data:`
+error page in the address bar. The convention "A failed load is the
+chrome's page" says what replaced it. Run in Nautilus's bundle on the Mac
+on scratch `--data-dir`s: an unknown name (captured: address, tab name,
+page), a refused connection that recovered at the same address when the
+server came up, and Back from the error page. Not verified: the two
+buttons clicked in a real window (the rig only), a certificate error or
+being offline in a real run, Windows, and Paladin, which reports no
+failed load and was not built.
 
 ## Status and handoff (2026-12-24, update channels)
 

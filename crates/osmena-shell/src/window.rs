@@ -2275,6 +2275,7 @@ impl<E: Engine> BrowserWindow<E> {
         let active = model.active;
         let crashed = model.active_tab().crashed.clone();
         let blocked = model.active_tab().blocked.clone();
+        let failed = model.active_tab().failed.clone();
         let engine_error = browser.engine_error.as_deref();
         let notice = browser.notice.as_deref();
         let chrome_color = browser.settings.chrome_color;
@@ -2368,8 +2369,8 @@ impl<E: Engine> BrowserWindow<E> {
                 host.resize_content(view, px.size);
                 panel_now = Some(ShownPanel { view, px });
             }
-            match (&crashed, &blocked) {
-                (Some(reason), _) => {
+            match (&crashed, &blocked, &failed) {
+                (Some(reason), _, _) => {
                     if chrome::draw_crash_panel(ui, rect, reason) {
                         commands.push(Command::Reload(active));
                     }
@@ -2377,10 +2378,15 @@ impl<E: Engine> BrowserWindow<E> {
                 // The site is blocked: the engine shows a blank page
                 // behind, the chrome says why. Nothing on it is a
                 // control.
-                (None, Some(page)) => {
+                (None, Some(page), _) => {
                     chrome::draw_blocked_page(ui, rect, chrome_color, page);
                 }
-                (None, None) => {
+                // The page did not load: the engine has nothing to show,
+                // the chrome says why and offers what to do.
+                (None, None, Some(failure)) => {
+                    commands.extend(chrome::draw_load_failure(ui, rect, active, failure));
+                }
+                (None, None, None) => {
                     drawn.insert(active, now);
                     paint_view(ui, &*host, textures, &gl, active, rect);
                 }
@@ -2422,7 +2428,7 @@ impl<E: Engine> BrowserWindow<E> {
             self.tally.frame(&causes, &reasons);
         }
         self.content_top_px = content_top_px;
-        self.content_is_egui = crashed.is_some() || blocked.is_some();
+        self.content_is_egui = crashed.is_some() || blocked.is_some() || failed.is_some();
         // Closed from inside (Escape): the view is dropped with it.
         if !self.chrome.diagnostics_open() {
             self.diagnostics_view = None;

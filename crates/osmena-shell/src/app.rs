@@ -2795,6 +2795,7 @@ fn tab_of(event: &EngineEvent) -> Option<TabId> {
         EngineEvent::UrlChanged { tab, .. }
         | EngineEvent::TitleChanged { tab, .. }
         | EngineEvent::LoadStateChanged { tab, .. }
+        | EngineEvent::LoadFailed { tab, .. }
         | EngineEvent::HistoryChanged { tab, .. }
         | EngineEvent::StatusChanged { tab, .. }
         | EngineEvent::FaviconChanged { tab, .. }

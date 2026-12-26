@@ -17,9 +17,9 @@ use osmena_core::profile::DEFAULT_PROFILE_NAME;
 use osmena_core::{
     Avatar, BlockedPage, Bookmark, Bookmarks, Brand, ChromeColor, Command, CommandKind, Completion,
     EngineInfo, Extension, Favicon, Folder, FolderIcon, FolderId, FolderTarget, History, KeyChord,
-    Keymap, LaunchData, LaunchSettings, LoadState, ProfileForm, Prompt, RgbaImage, StripItem,
-    Suggestion, SuggestionCache, SuggestionSource, Tab, TabId, UpdateStatus, UrlTemplate, Window,
-    WindowId, completion,
+    Keymap, LaunchData, LaunchSettings, LoadFailure, LoadState, ProfileForm, Prompt, RgbaImage,
+    StripItem, Suggestion, SuggestionCache, SuggestionSource, Tab, TabId, UpdateStatus,
+    UrlTemplate, Window, WindowId, completion,
 };
 use url::{ParseError, Url};
 
@@ -6354,6 +6354,116 @@ pub fn draw_crash_panel(ui: &mut Ui, rect: Rect, reason: &str) -> bool {
     reload
 }
 
+/// The widest the error page's text runs.
+const FAILURE_WIDTH: f32 = 480.0;
+
+/// How far the error page's address and small print keep their ink.
+const FAILURE_MUTED: f32 = 0.7;
+
+/// The error page's first button.
+const TRY_AGAIN: &str = "Try Again";
+
+/// The most characters of a site's name the error page's search button
+/// shows.
+const FAILURE_SEARCH_MAX_CHARS: usize = 40;
+
+/// Replace the page area with the error page of a load that failed: what
+/// happened in plain words, the address, what to do, and the engine's
+/// name for the error in small print. Returns what the user picked: the
+/// load again, or a search for a name no site has, which is sent nowhere
+/// until the button is clicked.
+pub fn draw_load_failure(
+    ui: &mut Ui,
+    rect: Rect,
+    tab: TabId,
+    failure: &LoadFailure,
+) -> Option<Command> {
+    let mut picked = None;
+    ui.painter().rect_filled(rect, 0.0, ui.visuals().panel_fill);
+    let width = (rect.width() - 48.0).clamp(80.0, FAILURE_WIDTH);
+    let column = Rect::from_min_max(
+        Pos2::new(rect.center().x - width / 2.0, rect.top()),
+        Pos2::new(rect.center().x + width / 2.0, rect.bottom()),
+    );
+    let builder = egui::UiBuilder::new()
+        .id_salt("load-failure")
+        .max_rect(column);
+    ui.scope_builder(builder, |ui| {
+        ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+        // Every shade is the ink's over the page's own fill, so the
+        // buttons and the small print stand out on any profile's colour.
+        let fill = ui.visuals().panel_fill;
+        let ink = ui.visuals().strong_text_color();
+        let muted = blend(fill, ink, FAILURE_MUTED);
+        let widgets = &mut ui.visuals_mut().widgets;
+        widgets.inactive.weak_bg_fill = blend(fill, ink, 0.12);
+        widgets.hovered.weak_bg_fill = blend(fill, ink, 0.20);
+        widgets.active.weak_bg_fill = blend(fill, ink, 0.28);
+        ui.vertical_centered(|ui| {
+            ui.add_space((rect.height() * 0.25).max(16.0));
+            ui.label(
+                egui::RichText::new(failure.heading())
+                    .heading()
+                    .size(24.0)
+                    .color(ink),
+            );
+            ui.add_space(8.0);
+            if let Some(hint) = failure.hint() {
+                ui.label(egui::RichText::new(hint).color(ink));
+                ui.add_space(4.0);
+            }
+            ui.add(
+                egui::Label::new(egui::RichText::new(failure.url.as_str()).color(muted)).truncate(),
+            );
+            ui.add_space(16.0);
+            let search = failure.search().map(|query| {
+                let name = truncate(query, FAILURE_SEARCH_MAX_CHARS);
+                (query, format!("Search for \u{201c}{name}\u{201d}"))
+            });
+            // The buttons side by side in the middle, or one under the
+            // other where the page is too narrow for both.
+            let button_width = |text: &str| {
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(text.to_string(), font, Color32::BLACK);
+                galley.size().x + 2.0 * ui.spacing().button_padding.x
+            };
+            let gap = ui.spacing().item_spacing.x;
+            let both = button_width(TRY_AGAIN)
+                + search
+                    .as_ref()
+                    .map_or(0.0, |(_, label)| gap + button_width(label));
+            let mut buttons = |ui: &mut Ui| {
+                if ui.button(TRY_AGAIN).clicked() {
+                    picked = Some(Command::Reload(tab));
+                }
+                if let Some((query, label)) = &search
+                    && ui.button(label).clicked()
+                {
+                    picked = Some(Command::Search {
+                        tab,
+                        query: query.to_string(),
+                    });
+                }
+            };
+            if both <= width {
+                ui.horizontal(|ui| {
+                    ui.add_space((width - both) / 2.0);
+                    buttons(ui);
+                });
+            } else {
+                buttons(ui);
+            }
+            if !failure.detail.is_empty() {
+                ui.add_space(16.0);
+                ui.label(egui::RichText::new(&failure.detail).small().color(muted));
+            }
+        });
+    });
+    picked
+}
+
 /// The size a line drawn at `trial` points must shrink to so that its
 /// width, `width_at_trial`, fits `max_width`; never below 18 points,
 /// never larger than the trial.
@@ -8004,6 +8114,67 @@ mod tests {
                 assert_eq!(page.line, line);
             }
         }
+    }
+
+    /// Everything a click somewhere on the error page asks for.
+    fn failure_answers(size: Vec2, failure: &LoadFailure) -> Vec<Command> {
+        let ctx = with_fonts();
+        let rect = Rect::from_min_size(Pos2::ZERO, size);
+        let mut answers: Vec<Command> = Vec::new();
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(rect),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| {
+                if let Some(answer) = draw_load_failure(ui, rect, TabId(7), failure)
+                    && !answers.contains(&answer)
+                {
+                    answers.push(answer);
+                }
+            });
+        };
+        frame(Vec::new());
+        for y in (0..size.y as i32).step_by(10) {
+            for x in (0..size.x as i32).step_by(20) {
+                let pos = Pos2::new(x as f32, y as f32);
+                let button = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+                frame(vec![button(false)]);
+            }
+        }
+        answers
+    }
+
+    #[test]
+    fn the_error_page_offers_the_load_again_and_a_search_for_an_unknown_name() {
+        let mut failure = LoadFailure {
+            url: url("https://gjallar.on/"),
+            kind: osmena_core::LoadFailureKind::NameNotFound,
+            detail: "ERR_NAME_NOT_RESOLVED".to_string(),
+        };
+        let again = Command::Reload(TabId(7));
+        let search = Command::Search {
+            tab: TabId(7),
+            query: "gjallar.on".to_string(),
+        };
+        // Wide enough for the buttons side by side, and too narrow.
+        for size in [Vec2::new(700.0, 400.0), Vec2::new(200.0, 400.0)] {
+            let answers = failure_answers(size, &failure);
+            assert_eq!(answers.len(), 2, "{size:?}: {answers:?}");
+            assert!(answers.contains(&again) && answers.contains(&search));
+        }
+        failure.kind = osmena_core::LoadFailureKind::Refused;
+        assert_eq!(
+            failure_answers(Vec2::new(700.0, 400.0), &failure),
+            vec![again]
+        );
     }
 
     #[test]

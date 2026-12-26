@@ -24,6 +24,7 @@ pub mod history;
 pub mod input;
 pub mod keymap;
 pub mod launch;
+pub mod load_failure;
 pub mod media;
 pub mod model;
 pub mod profile;
@@ -68,6 +69,7 @@ pub use launch::{
     LaunchUpdate, Place, TOP_SITES, TopSite, Units, WEATHER_LIFETIME, WeatherCode, WeatherReport,
     WeatherSettings, WidgetKind, top_sites,
 };
+pub use load_failure::{LoadFailure, LoadFailureKind};
 pub use media::{MediaCapture, MediaGrants, MediaRequest};
 pub use model::{
     Browser, ClosedTab, Favicon, FindState, Folder, FolderIcon, FolderId, LoadState, RgbaImage,

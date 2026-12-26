@@ -13,6 +13,7 @@ use crate::download::Downloads;
 use crate::extension::{Extension, SidePanel};
 use crate::history::History;
 use crate::launch::LaunchData;
+use crate::load_failure::LoadFailure;
 use crate::media::MediaGrants;
 use crate::profile::{DEFAULT_PROFILE_NAME, Profile, ProfileEntry};
 use crate::session::Session;
@@ -243,6 +244,12 @@ pub struct Tab {
     /// address bar says where the user tried to go; the engine shows
     /// `about:blank` behind the chrome's page.
     pub blocked: Option<BlockedPage>,
+    /// The load that failed, whose error page the chrome paints in the
+    /// page's place (`EngineEvent::LoadFailed`). It stays, like the page
+    /// before a navigation does, until another page arrives
+    /// (`UrlChanged`): a retry that fails again, the engine's own
+    /// included, changes nothing on screen.
+    pub failed: Option<LoadFailure>,
     /// The side panel an extension opened for this tab alone: shown
     /// while the tab is active, in place of the window's.
     pub panel: Option<SidePanel>,
@@ -276,6 +283,7 @@ impl Tab {
             slept: false,
             woke: false,
             blocked: None,
+            failed: None,
             panel: None,
             capture: crate::media::MediaCapture::default(),
             external: crate::external::ExternalAnswers::default(),
@@ -287,8 +295,21 @@ impl Tab {
     /// bar show the attempted address), the URL stays.
     pub fn block(&mut self, page: BlockedPage) {
         self.blocked = Some(page);
+        self.failed = None;
         self.title.clear();
         self.favicon = None;
+    }
+
+    /// Show the error page for `failure` instead of the page. The tab is
+    /// named after the site that did not load. A tab warming out of sight
+    /// keeps the title and favicon its session gave it.
+    pub fn fail(&mut self, failure: LoadFailure) {
+        self.url = failure.url.clone();
+        if !self.warming {
+            self.title = failure.host().unwrap_or_default().to_string();
+            self.favicon = None;
+        }
+        self.failed = Some(failure);
     }
 
     /// The text to show in the tab strip: the page title, or the URL until

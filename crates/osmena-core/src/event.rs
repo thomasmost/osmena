@@ -10,6 +10,7 @@ use crate::command::{
 };
 use crate::download::DownloadReport;
 use crate::extension::{Extension, ExtensionRequest};
+use crate::load_failure::LoadFailure;
 use crate::media::MediaRequest;
 use crate::model::{Browser, Favicon, LoadState, RgbaImage, Tab, TabId, WindowId, about_blank};
 
@@ -198,6 +199,16 @@ pub enum EngineEvent {
     LoadStateChanged {
         tab: TabId,
         state: LoadState,
+    },
+    /// The tab's page (its main frame) could not be loaded, and the engine
+    /// shows nothing in its place: the chrome paints the error page. Not
+    /// for a load that was cancelled. Sent before the load's
+    /// `LoadStateChanged` with `Complete`; the next page that does arrive
+    /// must be told by `UrlChanged`, also at the same address, which is
+    /// what ends the error page.
+    LoadFailed {
+        tab: TabId,
+        failure: LoadFailure,
     },
     HistoryChanged {
         tab: TabId,
@@ -412,6 +423,7 @@ pub fn apply(browser: &mut Browser, event: &EngineEvent) -> Vec<EngineAction> {
                     t.woke = false;
                 }
                 t.blocked = None;
+                t.failed = None;
                 if t.zoom != level {
                     t.zoom = level;
                     actions.push(EngineAction::SetZoom {
@@ -422,8 +434,26 @@ pub fn apply(browser: &mut Browser, event: &EngineEvent) -> Vec<EngineAction> {
             });
             actions
         }
+        EngineEvent::LoadFailed { tab, failure } => {
+            with_tab(browser, *tab, |t| {
+                // The block page stands, whatever became of the blank
+                // page behind it.
+                if t.blocked.is_some() {
+                    return;
+                }
+                if t.url != failure.url {
+                    t.external.clear();
+                }
+                t.asking_sleep = false;
+                t.fail(failure.clone());
+            });
+            Vec::new()
+        }
         EngineEvent::TitleChanged { tab, title } => {
-            if browser.tab(*tab).is_some_and(|t| t.blocked.is_some()) {
+            if browser
+                .tab(*tab)
+                .is_some_and(|t| t.blocked.is_some() || t.failed.is_some())
+            {
                 return Vec::new();
             }
             with_tab(browser, *tab, |t| t.title = title.clone());
@@ -446,9 +476,15 @@ pub fn apply(browser: &mut Browser, event: &EngineEvent) -> Vec<EngineAction> {
             });
             // A visit is a page that finished loading, under its address
             // and title at that moment; the title may still arrive. A
-            // deferred tab warming out of sight is nobody's visit.
+            // deferred tab warming out of sight is nobody's visit, and
+            // neither is an address that did not load.
             let changed = match browser.tab(*tab) {
-                Some(t) if *state == LoadState::Complete && !t.deferred && t.blocked.is_none() => {
+                Some(t)
+                    if *state == LoadState::Complete
+                        && !t.deferred
+                        && t.blocked.is_none()
+                        && t.failed.is_none() =>
+                {
                     let (url, title) = (t.url.clone(), t.title.clone());
                     browser
                         .history
@@ -478,7 +514,10 @@ pub fn apply(browser: &mut Browser, event: &EngineEvent) -> Vec<EngineAction> {
             Vec::new()
         }
         EngineEvent::FaviconChanged { tab, favicon } => {
-            if browser.tab(*tab).is_some_and(|t| t.blocked.is_some()) {
+            if browser
+                .tab(*tab)
+                .is_some_and(|t| t.blocked.is_some() || t.failed.is_some())
+            {
                 return Vec::new();
             }
             with_tab(browser, *tab, |t| t.favicon = Some(favicon.clone()));
@@ -744,6 +783,7 @@ mod tests {
 
     use crate::command::{Command, dispatch, open_window};
     use crate::extension::ExtensionReply;
+    use crate::load_failure::LoadFailureKind;
     use crate::model::WindowId;
     use crate::model::test_support::{browser, url};
 
@@ -754,6 +794,121 @@ mod tests {
             panic!("open_window returns OpenWindow");
         };
         (b, window, tab)
+    }
+
+    fn failure(of: &str) -> LoadFailure {
+        LoadFailure {
+            url: url(of),
+            kind: LoadFailureKind::NameNotFound,
+            detail: "ERR_NAME_NOT_RESOLVED".to_string(),
+        }
+    }
+
+    fn load_state(tab: TabId, state: LoadState) -> EngineEvent {
+        EngineEvent::LoadStateChanged { tab, state }
+    }
+
+    #[test]
+    fn a_failed_load_keeps_its_address_and_is_no_visit() {
+        let (mut b, _, tab) = one_window();
+        with_tab(&mut b, tab, |t| t.title = "The page before".into());
+        let failure = failure("https://gjallar.on/");
+        apply(
+            &mut b,
+            &EngineEvent::LoadFailed {
+                tab,
+                failure: failure.clone(),
+            },
+        );
+        // What the engine calls its own empty page names nothing.
+        apply(
+            &mut b,
+            &EngineEvent::TitleChanged {
+                tab,
+                title: "engine's own".into(),
+            },
+        );
+        assert!(apply(&mut b, &load_state(tab, LoadState::Complete)).is_empty());
+        let t = b.tab(tab).unwrap();
+        assert_eq!(t.url, failure.url);
+        assert_eq!(t.title, "gjallar.on");
+        assert_eq!(t.failed, Some(failure));
+        assert!(b.history.entries().is_empty());
+    }
+
+    /// The error page stays through retries that fail (an engine that
+    /// tries again by itself reports only its loading) and goes when a
+    /// page arrives, at the same address too.
+    #[test]
+    fn an_error_page_lasts_until_a_page_arrives() {
+        let (mut b, _, tab) = one_window();
+        let failure = failure("https://gjallar.on/");
+        apply(
+            &mut b,
+            &EngineEvent::LoadFailed {
+                tab,
+                failure: failure.clone(),
+            },
+        );
+        assert_eq!(
+            dispatch(&mut b, &Command::Reload(tab)),
+            vec![EngineAction::Reload(tab)]
+        );
+        apply(&mut b, &load_state(tab, LoadState::Loading));
+        apply(&mut b, &load_state(tab, LoadState::Complete));
+        assert!(b.tab(tab).unwrap().failed.is_some());
+        assert!(b.history.entries().is_empty());
+
+        apply(&mut b, &load_state(tab, LoadState::Loading));
+        apply(
+            &mut b,
+            &EngineEvent::UrlChanged {
+                tab,
+                url: failure.url.clone(),
+            },
+        );
+        assert!(b.tab(tab).unwrap().failed.is_none());
+        assert_eq!(
+            apply(&mut b, &load_state(tab, LoadState::Complete)),
+            vec![EngineAction::SaveHistory]
+        );
+        assert_eq!(b.history.entries()[0].url, failure.url);
+    }
+
+    #[test]
+    fn a_warm_that_fails_keeps_the_sessions_title_and_wakes_afresh() {
+        let (mut b, _, tab) = one_window();
+        with_tab(&mut b, tab, |t| {
+            t.title = "From the session".into();
+            t.deferred = true;
+            t.warming = true;
+        });
+        apply(
+            &mut b,
+            &EngineEvent::LoadFailed {
+                tab,
+                failure: failure("https://a.example/"),
+            },
+        );
+        assert_eq!(b.tab(tab).unwrap().title, "From the session");
+        assert!(crate::command::end_warm(&mut b, tab));
+        assert!(b.tab(tab).unwrap().failed.is_none());
+    }
+
+    #[test]
+    fn a_block_page_stands_over_a_failed_load() {
+        let (mut b, _, tab) = one_window();
+        with_tab(&mut b, tab, |t| t.block(BlockedPage::new("a.example", 0)));
+        apply(
+            &mut b,
+            &EngineEvent::LoadFailed {
+                tab,
+                failure: failure("https://b.example/"),
+            },
+        );
+        let t = b.tab(tab).unwrap();
+        assert!(t.failed.is_none());
+        assert_eq!(t.url, url("https://a.example/"));
     }
 
     #[test]

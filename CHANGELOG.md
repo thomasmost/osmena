@@ -6,6 +6,15 @@ All notable changes to the osmena crates. The crates version together.
 
 ### Added
 
+- An error page for a load that failed, drawn by the chrome
+  (`chrome::draw_load_failure`): what happened in plain words, the
+  address, Try Again, and, for a name no site has, a search for it, sent
+  only on a click. An engine reports `EngineEvent::LoadFailed { tab,
+  failure }` (`LoadFailure`, `LoadFailureKind`) in place of showing a page
+  of its own; `Tab::failed` holds it until a page arrives (`UrlChanged`).
+  The tab keeps the address and is named after the site, and an address
+  that did not load is no visit in the history. An engine that reports no
+  such event changes nothing.
 - Update channels. `osmena_core::update::Channel` (`Stable`, `Developer`),
   `UpdateSource::developer_manifest_url`, an optional `channel` in a
   manifest and in `AvailableUpdate`, `Brand::channel` stamped from

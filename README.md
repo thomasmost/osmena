@@ -576,6 +576,13 @@ The engine contract, in `osmena-engine`:
   address, Back returns to the page before, Reload re-rolls the line.
   Blocking replaces the history entry of every open tab on the site;
   unblocking sends them back. The list is `blocked.toml` in the profile.
+- **Pages that do not load.** When the engine reports
+  `EngineEvent::LoadFailed`, the chrome paints an error page in the
+  page's place: what happened, the address, the engine's name for the
+  error, Try Again and, when no site has the name, a button that searches
+  for it. The address bar keeps the address. The page goes when another
+  arrives, so an engine that retries by itself needs no click; the engine
+  must send `UrlChanged` for a page that arrives at the same address.
 - **Find in page**, when the engine searches pages (`EngineInfo::find`).
   `Ctrl+F` (or "Find in page…" in the ☰ menu, "Find…" in the macOS Edit
   menu) opens a pill at the top right of the page: the text is searched

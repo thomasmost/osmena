@@ -120,6 +120,9 @@ pub(crate) fn tab_state(tab: &Tab) -> Vec<Fact> {
     if let Some(blocked) = &tab.blocked {
         facts.push(fact("blocked", blocked.site.clone()));
     }
+    if let Some(failure) = &tab.failed {
+        facts.push(fact("load failed", super::logger::scrub(&failure.detail)));
+    }
     if tab.deferred {
         facts.push(fact(
             "deferred",

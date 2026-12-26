@@ -2223,6 +2223,8 @@ pub(crate) fn sleep_answer(
     t.deferred = true;
     t.slept = true;
     t.woke = false;
+    // The error page goes with the engine's tab; waking tries again.
+    t.failed = None;
     t.load = LoadState::Idle;
     t.capture = crate::media::MediaCapture::default();
     t.unresponsive = false;
@@ -2280,6 +2282,7 @@ pub(crate) fn end_warm(browser: &mut Browser, tab: TabId) -> bool {
     match browser.tab_mut(tab) {
         Some(t) if t.warming => {
             t.warming = false;
+            t.failed = None;
             t.load = LoadState::Idle;
             true
         }

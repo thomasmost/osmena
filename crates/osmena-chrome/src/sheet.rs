@@ -196,6 +196,62 @@ fn sheet_of_the_memory_chip() {
 }
 
 #[test]
+#[ignore = "writes pictures of the error page to target/sheets"]
+fn sheet_of_the_error_page() {
+    use osmena_core::{LoadFailure, LoadFailureKind};
+    let long = format!(
+        "https://{}.example/{}",
+        "a-long-name".repeat(5),
+        "path/".repeat(30)
+    );
+    for (tag, address, kind, detail, width) in [
+        (
+            "name",
+            "https://gjallar.on/",
+            LoadFailureKind::NameNotFound,
+            "ERR_NAME_NOT_RESOLVED",
+            900.0,
+        ),
+        (
+            "long",
+            long.as_str(),
+            LoadFailureKind::NameNotFound,
+            "ERR_NAME_NOT_RESOLVED",
+            320.0,
+        ),
+        (
+            "insecure",
+            "https://a.example/",
+            LoadFailureKind::Insecure,
+            "ERR_CERT_DATE_INVALID",
+            900.0,
+        ),
+        (
+            "other",
+            "https://a.example/",
+            LoadFailureKind::Other,
+            "ERR_EMPTY_RESPONSE",
+            900.0,
+        ),
+    ] {
+        let failure = LoadFailure {
+            url: Url::parse(address).expect("a test address"),
+            kind,
+            detail: detail.to_string(),
+        };
+        for dark in [false, true] {
+            let theme = if dark { "dark" } else { "light" };
+            let size = Vec2::new(width, 420.0);
+            let picture = raster::render(2.0, size, dark, Color32::WHITE, |ui| {
+                let rect = egui::Rect::from_min_size(Pos2::ZERO, size);
+                let _ = chrome::draw_load_failure(ui, rect, TabId(1), &failure);
+            });
+            save(&picture, &format!("error-page-{tag}-{theme}"), 1);
+        }
+    }
+}
+
+#[test]
 #[ignore = "writes pictures of the chrome to target/sheets"]
 fn sheet_of_the_chrome() {
     for (color, avatar, tag) in [
