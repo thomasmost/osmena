@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
+use muda::AboutMetadata;
 use muda::accelerator::Accelerator;
 use muda::dpi::{LogicalPosition, Position};
 use muda::{
@@ -231,7 +232,9 @@ fn items(
                     let text = Some(literal(label));
                     let text = text.as_deref();
                     Box::new(match item {
-                        SystemItem::About => PredefinedMenuItem::about(text, None),
+                        SystemItem::About { version, build } => {
+                            PredefinedMenuItem::about(text, Some(about_metadata(version, build)))
+                        }
                         SystemItem::Services => PredefinedMenuItem::services(text),
                         SystemItem::Hide => PredefinedMenuItem::hide(text),
                         SystemItem::HideOthers => PredefinedMenuItem::hide_others(text),
@@ -245,6 +248,18 @@ fn items(
             }
         })
         .collect()
+}
+
+/// The About panel's texts as muda takes them. Its names are AppKit's
+/// the other way round: `version` is the panel's "Version 0.1.0" and
+/// `short_version` what follows in brackets. Nothing else is set, so
+/// the name, the icon and the copyright stay the bundle's.
+fn about_metadata(version: &str, build: &str) -> AboutMetadata {
+    AboutMetadata {
+        version: Some(version.to_string()),
+        short_version: Some(build.to_string()),
+        ..AboutMetadata::default()
+    }
 }
 
 /// `label` as muda shows it unchanged: a lone `&` marks a mnemonic

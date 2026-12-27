@@ -1321,8 +1321,13 @@ impl<E: Engine> ProfileApp<E> {
         let window = self.menu_window().and_then(|id| self.browser.window(id));
         let profile_name = self.browser.profile_name();
         let updates = self.update_menu();
+        let build = self.brand.build_note();
         menus::menu_bar(&menus::MenuBarInput {
             brand: self.brand.name,
+            about: menus::AboutText {
+                version: self.brand.version,
+                build: &build,
+            },
             window,
             keymap: &self.keymap,
             can_reopen: !self.browser.closed_tabs.is_empty(),

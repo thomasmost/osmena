@@ -983,7 +983,8 @@ No engine is needed; the workspace builds in under a minute.
   browser's status again. `Brand::channel`, stamped by the release
   pipeline through `OSMENA_BUILD_CHANNEL` (`update::build_channel`;
   `None` for a local build), is display only (the build's description,
-  the start log line, and the Channel row's note); no update decision
+  the start log line, the Channel row's note, and the macOS About panel's
+  brackets: `Brand::build_note`, `SystemItem::About`); no update decision
   reads it. The "update available" line
   names the manifest's channel (`AvailableUpdate::channel`). A brand's two
   channels must number their builds from one sequence. Tests: `update.rs`

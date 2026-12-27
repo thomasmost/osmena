@@ -68,15 +68,17 @@ impl Brand {
     /// A build stamped with its channel names it after the number:
     /// "(build 150, stable)".
     pub fn describe_build(&self) -> String {
+        format!("{} {} ({})", self.name, self.version, self.build_note())
+    }
+
+    /// What stands in the brackets of [`Brand::describe_build`]:
+    /// "build 150, stable", "build 150" or "local build". The system's
+    /// About panel shows it after the version, in brackets of its own.
+    pub fn build_note(&self) -> String {
         match (self.build, self.channel) {
-            (Some(build), Some(channel)) => format!(
-                "{} {} (build {build}, {})",
-                self.name,
-                self.version,
-                channel.name()
-            ),
-            (Some(build), None) => format!("{} {} (build {build})", self.name, self.version),
-            (None, _) => format!("{} {} (local build)", self.name, self.version),
+            (Some(build), Some(channel)) => format!("build {build}, {}", channel.name()),
+            (Some(build), None) => format!("build {build}"),
+            (None, _) => "local build".to_string(),
         }
     }
 }
@@ -277,6 +279,7 @@ mod tests {
             stamped.describe_build(),
             format!("{name} {version} (build 131, stable)")
         );
+        assert_eq!(stamped.build_note(), "build 131, stable");
         // A numbered build with no channel stamp reads as it always did.
         let numbered = Brand {
             build: Some(131),
@@ -287,6 +290,7 @@ mod tests {
             numbered.describe_build(),
             format!("{name} {version} (build 131)")
         );
+        assert_eq!(numbered.build_note(), "build 131");
         // A local build has neither, whatever it was stamped with.
         let local = Brand {
             build: None,
@@ -297,6 +301,7 @@ mod tests {
             local.describe_build(),
             format!("{name} {version} (local build)")
         );
+        assert_eq!(local.build_note(), "local build");
     }
 
     #[test]

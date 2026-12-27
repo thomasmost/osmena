@@ -26,6 +26,13 @@ All notable changes to the osmena crates. The crates version together.
   Updates section has a Channel row for a brand that names a developer
   manifest. A browser that has one channel sets
   `developer_manifest_url: None` and `channel: None` and shows nothing new.
+- On macOS the system's About panel names the build as the settings window
+  does: "Version 0.1.0 (build 150, stable)", "(build 150)" for a build with
+  no channel stamp, "(local build)" for one made outside CI. It read the
+  bundle's own build version there before. `Brand::build_note` is the text
+  in the brackets; `menus::MenuBarInput` has a new field `about`
+  (`AboutText`), and `SystemItem::About` carries the two texts, so
+  `SystemItem` is no longer `Copy`.
 - `EngineEvent::TabWasDownload { tab, opener }`: a tab a page opened never
   showed a page, because its address was a download. `apply` closes it and
   shows its opener again (not the tab to its right); the only tab left

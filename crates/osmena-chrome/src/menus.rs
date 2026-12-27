@@ -50,9 +50,15 @@ pub enum MenuEntry {
 }
 
 /// The standard items a macOS menu bar takes from the system.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SystemItem {
-    About,
+    /// The system's About panel, which reads "Version `version`
+    /// (`build`)": the build's number and channel are said there, not
+    /// only in the settings window.
+    About {
+        version: String,
+        build: String,
+    },
     Services,
     Hide,
     HideOthers,
@@ -69,10 +75,20 @@ pub const WINDOW_MENU_LABEL: &str = "Window";
 /// How many pages the menu bar's History menu lists, most recent first.
 pub const RECENT_HISTORY: usize = 10;
 
+/// What the system's About panel says of the build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AboutText<'a> {
+    pub version: &'a str,
+    pub build: &'a str,
+}
+
 /// What the menu bar is built from.
 pub struct MenuBarInput<'a> {
     /// The product name, for "About …", "Hide …" and "Quit …".
     pub brand: &'a str,
+    /// The About panel's two texts: the version, and what stands in
+    /// brackets after it (`Brand::build_note`).
+    pub about: AboutText<'a>,
     /// The browser window the menus act on (the focused one). `None`
     /// when no browser window is open: the entries that need one are
     /// disabled.
@@ -460,6 +476,7 @@ pub fn bookmark_label(bookmark: &Bookmark) -> &str {
 pub fn menu_bar(input: &MenuBarInput<'_>) -> Vec<MenuEntry> {
     let MenuBarInput {
         brand,
+        about,
         window,
         keymap,
         can_reopen,
@@ -580,7 +597,13 @@ pub fn menu_bar(input: &MenuBarInput<'_>) -> Vec<MenuEntry> {
         menu(
             brand,
             vec![
-                system(format!("About {brand}"), SystemItem::About),
+                system(
+                    format!("About {brand}"),
+                    SystemItem::About {
+                        version: about.version.to_string(),
+                        build: about.build.to_string(),
+                    },
+                ),
                 updates.entry(),
                 MenuEntry::Separator,
                 global(
@@ -2771,6 +2794,10 @@ mod page_menu_tests {
     ) -> MenuBarInput<'a> {
         MenuBarInput {
             brand: "Test",
+            about: AboutText {
+                version: "0.1.0",
+                build: "build 131, stable",
+            },
             window,
             keymap,
             can_reopen: false,
@@ -2864,13 +2891,17 @@ mod page_menu_tests {
 
         // The application menu: the system's items around ours.
         let app = submenu(&entries, "Test");
-        assert!(matches!(
+        // The About panel is given the build's number and channel.
+        assert_eq!(
             app[0],
             MenuEntry::System {
-                item: SystemItem::About,
-                ..
+                label: "About Test".to_string(),
+                item: SystemItem::About {
+                    version: "0.1.0".to_string(),
+                    build: "build 131, stable".to_string(),
+                },
             }
-        ));
+        );
         assert_eq!(labels(app)[0], "About Test");
         assert_eq!(labels(app)[1], "Check for updates…");
         assert_eq!(command(app, "Check for updates…"), Command::CheckForUpdates);
