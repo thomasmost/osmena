@@ -1354,10 +1354,11 @@ the first three and absent in `one-channel`; the selected text is the
 followed channel; the note is under the row in `waiting` only; nothing is
 clipped at 720 points. The other three dark pictures were not opened.
 
-**Run** (2026-12-27, Nautilus's CI, which launched the packaged browsers on
-macOS arm64, macOS Intel and Windows, on both channels): the developer build
-136 (run 52082577775) and the stable build 137 (run 52085364669, release
-`stable-137`, the first stable release). In the stable run each launch's
+**Run** (2026-12-27, Nautilus's CI, which launched the packaged browser on
+macOS arm64 and macOS Intel for the developer build, and on those and Windows
+for the stable build): the developer build 136 (run 52082577775) and the
+stable build 137 (run 52085364669, release `stable-137`, the first stable
+release). In the stable run each launch's
 start line read `running Nautilus 0.1.0 (build 137, stable); following the
 stable channel`, from `osmena_shell::shell`: the brand's build number and the
 channel followed are named at the start, on all three targets. The stable
