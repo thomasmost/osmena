@@ -976,11 +976,15 @@ No engine is needed; the workspace builds in under a minute.
   `download_to`'s read loop and `run_check`, before its download begins,
   give up, and the part file is removed. Each check downloads to its own
   file, `part_name`, and `place_download` moves the verified part into
-  place. A brand with one channel (no updater, or no developer manifest)
-  writes nothing for `SetUpdateChannel`: it stays on Stable and gives the
-  asking profile the browser's status again. `Brand::channel` is display
-  only (the build's description, the start log line, and the Channel
-  row's note); no update decision reads it. The "update available" line
+  place. A brand with one channel (no updater, or no developer manifest:
+  `UpdateSource::developer_manifest_url` is `None`, and `manifest_for`
+  answers every channel with `manifest_url`) writes nothing for
+  `SetUpdateChannel`: it stays on Stable and gives the asking profile the
+  browser's status again. `Brand::channel`, stamped by the release
+  pipeline through `OSMENA_BUILD_CHANNEL` (`update::build_channel`;
+  `None` for a local build), is display only (the build's description,
+  the start log line, and the Channel row's note); no update decision
+  reads it. The "update available" line
   names the manifest's channel (`AvailableUpdate::channel`). A brand's two
   channels must number their builds from one sequence. Tests: `update.rs`
   in core
