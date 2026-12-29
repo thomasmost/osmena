@@ -260,6 +260,12 @@ pub struct Tab {
     /// tab's page asked to open, by scheme (`crate::external`). Cleared
     /// when the tab's address changes.
     pub external: crate::external::ExternalAnswers,
+    /// The address this tab's page was last counted at as a visit in the
+    /// history, or came back with (a restored tab, a tab moved to another
+    /// window): a load that completes there again, a reload or a wake, is
+    /// the same visit and not another. Cleared when the tab goes to
+    /// another address, whatever becomes of that one ([`Tab::leave_for`]).
+    pub visited: Option<Url>,
 }
 
 impl Tab {
@@ -287,6 +293,7 @@ impl Tab {
             panel: None,
             capture: crate::media::MediaCapture::default(),
             external: crate::external::ExternalAnswers::default(),
+            visited: None,
         }
     }
 
@@ -304,12 +311,21 @@ impl Tab {
     /// named after the site that did not load. A tab warming out of sight
     /// keeps the title and favicon its session gave it.
     pub fn fail(&mut self, failure: LoadFailure) {
+        self.leave_for(&failure.url);
         self.url = failure.url.clone();
         if !self.warming {
             self.title = failure.host().unwrap_or_default().to_string();
             self.favicon = None;
         }
         self.failed = Some(failure);
+    }
+
+    /// The tab is at `url` now: a visit counted at another address is
+    /// over, so coming back to that one is a new visit.
+    pub(crate) fn leave_for(&mut self, url: &Url) {
+        if self.visited.as_ref().is_some_and(|at| at != url) {
+            self.visited = None;
+        }
     }
 
     /// The text to show in the tab strip: the page title, or the URL until

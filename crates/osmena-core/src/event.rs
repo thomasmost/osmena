@@ -401,6 +401,7 @@ pub fn apply(browser: &mut Browser, event: &EngineEvent) -> Vec<EngineAction> {
                 let page = BlockedPage::new(site, line_seed());
                 with_tab(browser, *tab, |t| {
                     t.asking_sleep = false;
+                    t.leave_for(url);
                     t.url = url.clone();
                     t.block(page);
                 });
@@ -414,6 +415,7 @@ pub fn apply(browser: &mut Browser, event: &EngineEvent) -> Vec<EngineAction> {
                 if t.url != *url {
                     t.external.clear();
                 }
+                t.leave_for(url);
                 t.url = url.clone();
                 // A navigation ends an ask in flight, and a woken tab's
                 // mark once its waking load is over.
@@ -477,7 +479,9 @@ pub fn apply(browser: &mut Browser, event: &EngineEvent) -> Vec<EngineAction> {
             // A visit is a page that finished loading, under its address
             // and title at that moment; the title may still arrive. A
             // deferred tab warming out of sight is nobody's visit, and
-            // neither is an address that did not load.
+            // neither is an address that did not load. A page that loads
+            // again where the tab was last counted (a reload, a frame's
+            // load, a wake) is the visit it was, and only stays recent.
             let changed = match browser.tab(*tab) {
                 Some(t)
                     if *state == LoadState::Complete
@@ -486,9 +490,16 @@ pub fn apply(browser: &mut Browser, event: &EngineEvent) -> Vec<EngineAction> {
                         && t.failed.is_none() =>
                 {
                     let (url, title) = (t.url.clone(), t.title.clone());
-                    browser
-                        .history
-                        .record(&url, &title, crate::history::unix_now())
+                    let now = crate::history::unix_now();
+                    if t.visited.as_ref() == Some(&url) {
+                        browser.history.revisit(&url, &title, now)
+                    } else {
+                        let recorded = browser.history.record(&url, &title, now);
+                        if recorded {
+                            with_tab(browser, *tab, |t| t.visited = Some(url));
+                        }
+                        recorded
+                    }
                 }
                 _ => false,
             };
@@ -708,6 +719,7 @@ pub fn apply(browser: &mut Browser, event: &EngineEvent) -> Vec<EngineAction> {
                 }];
             };
             with_tab(browser, *tab, |t| {
+                t.leave_for(url);
                 t.url = url.clone();
                 t.block(BlockedPage::new(site, line_seed()));
                 t.load = LoadState::Loading;
@@ -1105,6 +1117,87 @@ mod tests {
             .is_empty()
         );
         assert_eq!(b.history.entries().len(), 1);
+    }
+
+    /// A visit is an arrival: a page that finishes loading again at the
+    /// address the tab was last counted at (a reload, a frame's load, the
+    /// load that wakes a slept tab) is the same visit. Coming back to it
+    /// from another page is a new one.
+    #[test]
+    fn a_page_loaded_again_where_it_stands_is_no_new_visit() {
+        let (mut b, _, tab) = one_window();
+        let complete = EngineEvent::LoadStateChanged {
+            tab,
+            state: LoadState::Complete,
+        };
+        let go = |b: &mut Browser, to: &str| {
+            apply(b, &EngineEvent::UrlChanged { tab, url: url(to) });
+        };
+        let visits = |b: &Browser, of: &str| {
+            b.history
+                .entries()
+                .iter()
+                .find(|e| e.url.as_str() == of)
+                .map_or(0, |e| e.visits)
+        };
+        go(&mut b, "https://a.example/");
+        assert_eq!(apply(&mut b, &complete), vec![EngineAction::SaveHistory]);
+        // A reload: nothing to count.
+        apply(&mut b, &complete);
+        assert_eq!(visits(&b, "https://a.example/"), 1);
+        // A wake: the tab comes back at its address.
+        with_tab(&mut b, tab, |t| {
+            t.deferred = true;
+            t.slept = true;
+        });
+        with_tab(&mut b, tab, |t| t.deferred = false);
+        apply(&mut b, &complete);
+        assert_eq!(visits(&b, "https://a.example/"), 1);
+        // Another page, and back: two arrivals more.
+        go(&mut b, "https://b.example/");
+        assert_eq!(apply(&mut b, &complete), vec![EngineAction::SaveHistory]);
+        go(&mut b, "https://a.example/");
+        assert_eq!(apply(&mut b, &complete), vec![EngineAction::SaveHistory]);
+        assert_eq!(visits(&b, "https://a.example/"), 2);
+        assert_eq!(visits(&b, "https://b.example/"), 1);
+        // Away to what is no visit itself, and back: an arrival each time.
+        go(&mut b, "about:blank");
+        apply(&mut b, &complete);
+        go(&mut b, "https://a.example/");
+        apply(&mut b, &complete);
+        assert_eq!(visits(&b, "https://a.example/"), 3);
+        let failed = EngineEvent::LoadFailed {
+            tab,
+            failure: failure("https://down.example/"),
+        };
+        apply(&mut b, &failed);
+        go(&mut b, "https://a.example/");
+        apply(&mut b, &complete);
+        assert_eq!(visits(&b, "https://a.example/"), 4);
+        b.blocked.add("blocked.example");
+        let refused = EngineEvent::NavigationBlocked {
+            tab,
+            url: url("https://blocked.example/"),
+        };
+        apply(&mut b, &refused);
+        go(&mut b, "https://a.example/");
+        apply(&mut b, &complete);
+        assert_eq!(visits(&b, "https://a.example/"), 5);
+    }
+
+    /// A session may keep a tab whose page never loaded: marked as a visit
+    /// already counted, it still enters the history when it does load.
+    #[test]
+    fn a_restored_page_the_history_does_not_hold_is_recorded() {
+        let (mut b, _, tab) = one_window();
+        with_tab(&mut b, tab, |t| {
+            t.url = url("https://new.example/");
+            t.visited = Some(t.url.clone());
+        });
+        let complete = load_state(tab, LoadState::Complete);
+        assert_eq!(apply(&mut b, &complete), vec![EngineAction::SaveHistory]);
+        assert_eq!(b.history.entries().len(), 1);
+        assert_eq!(b.history.entries()[0].visits, 1);
     }
 
     #[test]

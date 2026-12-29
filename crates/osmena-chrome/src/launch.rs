@@ -289,8 +289,8 @@ fn for_folder(commands: Vec<Command>, folder: Option<FolderId>) -> Vec<Command> 
 }
 
 /// Draw the panel over the window, when open, and return the commands
-/// it produced. Before the first space the field fills in the most
-/// visited page whose address starts with the typing, the rest of the
+/// it produced. Before the first space the field fills in the page
+/// that `osmena_core::completion` picks for the typing, the rest of the
 /// address selected after the caret (see [`address_field`]); Enter opens
 /// what the field stands for in a new tab (the completed page, else an
 /// address loads and anything else is a search) or the picked match;
@@ -562,8 +562,8 @@ impl Head {
 /// The address-or-search field at the panel's top, with the history and
 /// bookmark matches dropping down over the tiles.
 ///
-/// Before the first space the field completes the typing to the most
-/// visited page whose address starts with it (`osmena_core::completion`):
+/// Before the first space the field completes the typing to the page
+/// of the most visited site that starts with it (`osmena_core::completion`):
 /// the rest of the address stands after the caret, selected in the
 /// accent, so the next character replaces it and the completion is
 /// worked out again for the longer typing. A deletion (Backspace,

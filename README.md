@@ -335,10 +335,11 @@ The engine contract, in `osmena-engine`:
   Enter, or pick a page from the history and bookmark matches that
   drop down under it; Escape or a click outside opens nothing. Before
   the first space the field completes the typing to the most visited
-  page whose address starts with it (`gi` becomes `github.com`, the
-  rest selected after the caret, so typing on replaces it and Enter
-  opens the page); Backspace drops the completion and leaves the
-  typing, and a space makes the text a phrase, so Enter then searches.
+  page of the most visited site whose address starts with it, or to the
+  site's front page when its visits are spread over many pages (`gi`
+  becomes `github.com`, the rest selected after the caret, so typing on
+  replaces it and Enter opens the page); Backspace drops the completion
+  and leaves the typing, and a space makes the text a phrase, so Enter then searches.
   The icon at the field's left end is what Enter will open: the
   site's favicon for a page, a magnifier for a search, sparkles for a
   question.
@@ -381,7 +382,7 @@ The engine contract, in `osmena-engine`:
   showing), the Google account, and the tiles in edit mode, dragged to reorder and closed to remove, with
   "Restore default widgets". The same matches drop down under the
   address bar of an existing tab as you type, and the bar completes
-  the typing to the most visited page the same way (Enter opens it in
+  the typing to a page the same way (Enter opens it in
   the tab). Closing a tab with the panel open closes the panel too. The history
   (`history.toml` in the profile) keeps every page that finished
   loading, with its title and visit count, up to 5000 entries.

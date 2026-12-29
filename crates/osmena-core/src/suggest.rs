@@ -2,8 +2,8 @@
 //! user types: the history's matches and the bookmarks', ranked
 //! together. A page that is both is one row, a bookmark. The launcher
 //! also fills the field in ahead of the typist ([`completion`]): the
-//! most visited page whose address starts with what was typed, until
-//! the first space makes the text a search.
+//! most visited page of the most visited site whose address starts
+//! with what was typed, until the first space makes the text a search.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -196,11 +196,18 @@ pub struct Completion {
     pub text: String,
 }
 
-/// The page to complete `typed` to, before the first space: of the
-/// pages whose address starts with `typed` (ignoring case), the most
-/// visited, then the one with the shortest address (so a site's front
-/// page beats a page deep inside it), then the most recent. A bookmark
-/// never visited counts as a page with no visits. The address is
+/// The page to complete `typed` to, before the first space. Of the
+/// pages whose address starts with `typed` (ignoring case), the site
+/// visited most comes first, its pages' visits together ([`site_of`]):
+/// a site visited under many addresses (a calendar whose every week is
+/// a page) is not beaten by one page of a site visited less. Within
+/// the site it is the most visited page, then the one with the
+/// shortest address (so a site's front page beats a page deep inside
+/// it), then the most recent; but when that page holds fewer than half
+/// the site's visits, the site's front page stands for them all, the
+/// one known (on either spelling of the host, with `www.` or without)
+/// before one made up, wherever it still completes the typing. A
+/// bookmark never visited counts as a page with no visits. The address is
 /// matched without its scheme and `www.`, as it is typed, or with
 /// `www.` when the user typed that, or in full once the user has typed
 /// the scheme and its colon (so `h` never completes to `https://…`).
@@ -258,9 +265,15 @@ pub fn completion(
     for bookmark in bookmarks.all() {
         consider(&bookmark.url, "", 0, 0);
     }
-    let (url, page) = pages.into_iter().max_by(|(a_url, a), (b_url, b)| {
+    // A site's visits are those of all its pages that complete the typing.
+    let mut sites: HashMap<String, u64> = HashMap::new();
+    for (url, page) in &pages {
+        *sites.entry(site_of(url)).or_default() += u64::from(page.visits);
+    }
+    let (url, page) = pages.iter().max_by(|(a_url, a), (b_url, b)| {
         let rank = |url: &Url, page: &Page| -> CompletionRank {
             (
+                sites[&site_of(url)],
                 page.visits,
                 Reverse(page.form.chars().count()),
                 page.last_visit,
@@ -269,12 +282,36 @@ pub fn completion(
         };
         rank(a_url, a).cmp(&rank(b_url, b))
     })?;
+    // The site's best page holds fewer than half its visits: the visits
+    // are scattered, and the site's front stands for them.
+    let scattered = u64::from(page.visits) * 2 < sites[&site_of(url)];
+    let front = scattered
+        .then(|| front_of(url))
+        .flatten()
+        .and_then(|made_up| {
+            let site = site_of(url);
+            let known = pages
+                .iter()
+                .filter(|(url, _)| url.path() == "/" && site_of(url) == site)
+                .max_by_key(|(url, page)| (page.visits, page.last_visit, Reverse(url.as_str())));
+            if let Some((front, page)) = known {
+                return Some((front.clone(), page.form.clone(), page.title.clone()));
+            }
+            let form = completing_form(&made_up, typed, &query)?;
+            (!typed_is_address || stays_on_address(&form, typed)).then_some((
+                made_up,
+                form,
+                String::new(),
+            ))
+        });
+    let (url, form, title) =
+        front.unwrap_or_else(|| (url.clone(), page.form.clone(), page.title.clone()));
     // A bookmark of the page itself gives it its star and its title.
     let bookmark = bookmarks.find(&url).map(|(_, b)| b);
     let title = bookmark
         .filter(|b| !b.title.is_empty())
-        .map_or(page.title, |b| b.title.clone());
-    let rest: String = page.form.chars().skip(typed.chars().count()).collect();
+        .map_or(title, |b| b.title.clone());
+    let rest: String = form.chars().skip(typed.chars().count()).collect();
     Some(Completion {
         suggestion: Suggestion {
             url,
@@ -327,9 +364,34 @@ fn stays_on_address(form: &str, typed: &str) -> bool {
     !after_scheme.contains(BEYOND_HOST) && !rest.starts_with(BEYOND_HOST)
 }
 
-/// How a candidate ranks: visits, then the shorter address, then the
-/// later visit, then the address itself so the pick is settled.
-type CompletionRank = (u32, Reverse<usize>, u64, Reverse<String>);
+/// How a candidate ranks: its site's visits, then its own, then the
+/// shorter address, then the later visit, then the address itself so
+/// the pick is settled.
+type CompletionRank = (u64, u32, Reverse<usize>, u64, Reverse<String>);
+
+/// The site a page belongs to, for adding visits up: its host without a
+/// leading `www.`, and its port. A page with no host (a file) is a site
+/// of its own.
+fn site_of(url: &Url) -> String {
+    match url.host_str() {
+        Some(host) => format!(
+            "{}:{}",
+            host.strip_prefix("www.").unwrap_or(host),
+            url.port_or_known_default().unwrap_or(0)
+        ),
+        None => url.to_string(),
+    }
+}
+
+/// The front page of a web page's site, when the page is not it.
+fn front_of(page: &Url) -> Option<Url> {
+    if !matches!(page.scheme(), "http" | "https") || page.path() == "/" {
+        return None;
+    }
+    let mut front = page.clone();
+    front.set_path("/");
+    Some(front)
+}
 
 /// The spelling of `url` that starts with `typed` (`query` is its
 /// lower case): the address without its scheme and `www.`, without its
@@ -647,6 +709,75 @@ mod tests {
         // The address must start with the typing; a word inside it or
         // in the title is not enough.
         assert_eq!(completes_to(&history, &bookmarks, "explore"), None);
+    }
+
+    #[test]
+    fn the_most_visited_site_wins_and_scattered_visits_complete_to_its_front() {
+        let mut history = History::default();
+        // One booking page, visited five times.
+        for t in 0..5 {
+            history.record(&url("https://calendly.example/someone/30min"), "Book", t);
+        }
+        // A calendar whose every week is a page: seven visits, no page
+        // with more than three.
+        for (week, visits) in [(1, 3), (2, 2), (3, 1), (4, 1)] {
+            for t in 0..visits {
+                history.record(
+                    &url(&format!("https://www.calendar.example/week/{week}")),
+                    "Week",
+                    100 + t,
+                );
+            }
+        }
+        let bookmarks = Bookmarks::default();
+        // Seven visits beat five, though no page of the seven has five;
+        // and no week stands for the calendar, so its front does, spelt
+        // as the typing asks and untitled, having never been seen.
+        let found = completion(&history, &bookmarks, "ca", false).unwrap();
+        assert_eq!(found.text, "calendar.example");
+        assert_eq!(
+            found.suggestion.url.as_str(),
+            "https://www.calendar.example/"
+        );
+        assert_eq!(found.suggestion.title, "");
+        assert_eq!(
+            completes_to(&history, &bookmarks, "www.ca").map(|c| c.0),
+            Some("www.calendar.example".into())
+        );
+        // The other site is still reached by typing on to it.
+        assert_eq!(
+            completes_to(&history, &bookmarks, "calendl").map(|c| c.0),
+            Some("calendly.example/someone/30min".into())
+        );
+        // Typed past the host, the front completes nothing: the best
+        // page that does.
+        assert_eq!(
+            completes_to(&history, &bookmarks, "calendar.example/w").map(|c| c.0),
+            Some("calendar.example/week/1".into())
+        );
+        // A page with half its site's visits or more stands for itself.
+        for t in 0..4 {
+            history.record(&url("https://www.calendar.example/week/1"), "Week", 200 + t);
+        }
+        assert_eq!(
+            completes_to(&history, &bookmarks, "ca").map(|c| c.0),
+            Some("calendar.example/week/1".into())
+        );
+        // A front page the history knows brings its title, and is the one
+        // completed also when the other pages spell the host with `www.`.
+        for host in ["calendar.example", "www.calendar.example"] {
+            let mut history = History::default();
+            history.record(&url("https://calendar.example/"), "Calendar", 1);
+            for week in 1..=4 {
+                for t in 10..12 {
+                    history.record(&url(&format!("https://{host}/week/{week}")), "Week", t);
+                }
+            }
+            let found = completion(&history, &bookmarks, "ca", false).unwrap();
+            assert_eq!(found.text, "calendar.example");
+            assert_eq!(found.suggestion.url.as_str(), "https://calendar.example/");
+            assert_eq!(found.suggestion.title, "Calendar");
+        }
     }
 
     #[test]

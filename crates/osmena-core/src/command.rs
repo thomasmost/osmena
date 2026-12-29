@@ -2112,6 +2112,9 @@ pub fn restore_session(browser: &mut Browser, session: &Session) -> Vec<EngineAc
             if t.blocked.is_none() {
                 t.title = st.title.clone();
             }
+            // A tab that comes back is no new visit of its page (one the
+            // history does not hold is recorded all the same).
+            t.visited = Some(t.url.clone());
             // The folder by its place in the window's list, which tells
             // two of one name apart; a file that has no place names it.
             t.folder = match st.folder_index.and_then(|at| folder_ids.get(at)) {
@@ -3311,6 +3314,17 @@ fn place_moved_tabs(
         .unwrap_or(0);
     for (_, url, _) in &moving[already..] {
         actions.extend(new_tab(browser, window, url.clone(), TabPlace::End));
+    }
+    // The pages load again in their new window: the visits they were, or
+    // still to be counted when they had not finished loading.
+    let visited: Vec<Option<Url>> = moving
+        .iter()
+        .map(|(tab, _, _)| browser.tab(*tab).and_then(|t| t.visited.clone()))
+        .collect();
+    if let Some(w) = browser.window_mut(window) {
+        for (t, visited) in w.tabs[first_new..].iter_mut().zip(visited) {
+            t.visited = visited;
+        }
     }
     let to_activate = {
         let w = browser.window(window).expect("window existence checked");
@@ -6637,6 +6651,50 @@ title = "B"
             tab: arrived.id,
             url: crate::model::about_blank(),
         }));
+    }
+
+    /// A tab that a session brings back is no new visit of its page: its
+    /// load, now or when it is first shown, is not counted again.
+    #[test]
+    fn restored_tabs_are_marked_as_visits_already_counted() {
+        let mut b = browser();
+        restore_session(&mut b, &saved_session());
+        let tabs: Vec<&Tab> = b.windows.iter().flat_map(|w| &w.tabs).collect();
+        assert!(tabs.len() > 1);
+        assert!(tabs.iter().all(|t| t.visited.as_ref() == Some(&t.url)));
+    }
+
+    /// A moved tab is the visit it was: counted if it was, and still to be
+    /// counted if it had not finished loading.
+    #[test]
+    fn moved_tabs_keep_whether_their_visit_was_counted() {
+        for to_new_window in [true, false] {
+            let mut b = browser();
+            restore_session(&mut b, &saved_session());
+            open_window(&mut b, Url::parse("https://other.example/").unwrap());
+            let target = b.windows.last().unwrap().id;
+            let tabs: Vec<TabId> = b.windows[0].tabs.iter().map(|t| t.id).take(2).collect();
+            let uncounted = b.windows[0].tabs[1].url.clone();
+            let counted = b.windows[0].tabs[0].url.clone();
+            b.windows[0].tabs[1].visited = None;
+            if to_new_window {
+                move_tabs_to_new_window(&mut b, &tabs, None, None);
+            } else {
+                dispatch(
+                    &mut b,
+                    &Command::MoveTabsToWindow {
+                        tabs,
+                        window: target,
+                        index: None,
+                        folder: None,
+                    },
+                );
+            }
+            let landed = b.windows.last().unwrap();
+            let find = |url: &Url| landed.tabs.iter().find(|t| t.url == *url).unwrap();
+            assert_eq!(find(&counted).visited.as_ref(), Some(&counted));
+            assert_eq!(find(&uncounted).visited, None);
+        }
     }
 
     #[test]

@@ -188,6 +188,20 @@ All notable changes to the osmena crates. The crates version together.
   outline run on behind its tabs, a pixel over them and a pixel past
   the last (`Hugs`, `hug_rect` in `chrome.rs`), also while the folder
   is dragged by its chip.
+- The completion in the Launch Panel's field and the address bar ranks
+  a site before a page (`osmena_core::completion`): of the pages that
+  start with the typing, the site whose pages were visited most together
+  wins, then its most visited page. When that page holds fewer than half
+  the site's visits, the site's front page is completed instead, whether
+  or not it was ever visited. A site visited under many addresses (a
+  calendar with a page for every week) no longer loses to one much
+  visited page of a site visited less.
+- A visit is counted when a tab arrives at a page, not at every load
+  that completes there: a reload, a frame's load, the load that wakes a
+  slept tab, a tab a session brings back and a tab moved to another
+  window add nothing to `HistoryEntry::visits` (`Tab::visited`); they
+  only keep the page recent (`History::revisit`). Counts already in
+  `history.toml` stay as they are.
 - For an engine without `pinch_zoom`, a pinch needs twice the travel for
   a zoom step (`PINCH_STEP` 0.30, from 0.15): the owner found it about
   twice too sensitive.

@@ -3084,7 +3084,7 @@ fn address_suggestions(
         state.suggest.typed = state.address_text.clone();
         state.suggest.picked = None;
         // The field completes ahead of the typist, as the Launch
-        // Panel's does: the most visited page whose address starts with
+        // Panel's does: a page of the most visited site that starts with
         // the typing, the rest of it selected so the next character
         // replaces it. A deletion never completes, and a typing that is
         // an address already is finished within its host at most.

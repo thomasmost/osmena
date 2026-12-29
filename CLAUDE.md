@@ -8,7 +8,7 @@ git revision. `README.md` has the crate table and the engine contract.
 _Last updated: 2026-12-25 (the error page: `EngineEvent::LoadFailed`, `Tab::failed`, `osmena_core::load_failure`, `chrome::draw_load_failure`; see the convention "A failed load is the chrome's page"; before that, 2026-12-24, update channels: `Channel`, `UpdateSource::developer_manifest_url`, `Brand::channel`, `Browser::update_channel`, `Command::SetUpdateChannel`, `Request::UpdateChannel`, `update.toml`; see the convention "Updates are the shell's; the model carries the status"; before that, 2026-12-22, a new tab opens right of the active one and a
 reopened tab goes back to its place: `TabPlace`, `ClosedTab`; see the
 convention "Folders are contiguous runs of tabs"; before that, the same
-day, a tab opened for a download closes itself: `EngineEvent::TabWasDownload`, see the convention "Downloads are the engine's work"; before that, 2026-12-17, a completed site's icon is read on demand and the address bar leads with one: `chrome::site_icon`, `take_site_icon_misses`, `AddressLead`; before that, the same day, "New tab in folder" in a folder's menu, a folder's icon and palette, and an expanded folder's one body: `Command::NewTabInFolder`, `EngineAction::ShowLauncher`'s `folder`, `FolderIcon`, `Command::SetFolderIcon`, `Hugs`; see the convention "Folders are contiguous runs of tabs"; before that 2026-12-15, links for another application: `EngineEvent::ExternalLinkRequested`, `EngineAction::AskExternalLink` and `OpenExternal`, `Command::AnswerExternalLink`, `Tab::external`, `osmena_core::external`, the shell's `external_link.rs`; see the convention "A link for another application is the user's to open"; before that 2026-12-10, an engine's wake is served once a pass of the event loop: `pump_gate.rs`, `WinitWaker` keeps one wake queued; see the convention "An engine's wake is served once a pass" and the status section "the passkey dialog's freeze"; before that, the same day, a touchpad's pinch magnifies about the pointer where the engine can: `EngineInput::Pinch`, `EngineInfo::pinch_zoom`, `pinch::magnification`; see the status section "the pinch"; before that, the same day, a performance round on the branch
+day, a tab opened for a download closes itself: `EngineEvent::TabWasDownload`, see the convention "Downloads are the engine's work"; before that, 2026-12-17, a completed site's icon is read on demand and the address bar leads with one: `chrome::site_icon`, `take_site_icon_misses`, `AddressLead`; before that, the same day, "New tab in folder" in a folder's menu, a folder's icon and palette, and an expanded folder's one body: `Command::NewTabInFolder`, `EngineAction::ShowLauncher`'s `folder`, `FolderIcon`, `Command::SetFolderIcon`, `Hugs`; see the convention "Folders are contiguous runs of tabs"; before that 2026-12-16, the completion ranks a site before a page, and a reload, a wake or a restored tab is no new visit: `suggest::completion`, `Tab::visited`; before that 2026-12-15, links for another application: `EngineEvent::ExternalLinkRequested`, `EngineAction::AskExternalLink` and `OpenExternal`, `Command::AnswerExternalLink`, `Tab::external`, `osmena_core::external`, the shell's `external_link.rs`; see the convention "A link for another application is the user's to open"; before that 2026-12-10, an engine's wake is served once a pass of the event loop: `pump_gate.rs`, `WinitWaker` keeps one wake queued; see the convention "An engine's wake is served once a pass" and the status section "the passkey dialog's freeze"; before that, the same day, a touchpad's pinch magnifies about the pointer where the engine can: `EngineInput::Pinch`, `EngineInfo::pinch_zoom`, `pinch::magnification`; see the status section "the pinch"; before that, the same day, a performance round on the branch
 `render-perf`: a pointer move over a page draws no frame, the swap no
 longer waits for the refresh and `repaint::FramePace` paces frames, the
 session and the history are written by `saver.rs`'s thread,
@@ -727,10 +727,13 @@ No engine is needed; the workspace builds in under a minute.
   `ChromeState::open_launcher`) answers with `NewTab { url: Some(..) }`,
   `SearchInNewTab` or `AskInNewTab`, or with nothing. The field
   completes ahead of the typist: `osmena_core::completion` (pure,
-  tested; visits, then the shorter address, then recency, matched
-  against the address without scheme and `www.` unless those were
-  typed) gives `Launcher::completion`, whose text stands in the field
-  with the rest selected (`select_range`) so the next character
+  tested; the site with the most visits over all its pages, then the
+  page's own visits, the shorter address, recency, and the site's
+  front page in place of a best page that holds fewer than half the
+  site's visits; matched against the address without scheme and `www.`
+  unless those were typed) gives `Launcher::completion`, whose text
+  stands in the field with the rest selected (`select_range`) so the
+  next character
   replaces it; `address_field` works it out again only on a change
   that is not a deletion (Backspace, Delete, a cut leave the typing
   alone), and never once the typing holds a space. `Head` is what the
@@ -916,7 +919,11 @@ No engine is needed; the workspace builds in under a minute.
   window closes, and when the system ends the application) is what a
   start without `--profile` opens.
 - **The history is the model's, written by the shell.** `apply` records
-  a visit when a load completes and a title when one arrives, answering
+  a visit when a load completes and a title when one arrives (a load
+  that completes at the address the tab was last counted at,
+  `Tab::visited`, is the same visit: a reload, a wake, a restored or
+  moved tab; `History::revisit` keeps the page recent and records one the
+  history does not hold), answering
   `EngineAction::SaveHistory`; the shell writes `history.toml` a few
   seconds after the last change (`ProfileApp::about_to_wait`) and at exit.
   `History::matches` ranks suggestions; the chrome draws them under the

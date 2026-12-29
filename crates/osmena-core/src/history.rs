@@ -22,7 +22,8 @@ pub struct HistoryEntry {
     pub url: Url,
     #[serde(default)]
     pub title: String,
-    /// How many times the page finished loading.
+    /// How many times a tab arrived at the page: a load that completes
+    /// where the tab already was (a reload, a wake) is not another.
     pub visits: u32,
     /// The last visit, in seconds since the Unix epoch.
     pub last_visit: u64,
@@ -70,7 +71,7 @@ impl std::fmt::Display for HistoryError {
 impl std::error::Error for HistoryError {}
 
 impl History {
-    /// A number that is another after every change (`record`, `retitle`),
+    /// A number that is another after every change (`record`, `revisit`, `retitle`),
     /// for whoever keeps something worked out from the entries. It is 0
     /// for a history not changed since it was made or read.
     pub fn stamp(&self) -> u64 {
@@ -154,6 +155,24 @@ impl History {
             }
         }
         true
+    }
+
+    /// The page at `url` finished loading again in a tab that was already
+    /// there (a reload, a wake, a restored tab): the same visit, still in
+    /// use at `now`, so it stays recent and is not evicted as forgotten.
+    /// A page the history does not hold is recorded: it never loaded
+    /// before (a session kept a tab that had failed), or was evicted.
+    /// Returns whether anything changed.
+    pub fn revisit(&mut self, url: &Url, title: &str, now: u64) -> bool {
+        match self.entries.iter_mut().find(|e| e.url == *url) {
+            Some(entry) if entry.last_visit == now => false,
+            Some(entry) => {
+                entry.last_visit = now;
+                self.changed();
+                true
+            }
+            None => self.record(url, title, now),
+        }
     }
 
     /// The page at `url` reported `title`. Returns whether anything
@@ -402,6 +421,24 @@ mod tests {
         assert!(History::load(&path).unwrap().is_empty());
         h.save(&path).unwrap();
         assert_eq!(History::load(&path).unwrap(), h);
+    }
+
+    #[test]
+    fn a_page_loaded_again_stays_recent_and_is_counted_once() {
+        let mut history = History::default();
+        let page = url("https://a.example/");
+        // Not held yet: this is its first visit.
+        assert!(history.revisit(&page, "A", 10));
+        assert_eq!(history.entries()[0].visits, 1);
+        let stamp = history.stamp();
+        assert!(!history.revisit(&page, "A", 10));
+        assert_eq!(history.stamp(), stamp);
+        assert!(history.revisit(&page, "", 20));
+        assert_ne!(history.stamp(), stamp);
+        let entry = &history.entries()[0];
+        assert_eq!((entry.visits, entry.last_visit), (1, 20));
+        assert_eq!(entry.title, "A");
+        assert!(!history.revisit(&url("about:blank"), "", 30));
     }
 
     #[test]
